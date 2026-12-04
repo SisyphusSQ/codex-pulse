@@ -5,22 +5,28 @@ import SwiftUI
 
 struct DashboardSummaryView: View {
     @ObservedObject var model: AppModel
+    @ObservedObject private var store: DashboardFeatureStore
 
     private let ranges: [DateRangePreset] = [.today, .sevenDays, .thirtyDays]
+
+    init(model: AppModel) {
+        self.model = model
+        self._store = ObservedObject(wrappedValue: model.dashboardStore)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             pageHeader
             Divider()
             FeatureStateView(
-                state: model.dashboardSummaryState,
+                state: store.dashboardSummaryState,
                 emptyTitle: "当前范围暂无跨客户端用量",
                 emptySystemImage: "square.grid.2x2"
             ) { response in
                 DashboardResponseContent(
                     response: response,
-                    selectedRange: model.dashboardRange,
-                    trendMode: model.dashboardTrendMode,
+                    selectedRange: store.dashboardRange,
+                    trendMode: store.dashboardTrendMode,
                     localization: model.localization,
                     model: model
                 ).equatable()
@@ -346,8 +352,6 @@ private struct DashboardDonutBreakdown: View {
 private struct DashboardAnnualActivityHeatmap: View {
     let activity: TokenActivityPresentation
     let localization: AppLocalization
-    @State private var hoverState = TokenActivityHoverState()
-
     let card: TokenActivityCardPresentation
 
     var body: some View {
@@ -373,7 +377,7 @@ private struct DashboardAnnualActivityHeatmap: View {
                 Spacer()
                 intensityLegend
             }
-            heatmap
+            AnnualActivityHeatmapView(card: card, localization: localization)
         }
     }
 
@@ -399,194 +403,6 @@ private struct DashboardAnnualActivityHeatmap: View {
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(localization.textValue("Token 活跃度由少到多"))
-    }
-
-    private var heatmap: some View {
-        GeometryReader { geometry in
-            let weekCount = max(card.calendar.weeks.count, 1)
-            let labelWidth: CGFloat = 24
-            let labelGap: CGFloat = 8
-            let gridOrigin = CGPoint(x: labelWidth + labelGap, y: 18)
-            let spacing: CGFloat = geometry.size.width >= 900 ? 3 : 2
-            let layout = ActivityHeatmapGridLayout(
-                availableWidth: geometry.size.width - gridOrigin.x,
-                columnCount: weekCount,
-                rowCount: 7,
-                horizontalSpacing: spacing,
-                verticalSpacing: spacing,
-                minimumCellSize: 6
-            )
-
-            ZStack(alignment: .topLeading) {
-                Canvas { context, _ in
-                    drawHeatmap(
-                        context: &context,
-                        layout: layout,
-                        gridOrigin: gridOrigin,
-                        labelWidth: labelWidth
-                    )
-                }
-
-                if let selectedDay,
-                   let position = heatmapPosition(for: selectedDay.id),
-                   let frame = layout.cellFrame(column: position.column, row: position.row)
-                {
-                    Text(card.dayDetail(selectedDay))
-                        .font(.caption)
-                        .fixedSize()
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
-                        .background(.ultraThickMaterial, in: RoundedRectangle(cornerRadius: 6))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 6)
-                                .stroke(.separator.opacity(0.55), lineWidth: 0.5)
-                        }
-                        .shadow(color: .black.opacity(0.14), radius: 5, y: 2)
-                        .position(
-                            x: min(
-                                max(gridOrigin.x + frame.midX, 110),
-                                max(geometry.size.width - 110, 110)
-                            ),
-                            y: max(gridOrigin.y + frame.minY - 18, 0)
-                        )
-                        .allowsHitTesting(false)
-                }
-            }
-            .contentShape(Rectangle())
-            .onContinuousHover { phase in
-                switch phase {
-                case .active(let location):
-                    updateSelection(
-                        dayID: heatmapDay(
-                            at: CGPoint(
-                                x: location.x - gridOrigin.x,
-                                y: location.y - gridOrigin.y
-                            ),
-                            layout: layout
-                        )?.id,
-                        animated: true
-                    )
-                case .ended:
-                    updateSelection(dayID: nil, animated: true)
-                }
-            }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(Text(verbatim: "\(card.title) · \(card.scope)"))
-            .accessibilityValue(Text(verbatim: selectedDay.map(card.dayDetail) ?? card.scope))
-            .accessibilityAdjustableAction { direction in
-                let movement: ActivityHeatmapSelectionDirection
-                switch direction {
-                case .increment: movement = .increment
-                case .decrement: movement = .decrement
-                @unknown default: return
-                }
-                updateSelection(
-                    dayID: ActivityHeatmapSelectionResolver.move(
-                        from: hoverState.dayID,
-                        orderedIDs: orderedDays.map(\.id),
-                        direction: movement
-                    ),
-                    animated: false
-                )
-            }
-        }
-        .frame(maxWidth: .infinity)
-        .aspectRatio(6.8, contentMode: .fit)
-    }
-
-    private var orderedDays: [TokenActivityCalendarDay] {
-        card.calendar.weeks.flatMap(\.days).compactMap { $0 }
-    }
-
-    private var selectedDay: TokenActivityCalendarDay? {
-        guard let dayID = hoverState.dayID else { return nil }
-        return orderedDays.first(where: { $0.id == dayID })
-    }
-
-    private func drawHeatmap(
-        context: inout GraphicsContext,
-        layout: ActivityHeatmapGridLayout,
-        gridOrigin: CGPoint,
-        labelWidth: CGFloat
-    ) {
-        for row in 0..<7 {
-            let label = row == 0 ? "一" : row == 2 ? "三" : row == 4 ? "五" : ""
-            guard !label.isEmpty,
-                  let frame = layout.cellFrame(column: 0, row: row)
-            else { continue }
-            context.draw(
-                Text(localization.textValue(label))
-                    .font(.caption2)
-                    .foregroundStyle(.secondary),
-                at: CGPoint(x: labelWidth, y: gridOrigin.y + frame.midY),
-                anchor: .trailing
-            )
-        }
-
-        for label in card.calendar.monthLabels {
-            guard let frame = layout.cellFrame(column: label.weekIndex, row: 0) else { continue }
-            context.draw(
-                Text(label.title)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary),
-                at: CGPoint(x: gridOrigin.x + frame.minX, y: 0),
-                anchor: .topLeading
-            )
-        }
-
-        for (column, week) in card.calendar.weeks.enumerated() {
-            for (row, day) in week.days.enumerated() {
-                guard let day,
-                      let frame = layout.cellFrame(column: column, row: row)
-                else { continue }
-                let resolvedFrame = frame.offsetBy(dx: gridOrigin.x, dy: gridOrigin.y)
-                let path = Path(
-                    roundedRect: resolvedFrame,
-                    cornerRadius: max(2, layout.cellSize * 0.22)
-                )
-                context.fill(
-                    path,
-                    with: .color(activityHeatmapColor(for: day.intensity, tint: .blue))
-                )
-                if day.intensity == .unknown {
-                    context.stroke(
-                        path,
-                        with: .color(.secondary.opacity(0.28)),
-                        lineWidth: 0.7
-                    )
-                }
-            }
-        }
-    }
-
-    private func heatmapDay(
-        at point: CGPoint,
-        layout: ActivityHeatmapGridLayout
-    ) -> TokenActivityCalendarDay? {
-        guard let position = layout.position(at: point),
-              card.calendar.weeks.indices.contains(position.column),
-              card.calendar.weeks[position.column].days.indices.contains(position.row)
-        else { return nil }
-        return card.calendar.weeks[position.column].days[position.row]
-    }
-
-    private func heatmapPosition(for dayID: String) -> ActivityHeatmapGridPosition? {
-        for (column, week) in card.calendar.weeks.enumerated() {
-            if let row = week.days.firstIndex(where: { $0?.id == dayID }) {
-                return ActivityHeatmapGridPosition(column: column, row: row)
-            }
-        }
-        return nil
-    }
-
-    private func updateSelection(dayID: String?, animated: Bool) {
-        guard hoverState.dayID != dayID else { return }
-        let update = { hoverState = TokenActivityHoverState(dayID: dayID) }
-        if animated {
-            withAnimation(.easeOut(duration: 0.12), update)
-        } else {
-            update()
-        }
     }
 }
 
@@ -1133,10 +949,10 @@ private struct DashboardSummaryContentView: View {
         let pools = AGYQuotaPoolResolver.groupPools(card.windows)
         let tightest = AGYQuotaPoolResolver.tightestNonExpiredWindow(
             from: card.windows,
-            evaluatedAtMS: 0
+            evaluatedAtMS: card.evaluatedAtMS
         )
         let summaryProgress = QuotaProgressPresentation(
-            remainingPercent: tightest?.remainingPercent,
+            remainingPercent: tightest.flatMap { $0.isExpired ? nil : $0.displayRemainingPercent },
             localization: localization
         )
         return Button {
@@ -1198,7 +1014,7 @@ private struct DashboardSummaryContentView: View {
         window: QuotaWindowPresentation
     ) -> some View {
         let progress = QuotaProgressPresentation(
-            remainingPercent: window.remainingPercent,
+            remainingPercent: window.isExpired ? nil : window.displayRemainingPercent,
             localization: localization
         )
         return HStack(spacing: 4) {
@@ -1217,8 +1033,9 @@ private struct DashboardSummaryContentView: View {
 
     private func standardQuotaRow(_ card: DashboardSummaryPresentation.QuotaCard) -> some View {
         let window = card.windows.first
+        let remaining = window.flatMap { $0.isExpired ? nil : $0.displayRemainingPercent }
         let progress = QuotaProgressPresentation(
-            remainingPercent: window?.remainingPercent,
+            remainingPercent: remaining,
             localization: localization
         )
         return Button {
@@ -1242,7 +1059,7 @@ private struct DashboardSummaryContentView: View {
                 }
                 ProgressView(value: progress.fraction)
                     .tint(quotaLevelColor(progress.level))
-                    .opacity(window?.remainingPercent == nil ? 0.35 : 1)
+                    .opacity(remaining == nil ? 0.35 : 1)
                     .accessibilityLabel(localization.textValue("剩余"))
                     .accessibilityValue(progress.accessibilityValue)
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -1345,12 +1162,13 @@ private struct DashboardSummaryContentView: View {
 
 
     private func formatted(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = localization.locale
-        formatter.timeZone = reportingTimeZone
-        formatter.dateStyle = .medium
-        formatter.timeStyle = .none
-        return formatter.string(from: date)
+        FormatterPool.shared.formatDate(
+            date,
+            dateStyle: .medium,
+            timeStyle: .none,
+            locale: localization.locale,
+            timeZone: reportingTimeZone
+        )
     }
 }
 
@@ -1572,11 +1390,12 @@ private struct DashboardTrendChart: View {
         }
     }
     private func axisText(for date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = localization.locale
-        formatter.timeZone = reportingTimeZone
-        formatter.setLocalizedDateFormatFromTemplate(selectedRange == .today ? "HHmm" : "Md")
-        return formatter.string(from: date)
+        FormatterPool.shared.formatDate(
+            date,
+            template: selectedRange == .today ? "HHmm" : "Md",
+            locale: localization.locale,
+            timeZone: reportingTimeZone
+        )
     }
 }
 

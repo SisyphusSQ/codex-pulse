@@ -42,6 +42,7 @@ type CommitResult struct {
 // StreamCursor is the narrow, immutable bootstrap readback surface. The
 // parser/projector checkpoint remains owned by Store and is never exposed.
 type StreamCursor struct {
+	UpdatedAtMS     int64
 	SourceFileID    string
 	Generation      int64
 	State           store.GenerationState
@@ -78,6 +79,7 @@ func (stream *Stream) Cursor() (StreamCursor, error) {
 	stream.mu.Lock()
 	defer stream.mu.Unlock()
 	return StreamCursor{
+		UpdatedAtMS:  stream.cursor.UpdatedAtMS,
 		SourceFileID: stream.cursor.SourceFileID, Generation: stream.cursor.Generation,
 		State: stream.cursor.State, CommittedOffset: stream.cursor.Checkpoint.CommittedOffset,
 	}, nil

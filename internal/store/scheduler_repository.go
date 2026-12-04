@@ -635,7 +635,7 @@ func (repository *Repository) CommitSchedulerCycle(
 		task.FilesProcessed += commit.FilesDelta
 		task.BytesProcessed += commit.BytesDelta
 		task.SliceCount++
-		task.LastErrorClass = cloneRuntimeErrorClass(commit.ErrorClass)
+		task.LastErrorClass = clonePtr(commit.ErrorClass)
 		task.UpdatedAtMS = commit.AtMS
 		if commit.State == SchedulerTaskQueued {
 			if commit.QueueOrderMS <= task.QueueOrderMS || commit.QueueOrderMS > commit.AtMS {
@@ -1112,12 +1112,4 @@ func schedulerTaskAdmissionMatches(model schedulerTaskModel, task SchedulerTask)
 		model.HomeGeneration == task.HomeGeneration && model.Lane == string(task.Lane) &&
 		model.AdmissionServiceClass == string(task.ServiceClass) &&
 		model.EnqueuedAtMS == task.EnqueuedAtMS
-}
-
-func cloneRuntimeErrorClass(value *RuntimeErrorClass) *RuntimeErrorClass {
-	if value == nil {
-		return nil
-	}
-	copy := *value
-	return &copy
 }

@@ -196,7 +196,7 @@ func (repository *Repository) ListSessionAnalytics(
 	page := SessionAnalyticsPage{Records: make([]SessionAnalyticsRecord, 0)}
 	err := repository.database.ViewSnapshot(ctx, func(ctx context.Context, connection *gorm.DB) error {
 		database := connection.WithContext(ctx)
-		lightPage, handled, err := listLightSessionAnalytics(database, filter)
+		lightPage, handled, err := repository.listLightSessionAnalytics(database, filter)
 		if err != nil {
 			return err
 		}
@@ -607,10 +607,10 @@ func sessionTurnRecordFromProjection(
 	}
 	record := SessionTurnAnalyticsRecord{
 		TurnID: projection.TurnID, StartedAtMS: projection.StartedAtMS,
-		CompletedAtMS: cloneInt64Pointer(projection.CompletedAtMS),
+		CompletedAtMS: clonePtr(projection.CompletedAtMS),
 		Model: ModelAttribution{
-			ModelKey:    cloneAttributionString(projection.ModelKey),
-			DisplayName: cloneAttributionString(projection.ModelDisplay),
+			ModelKey:    clonePtr(projection.ModelKey),
+			DisplayName: clonePtr(projection.ModelDisplay),
 			Confidence:  attribution.Confidence(*projection.ModelConfidence),
 			Source:      attribution.Source(*projection.ModelSource),
 			Reason:      attribution.Reason(*projection.ModelReason),
@@ -629,10 +629,10 @@ func sessionTurnRecordFromProjection(
 		}
 		record.Usage = &SessionTurnUsageAnalytics{
 			ObservedAtMS: *projection.UsageObservedAtMS, IsFinal: *projection.UsageIsFinal,
-			InputTokens:       cloneInt64Pointer(projection.InputTokens),
-			CachedInputTokens: cloneInt64Pointer(projection.CachedInputTokens),
-			OutputTokens:      cloneInt64Pointer(projection.OutputTokens),
-			ReasoningTokens:   cloneInt64Pointer(projection.ReasoningTokens),
+			InputTokens:       clonePtr(projection.InputTokens),
+			CachedInputTokens: clonePtr(projection.CachedInputTokens),
+			OutputTokens:      clonePtr(projection.OutputTokens),
+			ReasoningTokens:   clonePtr(projection.ReasoningTokens),
 		}
 	} else if projection.UsageObservedAtMS != nil || projection.UsageIsFinal != nil ||
 		projection.InputTokens != nil || projection.CachedInputTokens != nil ||
@@ -664,8 +664,8 @@ func sessionTurnRecordFromProjection(
 		return SessionTurnAnalyticsRecord{}, invalidRecord("stored session turn pricing evidence is invalid")
 	}
 	record.Cost = &SessionTurnCostAnalytics{
-		PricingVersion:     cloneAttributionString(projection.PricingVersion),
-		EstimatedUSDMicros: cloneInt64Pointer(projection.EstimatedUSDMicros),
+		PricingVersion:     clonePtr(projection.PricingVersion),
+		EstimatedUSDMicros: clonePtr(projection.EstimatedUSDMicros),
 		Status:             status, Reason: reason,
 	}
 	return record, nil
@@ -845,7 +845,7 @@ func sessionRecordFromProjection(projection sessionAnalyticsProjection) (Session
 		SessionID: attribution.SessionID, DisplayTitle: attribution.DisplayTitle,
 		TitleConfidence: attribution.TitleConfidence, TitleSource: attribution.TitleSource,
 		TitleReason: attribution.TitleReason, Project: attribution.Project, Model: attribution.Model,
-		Activity: activity, LastActivityAtMS: cloneInt64Pointer(projection.LastActivityAtMS),
+		Activity: activity, LastActivityAtMS: clonePtr(projection.LastActivityAtMS),
 	}
 	if projection.RollupSessionID != nil {
 		if *projection.RollupSessionID != projection.SessionID || projection.TurnCount == nil ||
@@ -856,12 +856,12 @@ func sessionRecordFromProjection(projection sessionAnalyticsProjection) (Session
 		}
 		rollup := RollupTotals{
 			TurnCount:          *projection.TurnCount,
-			InputTokens:        cloneInt64Pointer(projection.InputTokens),
-			CachedInputTokens:  cloneInt64Pointer(projection.CachedInputTokens),
-			OutputTokens:       cloneInt64Pointer(projection.OutputTokens),
-			ReasoningTokens:    cloneInt64Pointer(projection.ReasoningTokens),
-			TotalTokens:        cloneInt64Pointer(projection.TotalTokens),
-			EstimatedUSDMicros: cloneInt64Pointer(projection.EstimatedUSDMicros),
+			InputTokens:        clonePtr(projection.InputTokens),
+			CachedInputTokens:  clonePtr(projection.CachedInputTokens),
+			OutputTokens:       clonePtr(projection.OutputTokens),
+			ReasoningTokens:    clonePtr(projection.ReasoningTokens),
+			TotalTokens:        clonePtr(projection.TotalTokens),
+			EstimatedUSDMicros: clonePtr(projection.EstimatedUSDMicros),
 			PricedTurnCount:    *projection.PricedTurnCount,
 			UnpricedTurnCount:  *projection.UnpricedTurnCount,
 			FirstActivityAtMS:  *projection.FirstActivityAtMS,
@@ -889,7 +889,7 @@ func sessionTotalsFromProjection(value sessionAnalyticsTotalsProjection) (Rollup
 		UpdatedAtMS: value.UpdatedAtMS,
 	}
 	if value.PricedTurnCount > 0 {
-		totals.EstimatedUSDMicros = cloneInt64Pointer(value.EstimatedUSDMicros)
+		totals.EstimatedUSDMicros = clonePtr(value.EstimatedUSDMicros)
 	}
 	if value.RollupRows > 0 {
 		if value.FirstActivityAtMS == nil || value.LastActivityAtMS == nil {
@@ -909,9 +909,9 @@ func pointerFromAggregate(value *int64, nulls, rows int64, zero *int64) *int64 {
 		return nil
 	}
 	if rows == 0 {
-		return cloneInt64Pointer(zero)
+		return clonePtr(zero)
 	}
-	return cloneInt64Pointer(value)
+	return clonePtr(value)
 }
 
 func aggregateSessionPageTotals(records []SessionAnalyticsRecord) (RollupTotals, error) {
@@ -996,9 +996,9 @@ func (accumulator *analyticsRollupAccumulator) totals() (RollupTotals, error) {
 	if accumulator.rows == 0 {
 		zero := int64(0)
 		return RollupTotals{
-			InputTokens: &zero, CachedInputTokens: cloneInt64Pointer(&zero),
-			OutputTokens: cloneInt64Pointer(&zero), ReasoningTokens: cloneInt64Pointer(&zero),
-			TotalTokens: cloneInt64Pointer(&zero),
+			InputTokens: &zero, CachedInputTokens: clonePtr(&zero),
+			OutputTokens: clonePtr(&zero), ReasoningTokens: clonePtr(&zero),
+			TotalTokens: clonePtr(&zero),
 		}, nil
 	}
 	totals := RollupTotals{
@@ -1010,7 +1010,7 @@ func (accumulator *analyticsRollupAccumulator) totals() (RollupTotals, error) {
 		LastActivityAtMS:  accumulator.lastActivityAtMS, UpdatedAtMS: accumulator.updatedAtMS,
 	}
 	if accumulator.pricedCount > 0 {
-		totals.EstimatedUSDMicros = cloneInt64Pointer(&accumulator.estimated)
+		totals.EstimatedUSDMicros = clonePtr(&accumulator.estimated)
 	}
 	return totals, validateAnalyticsRollupTotals(totals)
 }
@@ -1080,7 +1080,7 @@ func sessionCursorForRecord(
 		value = record.LastActivityAtMS
 	}
 	return &SessionAnalyticsCursor{
-		SessionID: record.SessionID, Null: value == nil, Value: cloneInt64Pointer(value),
+		SessionID: record.SessionID, Null: value == nil, Value: clonePtr(value),
 	}
 }
 
@@ -1167,12 +1167,4 @@ func validateAnalyticsDimensionValues(values []string) error {
 		seen[value] = struct{}{}
 	}
 	return nil
-}
-
-func cloneInt64Pointer(value *int64) *int64 {
-	if value == nil {
-		return nil
-	}
-	cloned := *value
-	return &cloned
 }

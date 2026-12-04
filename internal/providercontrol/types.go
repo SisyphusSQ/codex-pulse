@@ -53,7 +53,7 @@ var (
 	ErrSealed            = errors.New("provider controller is sealed")
 )
 
-var providerOrder = []string{agentprovider.Codex, agentprovider.Cursor, agentprovider.Grok, agentprovider.DSH, agentprovider.AGY}
+var providerOrder = agentprovider.IDs()
 
 type Snapshot struct {
 	Provider   string
@@ -106,12 +106,10 @@ type ProbeSet struct {
 }
 
 func NormalizeProvider(value string) (string, error) {
-	switch value {
-	case agentprovider.Codex, agentprovider.Cursor, agentprovider.Grok, agentprovider.DSH, agentprovider.AGY:
+	if _, ok := agentprovider.Lookup(value); ok {
 		return value, nil
-	default:
-		return "", ErrInvalidProvider
 	}
+	return "", ErrInvalidProvider
 }
 
 func EffectiveFor(intent preferences.ProviderIntent, discovery DiscoveryState, disabling bool) (EffectiveState, string) {

@@ -178,6 +178,43 @@ internal static class AgyTests
         Require(!activeSummary.IsFallback && activeSummary.CompactText == "AGY · Gemini 5h 25%",
             "agy tray summary formats compact tightest pool text");
 
+        // 4b. Go DisplayPools and TightestWindowKey take precedence over C# fallback grouping/selection.
+        var serverQuota = new CurrentQuota { EvaluatedAtMs = nowMs };
+        serverQuota.Windows.Add(new CurrentWindow { LimitId = "agy.gemini", WindowKind = "primary", WindowMinutes = 300, RemainingPercent = 40, DisplayRemainingPercent = 40, ResetsAtMs = nowMs + 3_600_000, Freshness = "fresh" });
+        serverQuota.Windows.Add(new CurrentWindow { LimitId = "agy.pool.custom_tier", WindowKind = "primary", WindowMinutes = 300, UsedPercent = 82, DisplayRemainingPercent = 18, ResetsAtMs = nowMs + 3_600_000, Freshness = "fresh" });
+        serverQuota.Windows.Add(new CurrentWindow { LimitId = "agy.pool.custom_tier", WindowKind = "secondary", WindowMinutes = 10080, DisplayRemainingPercent = 75, ResetsAtMs = nowMs + 86_400_000, Freshness = "fresh" });
+        var serverResponse = new QuotaCurrentResponse
+        {
+            ProviderContext = new() { EffectiveProvider = "agy" },
+            Current = serverQuota,
+            TightestWindowKey = "primary:agy.pool.custom_tier",
+            DisplayPools =
+            {
+                new QuotaDisplayPool { PoolKey = "agy.pool.custom_tier", Label = "Custom Tier", WindowKeys = { "primary:agy.pool.custom_tier", "secondary:agy.pool.custom_tier" }, TightestWindowKey = "primary:agy.pool.custom_tier" },
+                new QuotaDisplayPool { PoolKey = "agy.gemini", Label = "Gemini", WindowKeys = { "primary:agy.gemini" }, TightestWindowKey = "primary:agy.gemini" }
+            }
+        };
+        var serverPools = QuotaPresentation.AgyPools(serverResponse, zh);
+        Require(serverPools.Select(p => p.LimitId).SequenceEqual(new[] { "agy.pool.custom_tier", "agy.gemini" }) && serverPools[0].DisplayName == "Custom Tier" && serverPools[0].Primary is not null && serverPools[0].Secondary is not null,
+            "agy pool presentation consumes Go DisplayPools ordering and labels directly");
+        var serverTightest = TrayPresentation.TightestAgyWindow(serverResponse, nowMs);
+        var serverSummary = TrayPresentation.SummarizeAgyTray(serverResponse, agyAccount, todayUsage, today, nowMs, zh);
+        Require(serverTightest is { LimitId: "agy.pool.custom_tier", WindowKind: "primary" } && !serverSummary.IsFallback && serverSummary.CompactText == "AGY · Custom Tier 5h 18%",
+            "agy tray prefers Go TightestWindowKey, DisplayRemainingPercent, and pool label");
+
+        var allExpiredResponse = serverResponse.Clone();
+        allExpiredResponse.ClearTightestWindowKey();
+        Require(TrayPresentation.TightestAgyWindow(allExpiredResponse, nowMs) is null,
+            "absent Go TightestWindowKey with populated DisplayPools is honored without fabricating a window");
+        Require(TrayPresentation.TightestAgyWindow(serverResponse, nowMs + 4_000_000) is { LimitId: "agy.pool.custom_tier", WindowKind: "secondary" },
+            "locally elapsed server TightestWindowKey falls back to remaining non-expired windows");
+
+        // 4c. Event-driven tray invalidation domain routing (replaces 30s force polling).
+        Require(TrayPresentation.DependsOn("agy", "quota_agy") && TrayPresentation.DependsOn("agy", "quota") && TrayPresentation.DependsOn("agy", "index") && TrayPresentation.DependsOn("agy", null),
+            "tray invalidation handles quota_agy, shared quota, index, and stream reconnects");
+        Require(!TrayPresentation.DependsOn("agy", "quota_codex") && !TrayPresentation.DependsOn("agy", "health") && !TrayPresentation.DependsOn("dsh", "quota") && TrayPresentation.DependsOn("dsh", "index"),
+            "tray invalidation ignores unrelated provider quotas and health events");
+
         var offlineSummary = TrayPresentation.SummarizeAgyTray(null, agyAccount, todayUsage, today, nowMs, zh);
         Require(offlineSummary.IsFallback && offlineSummary.CompactText.StartsWith("AGY · 今日 "),
             "offline agy tray summary falls back to today token usage when available");

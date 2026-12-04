@@ -22,11 +22,16 @@ func (r *Reporting) ReadSources(ctx context.Context, key string) (rows []reporti
 	if err = r.engine.DB(ctx).Where("session_key = ?", key).Order("id").Limit(129).Find(&rows).Error; err != nil {
 		return
 	}
+	payloads := make([]string, len(rows))
 	for i := range rows {
-		rows[i].Payload, err = ResolvePayload(ctx, r.engine.DB(ctx), rows[i].Payload)
-		if err != nil {
-			return
-		}
+		payloads[i] = rows[i].Payload
+	}
+	resolved, err := ResolvePayloads(ctx, r.engine.DB(ctx), payloads)
+	if err != nil {
+		return nil, err
+	}
+	for i := range rows {
+		rows[i].Payload = resolved[i]
 	}
 	return
 }
@@ -105,6 +110,11 @@ func (r *Reporting) StageUsage(ctx context.Context, generation string, usage []r
 }
 func (r *Reporting) Publish(ctx context.Context, session reporting_do.Session, generation, payload string) error {
 	db := r.engine.DB(ctx)
+	var previous reporting_do.SessionPublication
+	prevErr := db.Where("session_key = ?", session.ID).Take(&previous).Error
+	if prevErr != nil && !errors.Is(prevErr, gorm.ErrRecordNotFound) {
+		return prevErr
+	}
 	if err := db.Save(&session).Error; err != nil {
 		return err
 	}
@@ -114,36 +124,61 @@ func (r *Reporting) Publish(ctx context.Context, session reporting_do.Session, g
 	if err := db.Save(&reporting_do.CanonicalSnapshot{SessionKey: session.ID, Payload: payload}).Error; err != nil {
 		return err
 	}
-	return db.Save(&reporting_do.SessionPublication{SessionKey: session.ID, Generation: generation}).Error
+	if err := db.Save(&reporting_do.SessionPublication{SessionKey: session.ID, Generation: generation}).Error; err != nil {
+		return err
+	}
+	if previous.Generation != "" && previous.Generation != generation {
+		return r.retireVersion(ctx, reporting_do.RetiredVersionKindUsageGeneration, previous.Generation, session.ID)
+	}
+	return nil
 }
 
-// CleanupPublication 最多处理 16 批、每批 250 片；只读任务元数据，不加载正文。
+// CleanupPublication 每轮至多清理 16 个终态任务。一份完整快照最多 256 片。
 func (r *Reporting) CleanupPublication(ctx context.Context) error {
 	db := r.engine.DB(ctx)
+	cutoff := time.Now().Add(-24 * time.Hour).UnixMilli()
 	for range 16 {
 		var job reporting_do.PublicationJob
-		err := db.Select("id,client_id,source_key,revision").Where("state = ?", "published").Order("created_at_ms,id").Take(&job).Error
+		err := db.Select("id,client_id,source_key,revision,state,created_at_ms").
+			Where("state = 'published' OR (state = 'failed' AND body <> '' AND created_at_ms > 0 AND created_at_ms < ? AND next_attempt_at_ms < ?)", cutoff, cutoff).
+			Order("created_at_ms,id").Take(&job).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-		var indices []int64
-		parts := db.Model(&reporting_do.SnapshotChunk{}).Where("client_id = ? AND source_key = ? AND revision = ?", job.ClientID, job.SourceKey, job.Revision)
-		if err := parts.Order("chunk_index").Limit(250).Pluck("chunk_index", &indices).Error; err != nil {
+		if err := r.Transaction(ctx, func(ctx context.Context) error {
+			// 与接收分片及建发布任务使用同一设备锁。历史孤儿没有设备行，也没有可并发的上传。
+			if _, err := r.LockClient(ctx, job.ClientID); err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+				return err
+			}
+			db := r.engine.DB(ctx)
+			claim := db.Model(&reporting_do.PublicationJob{}).Where("id = ? AND state = ?", job.ID, job.State)
+			updates := map[string]any{"body": ""}
+			if job.State == "published" {
+				updates["state"] = "completed"
+			} else {
+				// 保留失败回执；空正文表示该任务已回收，不能再次领取同修订的新片。
+				claim = claim.Where("body <> ''")
+			}
+			result := claim.Updates(updates)
+			if result.Error != nil || result.RowsAffected == 0 {
+				return result.Error
+			}
+			const identity = "client_id = ? AND source_key = ? AND revision = ?"
+			parts := db.Model(&reporting_do.SnapshotChunk{}).Where(identity, job.ClientID, job.SourceKey, job.Revision)
+			var newer bool
+			if err := db.Raw("SELECT EXISTS (?)", parts.Select("1").Where("received_at_ms > ?", job.CreatedAtMS)).Scan(&newer).Error; err != nil || newer {
+				// 后续重传已开始，整套片段可能被新上传复用。
+				return err
+			}
+			owners := db.Model(&reporting_do.PublicationJob{}).Select("1").Where(identity, job.ClientID, job.SourceKey, job.Revision).
+				Where("state = 'pending' OR (state = 'failed' AND body <> '')")
+			return db.Where(identity, job.ClientID, job.SourceKey, job.Revision).
+				Where("NOT EXISTS (?)", owners).Delete(&reporting_do.SnapshotChunk{}).Error
+		}); err != nil {
 			return err
-		}
-		if len(indices) > 0 {
-			if err := db.Where("client_id = ? AND source_key = ? AND revision = ? AND chunk_index IN ?", job.ClientID, job.SourceKey, job.Revision, indices).
-				Where("EXISTS (SELECT 1 FROM pulse_publication_jobs WHERE id = ? AND state = ?)", job.ID, "published").Delete(&reporting_do.SnapshotChunk{}).Error; err != nil {
-				return err
-			}
-		}
-		if len(indices) < 250 {
-			if err := db.Model(&reporting_do.PublicationJob{}).Where("id = ? AND state = ?", job.ID, "published").Updates(map[string]any{"state": "completed", "body": ""}).Error; err != nil {
-				return err
-			}
 		}
 	}
 	return nil

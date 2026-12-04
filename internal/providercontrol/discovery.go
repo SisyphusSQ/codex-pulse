@@ -46,20 +46,12 @@ func DefaultProbes(_ PreferencesReader, defaultCodexHome func() string) ProbeSet
 			if ctx.Err() != nil {
 				return ProbeResult{State: DiscoveryInvalid, ReasonCode: ReasonProbeFailed}
 			}
-			home := strings.TrimSpace(os.Getenv("CODEX_PULSE_DSH_HOME"))
-			if home == "" {
-				home = strings.TrimSpace(os.Getenv("DSH_HOME"))
-			}
-			if home == "" {
-				userHome, err := os.UserHomeDir()
-				if err != nil {
-					return ProbeResult{State: DiscoveryInvalid, ReasonCode: ReasonProbeFailed}
+			_, root, err := ResolveDSHPaths()
+			if err != nil {
+				if errors.Is(err, platformfs.ErrUnsafe) {
+					return ProbeResult{State: DiscoveryInvalid, ReasonCode: ReasonUnsafePath}
 				}
-				home = filepath.Join(userHome, ".dsh")
-			}
-			root := strings.TrimSpace(os.Getenv("CODEX_PULSE_DSH_SESSIONS_ROOT"))
-			if root == "" {
-				root = filepath.Join(home, "sessions")
+				return ProbeResult{State: DiscoveryInvalid, ReasonCode: ReasonProbeFailed}
 			}
 			return probeDirectory(root)
 		},
@@ -67,8 +59,11 @@ func DefaultProbes(_ PreferencesReader, defaultCodexHome func() string) ProbeSet
 			if err := ctx.Err(); err != nil {
 				return ProbeResult{State: DiscoveryInvalid, ReasonCode: ReasonProbeFailed}
 			}
-			homePath, sessionsRoot, err := grokProbePaths()
+			homePath, sessionsRoot, err := ResolveGrokPaths()
 			if err != nil {
+				if errors.Is(err, platformfs.ErrUnsafe) {
+					return ProbeResult{State: DiscoveryInvalid, ReasonCode: ReasonUnsafePath}
+				}
 				return ProbeResult{State: DiscoveryInvalid, ReasonCode: ReasonProbeFailed}
 			}
 			home := probeDirectory(homePath)
@@ -190,68 +185,27 @@ func cursorProbePaths() (projectsRoot, stateDatabase string, err error) {
 	return locations.ProjectsRoot, locations.StateDatabase, nil
 }
 
-func grokProbePaths() (homePath, sessionsRoot string, err error) {
-	if override := strings.TrimSpace(os.Getenv("CODEX_PULSE_GROK_HOME")); override != "" {
-		if !filepath.IsAbs(override) {
-			return "", "", errors.New("grok home is invalid")
-		}
-		homePath = filepath.Clean(override)
-	} else if value := strings.TrimSpace(os.Getenv("GROK_HOME")); value != "" {
-		if !filepath.IsAbs(value) {
-			return "", "", errors.New("grok home is invalid")
-		}
-		homePath = filepath.Clean(value)
-	} else {
-		userHome, homeErr := os.UserHomeDir()
-		if homeErr != nil {
-			return "", "", homeErr
-		}
-		homePath = filepath.Join(userHome, ".grok")
-	}
-	return homePath, filepath.Join(homePath, "sessions"), nil
-}
-
-var agyProductDirectories = []string{
-	"antigravity",
-	"antigravity-ide",
-	"antigravity-cli",
-	"antigravity-idea",
-}
-
 // probeAGY 仅对 Antigravity 产品目录及关键数据路径执行 metadata-only lstat 探测，
 // 不打开 SQLite、不读正文、不发起任何网络调用。
 func probeAGY(ctx context.Context) ProbeResult {
 	if ctx.Err() != nil {
 		return ProbeResult{State: DiscoveryInvalid, ReasonCode: ReasonProbeFailed}
 	}
-	baseRoot, failResult, ok := agyBaseRoot()
-	if !ok {
-		return failResult
+	baseRoot, err := ResolveAGYRoot()
+	if err != nil {
+		if errors.Is(err, platformfs.ErrUnsafe) {
+			return ProbeResult{State: DiscoveryInvalid, ReasonCode: ReasonUnsafePath}
+		}
+		return ProbeResult{State: DiscoveryInvalid, ReasonCode: ReasonProbeFailed}
 	}
 	if rootResult := probeDirectory(baseRoot); rootResult.State != DiscoveryAvailable {
 		return rootResult
 	}
-	results := make([]ProbeResult, 0, len(agyProductDirectories))
-	for _, product := range agyProductDirectories {
+	results := make([]ProbeResult, 0, len(AGYProductDirectories))
+	for _, product := range AGYProductDirectories {
 		results = append(results, probeAGYProduct(filepath.Join(baseRoot, product)))
 	}
 	return firstAvailable(results...)
-}
-
-func agyBaseRoot() (string, ProbeResult, bool) {
-	for _, envKey := range []string{"CODEX_PULSE_AGY_HOME", "ANTIGRAVITY_GEMINI_DIR"} {
-		if raw := strings.TrimSpace(os.Getenv(envKey)); raw != "" {
-			if !safeAbsolutePath(raw) {
-				return "", ProbeResult{State: DiscoveryInvalid, ReasonCode: ReasonUnsafePath}, false
-			}
-			return raw, ProbeResult{}, true
-		}
-	}
-	userHome, err := os.UserHomeDir()
-	if err != nil {
-		return "", ProbeResult{State: DiscoveryInvalid, ReasonCode: ReasonProbeFailed}, false
-	}
-	return filepath.Join(userHome, ".gemini"), ProbeResult{}, true
 }
 
 func probeAGYProduct(productPath string) ProbeResult {

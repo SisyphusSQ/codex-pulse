@@ -17,8 +17,8 @@ func TestApplicationSchemaV13CreatesAppRuntimeMetrics(t *testing.T) {
 	t.Parallel()
 
 	const wantChecksum = "08e62ab635873e100445bafd527a9f13ee55626cdb9c839eab476797cb540a5d"
-	if got := applicationSchemaV13Checksum(); got != wantChecksum {
-		t.Fatalf("applicationSchemaV13Checksum() = %q, want frozen %q", got, wantChecksum)
+	if got := applicationSchemaChecksum(13); got != wantChecksum {
+		t.Fatalf("applicationSchemaChecksum(13) = %q, want frozen %q", got, wantChecksum)
 	}
 	database := openTestDatabase(t)
 	runner := applicationMigrationRunnerForTest(database)

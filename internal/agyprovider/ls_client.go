@@ -15,8 +15,9 @@ import (
 )
 
 const (
-	lsCallTimeout      = 6 * time.Second
-	lsMaxResponseBytes = 8 << 20
+	lsCallTimeout            = 6 * time.Second
+	lsMaxResponseBytes       = 8 << 20
+	lsDefaultOfflineCacheTTL = 30 * time.Second
 )
 
 var (
@@ -90,11 +91,22 @@ type LSSandwichResult struct {
 
 // LSClient 严格限定仅向本机回环 Language Server 发起 GetUserStatus 与 RetrieveUserQuotaSummary 只读 RPC。
 type LSClient struct {
-	discoverer *LSDiscoverer
-	httpClient *http.Client
+	discoverer  *LSDiscoverer
+	httpClient  *http.Client
+	now         func() time.Time
+	negativeTTL time.Duration
 
-	mu       sync.Mutex
-	endpoint *LSEndpoint
+	mu             sync.Mutex
+	endpoint       *LSEndpoint
+	negativeAt     time.Time
+	negativeErr    error
+	discoverFlight *endpointDiscoverFlight
+}
+
+type endpointDiscoverFlight struct {
+	done     chan struct{}
+	endpoint LSEndpoint
+	err      error
 }
 
 func NewLSClient(discoverer *LSDiscoverer, httpClient *http.Client) *LSClient {
@@ -102,8 +114,10 @@ func NewLSClient(discoverer *LSDiscoverer, httpClient *http.Client) *LSClient {
 		httpClient = newLoopbackHTTPClient(lsCallTimeout)
 	}
 	return &LSClient{
-		discoverer: discoverer,
-		httpClient: httpClient,
+		discoverer:  discoverer,
+		httpClient:  httpClient,
+		now:         time.Now,
+		negativeTTL: lsDefaultOfflineCacheTTL,
 	}
 }
 
@@ -112,7 +126,7 @@ func NewLSClient(discoverer *LSDiscoverer, httpClient *http.Client) *LSClient {
 // 切号竞态下直接丢弃脏观测并返回 ErrAccountMismatch。
 // 常规自动刷新传入 forceRefresh=false，不要求 LS 强制刷新；仅显式手动刷新传 forceRefresh=true。
 func (c *LSClient) FetchAccountAndQuota(ctx context.Context, forceRefresh bool) (LSSandwichResult, error) {
-	before, err := c.GetUserStatus(ctx)
+	before, err := c.getUserStatus(ctx, forceRefresh)
 	if err != nil {
 		return LSSandwichResult{}, err
 	}
@@ -124,7 +138,7 @@ func (c *LSClient) FetchAccountAndQuota(ctx context.Context, forceRefresh bool) 
 	if err != nil {
 		return LSSandwichResult{}, err
 	}
-	after, err := c.GetUserStatus(ctx)
+	after, err := c.getUserStatus(ctx, false)
 	if err != nil {
 		return LSSandwichResult{}, err
 	}
@@ -154,7 +168,11 @@ func (c *LSClient) FetchAccountAndQuota(ctx context.Context, forceRefresh bool) 
 }
 
 func (c *LSClient) GetUserStatus(ctx context.Context) (LSUserStatus, error) {
-	raw, err := c.call(ctx, lsMethodGetUserStatus, map[string]any{})
+	return c.getUserStatus(ctx, false)
+}
+
+func (c *LSClient) getUserStatus(ctx context.Context, forceDiscover bool) (LSUserStatus, error) {
+	raw, err := c.callWithForce(ctx, lsMethodGetUserStatus, map[string]any{}, forceDiscover)
 	if err != nil {
 		return LSUserStatus{}, err
 	}
@@ -228,6 +246,10 @@ func (c *LSClient) RetrieveUserQuotaSummary(ctx context.Context, forceRefresh bo
 }
 
 func (c *LSClient) call(ctx context.Context, method string, payload map[string]any) ([]byte, error) {
+	return c.callWithForce(ctx, method, payload, false)
+}
+
+func (c *LSClient) callWithForce(ctx context.Context, method string, payload map[string]any, bypassNegative bool) ([]byte, error) {
 	if c == nil {
 		return nil, ErrLSUnavailable
 	}
@@ -235,7 +257,7 @@ func (c *LSClient) call(ctx context.Context, method string, payload map[string]a
 	if method != lsMethodGetUserStatus && method != lsMethodRetrieveQuota {
 		return nil, ErrLSMethodRejected
 	}
-	ep, err := c.ensureEndpoint(ctx, false)
+	ep, err := c.ensureEndpoint(ctx, false, bypassNegative)
 	if err != nil {
 		return nil, err
 	}
@@ -248,7 +270,7 @@ func (c *LSClient) call(ctx context.Context, method string, payload map[string]a
 	}
 	// 网络错误或 401/403 时重发现一次端点后重试
 	if status == 0 || status == http.StatusUnauthorized || status == http.StatusForbidden {
-		newEP, discErr := c.ensureEndpoint(ctx, true)
+		newEP, discErr := c.ensureEndpoint(ctx, true, true)
 		if discErr == nil && (newEP.BaseURL != ep.BaseURL || newEP.CSRFToken != ep.CSRFToken) {
 			raw2, _, err2 := c.postOnce(ctx, newEP, method, payload)
 			if err2 == nil {
@@ -260,29 +282,89 @@ func (c *LSClient) call(ctx context.Context, method string, payload map[string]a
 	return nil, err
 }
 
-func (c *LSClient) ensureEndpoint(ctx context.Context, force bool) (LSEndpoint, error) {
-	c.mu.Lock()
-	if !force && c.endpoint != nil && c.endpoint.BaseURL != "" && c.endpoint.CSRFToken != "" {
-		ep := *c.endpoint
-		c.mu.Unlock()
-		return ep, nil
+func (c *LSClient) nowFunc() time.Time {
+	if c != nil && c.now != nil {
+		return c.now()
 	}
-	c.mu.Unlock()
+	return time.Now()
+}
 
-	if c.discoverer == nil {
-		return LSEndpoint{}, ErrLSNotFound
+func (c *LSClient) ensureEndpoint(ctx context.Context, rediscover, bypassNegative bool) (LSEndpoint, error) {
+	for {
+		c.mu.Lock()
+		if !rediscover && c.endpoint != nil && c.endpoint.BaseURL != "" && c.endpoint.CSRFToken != "" {
+			ep := *c.endpoint
+			c.mu.Unlock()
+			return ep, nil
+		}
+		if !rediscover && !bypassNegative && c.negativeErr != nil && c.negativeTTL > 0 && c.nowFunc().Sub(c.negativeAt) < c.negativeTTL {
+			err := c.negativeErr
+			c.mu.Unlock()
+			return LSEndpoint{}, err
+		}
+		// singleflight 合并并发进程探测，避免离线或冷启动并发轮询拉起多份 ps/lsof/powershell
+		if flight := c.discoverFlight; flight != nil {
+			c.mu.Unlock()
+			select {
+			case <-flight.done:
+				if flight.err == nil || (!rediscover && !bypassNegative) {
+					return flight.endpoint, flight.err
+				}
+				continue
+			case <-ctx.Done():
+				return LSEndpoint{}, ctx.Err()
+			}
+		}
+		if c.discoverer == nil {
+			c.mu.Unlock()
+			return LSEndpoint{}, ErrLSNotFound
+		}
+		if rediscover {
+			c.endpoint = nil
+		}
+		if rediscover || bypassNegative {
+			c.negativeErr = nil
+		}
+		flight := &endpointDiscoverFlight{done: make(chan struct{})}
+		c.discoverFlight = flight
+		c.mu.Unlock()
+
+		// 使用有界探测上下文避免首位调用方取消影响并发等待者
+		probeCtx, cancel := context.WithTimeout(context.Background(), lsCallTimeout)
+		go func() {
+			defer cancel()
+			found, err := c.discoverer.Discover(probeCtx)
+			if err == nil && !isStrictLoopbackURL(found.BaseURL) {
+				err = ErrLSNonLoopback
+				found = LSEndpoint{}
+			}
+			flight.endpoint = found
+			flight.err = err
+			c.mu.Lock()
+			if err == nil {
+				cp := found
+				c.endpoint = &cp
+				c.negativeErr = nil
+				c.negativeAt = time.Time{}
+			} else {
+				c.endpoint = nil
+				c.negativeErr = err
+				c.negativeAt = c.nowFunc()
+			}
+			if c.discoverFlight == flight {
+				c.discoverFlight = nil
+			}
+			c.mu.Unlock()
+			close(flight.done)
+		}()
+
+		select {
+		case <-flight.done:
+			return flight.endpoint, flight.err
+		case <-ctx.Done():
+			return LSEndpoint{}, ctx.Err()
+		}
 	}
-	found, err := c.discoverer.Discover(ctx)
-	if err != nil {
-		return LSEndpoint{}, err
-	}
-	if !isStrictLoopbackURL(found.BaseURL) {
-		return LSEndpoint{}, ErrLSNonLoopback
-	}
-	c.mu.Lock()
-	c.endpoint = &found
-	c.mu.Unlock()
-	return found, nil
 }
 
 func (c *LSClient) postOnce(ctx context.Context, ep LSEndpoint, method string, payload map[string]any) ([]byte, int, error) {

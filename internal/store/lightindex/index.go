@@ -397,17 +397,30 @@ func (repository *Repository) ListLightSessionScans(ctx context.Context) ([]Ligh
 	}
 	var sessions []lightSessionModel
 	var scans []lightTokenScanModel
+	var targets []lightTokenAppendTargetModel
 	err := repository.database.ViewSnapshot(ctx, func(ctx context.Context, connection *gorm.DB) error {
 		if err := connection.WithContext(ctx).Order("updated_at_ms DESC, session_id").Find(&sessions).Error; err != nil {
 			return err
 		}
-		return connection.WithContext(ctx).Table("light_token_scans AS scans").
+		if err := connection.WithContext(ctx).Table("light_token_scans AS scans").
 			Select("scans.*").
 			Joins("JOIN light_sessions AS sessions ON sessions.session_id = scans.session_id AND (sessions.active_token_generation = scans.generation OR sessions.pending_token_generation = scans.generation)").
-			Find(&scans).Error
+			Find(&scans).Error; err != nil {
+			return err
+		}
+		return connection.WithContext(ctx).Find(&targets).Error
 	})
 	if err != nil {
 		return nil, err
+	}
+	type scanKey struct {
+		sessionID  string
+		generation int64
+	}
+	targetsByKey := make(map[scanKey]*lightTokenAppendTargetModel, len(targets))
+	for index := range targets {
+		t := &targets[index]
+		targetsByKey[scanKey{sessionID: t.SessionID, generation: t.Generation}] = t
 	}
 	output := make([]LightSessionScanSnapshot, 0, len(sessions))
 	byID := make(map[string]int, len(sessions))
@@ -420,19 +433,23 @@ func (repository *Repository) ListLightSessionScans(ctx context.Context) ([]Ligh
 		if !ok {
 			return nil, ErrLightTokenConflict
 		}
-		scan := lightTokenScanFromModel(model)
 		session := &output[position]
-		pending := session.Session.PendingGeneration != nil && scan.Generation == *session.Session.PendingGeneration
-		active := session.Session.ActiveGeneration == scan.Generation
+		pending := session.Session.PendingGeneration != nil && model.Generation == *session.Session.PendingGeneration
+		active := session.Session.ActiveGeneration == model.Generation
 		if !pending && !active {
 			return nil, ErrLightTokenConflict
 		}
-		// An in-place append keeps the active generation visible while it is pending.
+		// 原位追加通过暂存表隔离待写入目标，Active 保持已提交快照，Pending 叠加目标元数据。
 		if pending {
-			session.Pending = &scan
+			pendingScan := lightTokenScanFromModel(applyAppendTargetToScan(
+				model,
+				targetsByKey[scanKey{sessionID: model.SessionID, generation: model.Generation}],
+			))
+			session.Pending = &pendingScan
 		}
 		if active {
-			session.Active = &scan
+			activeScan := lightTokenScanFromModel(model)
+			session.Active = &activeScan
 		}
 	}
 	for _, session := range output {

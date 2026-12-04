@@ -40,7 +40,6 @@ internal sealed class TrayPanel:Window,IDisposable
     private readonly TextBlock feedback=PresentationControls.Text("");
     private readonly ComboBox picker=new(){HorizontalAlignment=HorizontalAlignment.Stretch};
     private readonly Border root;
-    private readonly DispatcherTimer refresh=new(){Interval=TimeSpan.FromSeconds(30)};
     private TrayPreferences preferences;
     private bool visible,disposed,rendering,capturing,refreshing;
     private LoadKind presentedKind=LoadKind.Idle;
@@ -71,7 +70,6 @@ internal sealed class TrayPanel:Window,IDisposable
         var style=GetWindowLongPtrW(Handle,-20).ToInt64();SetWindowLongPtrW(Handle,-20,new IntPtr((style|0x80)&~0x40000L));
         picker.SelectionChanged+=async(_,_)=>{if(rendering || picker.SelectedItem is not ComboBoxItem{Tag:string provider})return;host.SelectTrayProvider(provider);slot.Clear();await LoadAsync();};
         slot.Changed+=()=>host.Dispatch(Render);
-        refresh.Tick+=async(_,_)=>{if(visible && !capturing)await LoadAsync();};
         Render();
     }
     public void Toggle(RectInt32 target)
@@ -83,7 +81,7 @@ internal sealed class TrayPanel:Window,IDisposable
     public void Show(RectInt32 target)
     {
         if(disposed)return;anchor=target;visible=true;root.RequestedTheme=host.CurrentTheme;
-        Position();Activate();refresh.Start();_ = LoadAsync();
+        Position();Activate();_ = LoadAsync();
     }
     public void Position()
     {
@@ -97,9 +95,10 @@ internal sealed class TrayPanel:Window,IDisposable
         y=Math.Clamp(y,area.Y+8,area.Y+area.Height-height-8);
         AppWindow.MoveAndResize(new RectInt32(x,y,width,height));
     }
-    public void Hide(){if(!visible)return;visible=false;dismissed=DateTimeOffset.UtcNow;refresh.Stop();slot.Cancel();AppWindow.Hide();}
+    public void Hide(){if(!visible)return;visible=false;dismissed=DateTimeOffset.UtcNow;slot.Cancel();AppWindow.Hide();}
     public void Invalidate(string? domain)
     {
+        if(!TrayPresentation.DependsOn(host.Workspace.TrayProvider,domain))return;
         if(domain is null or "settings" or "account"){slot.Clear();TooltipChanged?.Invoke("Codex Pulse");}
         if(visible && !capturing)_=LoadAsync();
     }
@@ -109,7 +108,7 @@ internal sealed class TrayPanel:Window,IDisposable
         if(activeProvider!=host.Workspace.TrayProvider){slot.Clear();if(visible && !capturing)_=LoadAsync();}
         else Render();
     }
-    private async Task LoadAsync()
+    private async Task LoadAsync(bool force=false)
     {
         if(!visible || disposed || capturing)return;
         if(host.Session?.State!=CoreConnectionState.Connected){slot.Clear(host.Session?.State==CoreConnectionState.Recovery);Render();return;}
@@ -123,27 +122,27 @@ internal sealed class TrayPanel:Window,IDisposable
             if(Workspace.SupportsQuota(provider))
             {
                 var qr=new QuotaCurrentRequest{Provider=new(){Provider=provider},EvaluatedAtMs=now};
-                var q=host.Client.QueryAsync("QuotaCurrent",qr,context,["quota","quota_"+provider,"account"],(core,d,c)=>core.QuotaCurrentAsync(qr,deadline:d,cancellationToken:c),ct,true);
+                var q=host.Client.QueryAsync("QuotaCurrent",qr,context,["quota","quota_"+provider,"account"],(core,d,c)=>core.QuotaCurrentAsync(qr,deadline:d,cancellationToken:c),ct,force);
                 Task<AccountSnapshotResponse?> a=Task.FromResult<AccountSnapshotResponse?>(null);
                 if(Workspace.SupportsAccountSnapshot(provider))
                 {
                     var ar=new AccountSnapshotRequest{Provider=new(){Provider=provider},EvaluatedAtMs=now,TimeZone=context.TimeZone};
-                    a=Optional(host.Client.QueryAsync("AccountSnapshot",ar,context,["account"],(core,d,c)=>core.AccountSnapshotAsync(ar,deadline:d,cancellationToken:c),ct,true));
+                    a=Optional(host.Client.QueryAsync("AccountSnapshot",ar,context,["account"],(core,d,c)=>core.AccountSnapshotAsync(ar,deadline:d,cancellationToken:c),ct,force));
                 }
                 var pr=new QuotaPaceRequest{Provider=new(){Provider=provider},EvaluatedAtMs=now};
-                var p=host.Client.QueryAsync("QuotaPace",pr,context,["quota","quota_"+provider,"account"],(core,d,c)=>core.QuotaPaceAsync(pr,deadline:d,cancellationToken:c),ct,true);
+                var p=host.Client.QueryAsync("QuotaPace",pr,context,["quota","quota_"+provider,"account"],(core,d,c)=>core.QuotaPaceAsync(pr,deadline:d,cancellationToken:c),ct,force);
                 var optionalQuota=Optional(q);var optionalAccount=a;var optionalPace=Optional(p);
                 await Task.WhenAll(optionalQuota,optionalAccount,optionalPace);quota=await optionalQuota;account=await optionalAccount;pace=await optionalPace;
             }
             var resolution=DashboardPresentation.ResolveRange(context,quota?.Current,DateTimeOffset.Now);
             var ur=new UsageCostRequest{Provider=new(){Provider=provider},ExactRange=resolution.Exact.Clone(),Granularity=resolution.Granularity};
-            var usageTask=host.Client.QueryAsync("UsageCost",ur,context,["index","account"],(core,d,c)=>core.UsageCostAsync(ur,deadline:d,cancellationToken:c),ct,true);
+            var usageTask=host.Client.QueryAsync("UsageCost",ur,context,["index","account"],(core,d,c)=>core.UsageCostAsync(ur,deadline:d,cancellationToken:c),ct,force);
             Task<ProjectListResponse?> projectsTask=Task.FromResult<ProjectListResponse?>(null);
             if(preferences.ShowProjects)
             {
                 var request=new ListProjectsRequest{Query=new(){Provider=new(){Provider=provider},ExactTimeRange=resolution.Exact.Clone(),Page=new(){Limit=5}}};
                 request.Query.Sort.Add(new SortTerm{Field=provider=="cursor"?"lastActivityAt":"totalTokens",Direction="desc"});
-                projectsTask=Optional(host.Client.QueryAsync("ListProjects",request,context,["index","account"],(core,d,c)=>core.ListProjectsAsync(request,deadline:d,cancellationToken:c),ct,true));
+                projectsTask=Optional(host.Client.QueryAsync("ListProjects",request,context,["index","account"],(core,d,c)=>core.ListProjectsAsync(request,deadline:d,cancellationToken:c),ct,force));
             }
             await Task.WhenAll(usageTask,projectsTask);
             return new Snapshot(provider,quota,account,pace,await usageTask,await projectsTask,resolution.Exact,resolution.Fallback,DateTimeOffset.Now.ToUnixTimeMilliseconds());
@@ -182,11 +181,11 @@ internal sealed class TrayPanel:Window,IDisposable
                     document.Children.Add(summaryLine);
                 }
                 if(value.Provider!="dsh")document.Children.Add(PresentationControls.Text(value.Provider!="codex" || trusted?TrayPresentation.Identity(value.Provider,value.Account,privacy,L):L.Text("正在确认账号；在线额度暂不展示。","Confirming account; online quota withheld.")));
-                if(trusted && value.Quota?.Current is {} quota)
+                if(trusted && value.Quota is {Current:{} quota} quotaResponse)
                 {
                     if(value.Provider=="agy")
                     {
-                        var pools=QuotaPresentation.AgyPools(quota,L);
+                        var pools=QuotaPresentation.AgyPools(quotaResponse,L);
                         if(pools.Count==0)document.Children.Add(PresentationControls.Text(L.Text("尚无可用配额池；本地用量仍可独立查看。","No quota pools available yet; local usage remains independent.")));
                         foreach(var pool in pools)
                         {
@@ -242,7 +241,7 @@ internal sealed class TrayPanel:Window,IDisposable
                 document.Children.Add(PresentationControls.Text(rangeLabel+"\n"+L.Timestamp(value.Range.StartAtMs,value.Range.TimeZone)+" — "+L.Timestamp(value.Range.EndAtMs,value.Range.TimeZone),12));
                 document.Children.Add(PresentationControls.Text("Token · "+L.Tokens(value.Usage.Totals?.TotalTokens),24));
                 if(preferences.ShowCost)document.Children.Add(PresentationControls.Text(L.Text("API 等价估算 · ","API-equivalent estimate · ")+L.Money(value.Usage.Totals?.EstimatedUsdMicros)+L.Text("（非订阅账单）"," (not a subscription bill)")));
-                document.Children.Add(Charts.Bars(DashboardPresentation.UsageTrend(value.Usage),L,"Token",true,compact:true,showLegend:value.Provider=="agy"));
+                document.Children.Add(Charts.Bars(DashboardPresentation.UsageTrend(value.Usage,L),L,"Token",true,compact:true,showLegend:value.Provider=="agy"));
                 if(preferences.ShowProjects && value.Projects is {} projects)
                 {
                     document.Children.Add(PresentationControls.Heading(value.Provider=="agy"?L.Text("近 7 天项目摘要 · 前 5","Last 7 days projects · Top 5"):L.Text("项目摘要 · 前 5","Project summary · Top 5")));
@@ -279,9 +278,9 @@ internal sealed class TrayPanel:Window,IDisposable
         try
         {
             var request=new QuotaRefreshRequest{Provider=new(){Provider=provider},Source="quota"};var result=await host.Client.MutateAsync((core,d,ct)=>core.RequestQuotaRefreshAsync(request,deadline:d,cancellationToken:ct));
-            if(provider!=host.Workspace.TrayProvider || generation!=host.Workspace.Generation){feedback.Text=L.Text("上下文已变化，正在重读当前快照。","Context changed; reading the current snapshot.");await LoadAsync();return;}
-            if(result.Receipt?.ProviderContext?.EffectiveProvider is {} received && received!=provider){feedback.Text=L.Text("回执客户端不一致，请重新读取。","Receipt client differs. Reload.");await LoadAsync();return;}
-            feedback.Text=result.Receipt is {} receipt?receipt.Fetched?L.Text("已取得数据，重新读取快照。","Data fetched; reading snapshot."):L.Text("本次未获取新数据：","No new data: ")+receipt.Reason:L.Text("刷新结果未知；只回读，不重发。","Refresh outcome unknown; readback only, no replay.");await LoadAsync();
+            if(provider!=host.Workspace.TrayProvider || generation!=host.Workspace.Generation){feedback.Text=L.Text("上下文已变化，正在重读当前快照。","Context changed; reading the current snapshot.");await LoadAsync(force:true);return;}
+            if(result.Receipt?.ProviderContext?.EffectiveProvider is {} received && received!=provider){feedback.Text=L.Text("回执客户端不一致，请重新读取。","Receipt client differs. Reload.");await LoadAsync(force:true);return;}
+            feedback.Text=result.Receipt is {} receipt?receipt.Fetched?L.Text("已取得数据，重新读取快照。","Data fetched; reading snapshot."):L.Text("本次未获取新数据：","No new data: ")+receipt.Reason:L.Text("刷新结果未知；只回读，不重发。","Refresh outcome unknown; readback only, no replay.");await LoadAsync(force:true);
         }
         catch(Exception e)when(e is RpcException or IOException){feedback.Text=L.Text("刷新未完成；请重读。","Refresh incomplete. Reload.");}
         finally{refreshing=false;Render();}
@@ -303,7 +302,7 @@ internal sealed class TrayPanel:Window,IDisposable
         catch(Exception e)when(e is IOException or COMException or ArgumentException or UnauthorizedAccessException){feedback.Text=L.Text("脱敏截图复制失败；未回退复制原文。","Private capture failed; original content was not copied.");}
         finally{capturing=false;Render();}
     }
-    public void Dispose(){if(disposed)return;disposed=true;refresh.Stop();slot.Dispose();Close();}
+    public void Dispose(){if(disposed)return;disposed=true;slot.Dispose();Close();}
     [DllImport("user32.dll")]private static extern uint GetDpiForWindow(IntPtr window);
     [DllImport("user32.dll",EntryPoint="GetWindowLongPtrW")]private static extern IntPtr GetWindowLongPtrW(IntPtr window,int index);
     [DllImport("user32.dll",EntryPoint="SetWindowLongPtrW")]private static extern IntPtr SetWindowLongPtrW(IntPtr window,int index,IntPtr value);

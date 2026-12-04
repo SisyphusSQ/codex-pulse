@@ -35,6 +35,8 @@ type coreComposition struct {
 	apiSubscriptions *apisubscriptions.Service
 	providerRefresh  *providerrefresh.Orchestrator
 	runtimeInfo      *runtimeinfo.Service
+	invalidation     queryInvalidationNotifier
+	agyAccountReader func(context.Context) (agyprovider.AccountSnapshot, error)
 }
 
 func composeCoreGraph(
@@ -171,7 +173,7 @@ func composeCoreGraph(
 				},
 			)
 			if qErr == nil {
-				agyService.BindQuota(agyQuotaCollector, repository)
+				agyService.BindQuota(agyQuotaCollector, newAGYQuotaStoreAdapter(repository, database))
 			}
 		}
 	}
@@ -182,7 +184,7 @@ func composeCoreGraph(
 		agyService.BindBeginner(controller)
 	}
 	agyService.SetRefreshNotifier(func() { _ = invalidation.Notify(context.Background(), core.InvalidationIndex) })
-	agyService.SetQuotaRefreshNotifier(func() { _ = invalidation.Notify(context.Background(), core.InvalidationQuota) })
+	agyService.SetQuotaRefreshNotifier(func() { _ = invalidation.Notify(context.Background(), core.InvalidationQuotaAGY) })
 	providerRouter, err := agentrouter.New(
 		usageService, invocationService, cursorService, cursorService, grokService, grokService,
 	)
@@ -286,9 +288,14 @@ func composeCoreGraph(
 	if err != nil {
 		return nil, err
 	}
+	var agyAccountReader func(context.Context) (agyprovider.AccountSnapshot, error)
+	if agyService != nil {
+		agyAccountReader = agyService.ReadAccountSnapshot
+	}
 	return &coreComposition{
 		service: service, apiSubscriptions: apiSubscriptions,
 		providerRefresh: orchestrator, runtimeInfo: runtimeService,
+		invalidation: invalidation, agyAccountReader: agyAccountReader,
 	}, nil
 }
 

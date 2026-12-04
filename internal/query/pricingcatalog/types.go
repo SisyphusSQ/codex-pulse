@@ -24,6 +24,7 @@ type ModelReferencePrice struct {
 	CachedInputMicros basequery.NumericValue `json:"cachedInputMicros"`
 	OutputMicros      basequery.NumericValue `json:"outputMicros"`
 	CacheWriteMicros  basequery.NumericValue `json:"cacheWriteMicros"`
+	Hidden            bool                   `json:"hidden"`
 }
 
 type CurrentResponse struct {

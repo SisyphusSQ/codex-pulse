@@ -14,6 +14,9 @@ import (
 func (r *Statistics) machineUsageSources(ctx context.Context, q statistics_dto.StatisticsQuery) *gorm.DB {
 	db := r.engine.DB(ctx).Table("pulse_machine_usage_sources AS mus").
 		Joins("JOIN pulse_sessions AS s ON s.id=mus.session_key AND s.deleted=0")
+	if q.Provider != "" {
+		db = db.Where("mus.provider = ?", q.Provider)
+	}
 	if q.SessionKey != "" {
 		db = db.Where("mus.session_key = ?", q.SessionKey)
 	}

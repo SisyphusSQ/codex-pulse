@@ -6,12 +6,32 @@ import (
 	"fmt"
 	"net/url"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/SisyphusSQ/codex-pulse/internal/agentprovider"
 	"github.com/SisyphusSQ/codex-pulse/internal/pricing"
 	basequery "github.com/SisyphusSQ/codex-pulse/internal/query"
 )
+
+var (
+	hiddenModelFamilies = []string{"gpt-5", "gpt-5.1", "gpt-5.2", "gpt-5.3", "gpt-5.4", "gpt-5.5"}
+	hiddenModelIDs      = map[string]struct{}{"gpt-5.6": {}}
+)
+
+// IsModelHidden reports whether a reference pricing model should be hidden by default in clients.
+func IsModelHidden(modelID string) bool {
+	normalized := strings.ToLower(modelID)
+	if _, exact := hiddenModelIDs[normalized]; exact {
+		return true
+	}
+	for _, family := range hiddenModelFamilies {
+		if normalized == family || strings.HasPrefix(normalized, family+"-") {
+			return true
+		}
+	}
+	return false
+}
 
 var ErrInvalidService = errors.New("pricing catalog query service is invalid")
 
@@ -119,6 +139,7 @@ func currentResponse(catalog pricing.CatalogVersion, evaluatedAtMS int64) (Curre
 		items = append(items, ModelReferencePrice{
 			ModelID: model.ModelPattern, InputMicros: input,
 			CachedInputMicros: cached, OutputMicros: output, CacheWriteMicros: cacheWrite,
+			Hidden: IsModelHidden(model.ModelPattern),
 		})
 	}
 	sort.Slice(items, func(left, right int) bool {
@@ -177,6 +198,7 @@ func currentCursorResponse(evaluatedAtMS int64) (CurrentResponse, error) {
 		items = append(items, ModelReferencePrice{
 			ModelID: rate.ModelID, InputMicros: input, CacheWriteMicros: cacheWrite,
 			CachedInputMicros: cacheRead, OutputMicros: output,
+			Hidden: IsModelHidden(rate.ModelID),
 		})
 	}
 	sort.Slice(items, func(left, right int) bool { return items[left].ModelID < items[right].ModelID })
@@ -234,6 +256,7 @@ func currentGrokResponse(evaluatedAtMS int64) (CurrentResponse, error) {
 		items = append(items, ModelReferencePrice{
 			ModelID: rate.ModelID, InputMicros: input, CachedInputMicros: cached,
 			OutputMicros: output, CacheWriteMicros: cacheWrite,
+			Hidden: IsModelHidden(rate.ModelID),
 		})
 	}
 	sort.Slice(items, func(left, right int) bool { return items[left].ModelID < items[right].ModelID })
@@ -290,6 +313,7 @@ func currentDSHResponse(evaluatedAtMS int64) (CurrentResponse, error) {
 		items = append(items, ModelReferencePrice{
 			ModelID: rate.ModelID, InputMicros: input, CachedInputMicros: cached,
 			OutputMicros: output, CacheWriteMicros: cacheWrite,
+			Hidden: IsModelHidden(rate.ModelID),
 		})
 	}
 	var openAI pricing.CatalogVersion
@@ -318,8 +342,10 @@ func currentDSHResponse(evaluatedAtMS int64) (CurrentResponse, error) {
 		if err != nil {
 			return CurrentResponse{}, err
 		}
-		items = append(items, ModelReferencePrice{ModelID: "OpenAI / " + price.ModelPattern,
-			InputMicros: input, CachedInputMicros: cached, OutputMicros: output, CacheWriteMicros: written})
+		dshModelID := "OpenAI / " + price.ModelPattern
+		items = append(items, ModelReferencePrice{ModelID: dshModelID,
+			InputMicros: input, CachedInputMicros: cached, OutputMicros: output, CacheWriteMicros: written,
+			Hidden: IsModelHidden(dshModelID)})
 	}
 	sort.Slice(items, func(left, right int) bool { return items[left].ModelID < items[right].ModelID })
 	meta, err := basequery.NewResponseMeta(basequery.ResponseComplete, nil, nil)
@@ -374,6 +400,7 @@ func currentAGYResponse(evaluatedAtMS int64) (CurrentResponse, error) {
 		items = append(items, ModelReferencePrice{
 			ModelID: rate.ModelID, InputMicros: input, CachedInputMicros: cached,
 			OutputMicros: output, CacheWriteMicros: cacheWrite,
+			Hidden: IsModelHidden(rate.ModelID),
 		})
 	}
 	sort.Slice(items, func(left, right int) bool { return items[left].ModelID < items[right].ModelID })

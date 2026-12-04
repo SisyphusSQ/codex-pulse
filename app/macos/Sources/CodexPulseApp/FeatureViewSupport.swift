@@ -288,11 +288,12 @@ func timestampText(_ value: Codexpulse_Core_V1_NumericValue) -> String {
 }
 
 func timestampText(_ milliseconds: Int64) -> String {
-    let formatter = DateFormatter()
-    formatter.locale = AppLocalizationRegistry.shared.current.locale
-    formatter.dateStyle = .medium
-    formatter.timeStyle = .short
-    return formatter.string(from: Date(timeIntervalSince1970: TimeInterval(milliseconds) / 1_000))
+    FormatterPool.shared.formatDate(
+        Date(timeIntervalSince1970: TimeInterval(milliseconds) / 1_000),
+        dateStyle: .medium,
+        timeStyle: .short,
+        locale: AppLocalizationRegistry.shared.current.locale
+    )
 }
 
 func attributionText(_ value: Codexpulse_Core_V1_AttributionValue) -> String {

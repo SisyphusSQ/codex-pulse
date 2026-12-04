@@ -1,6 +1,7 @@
 package schema_repo
 
 import (
+	"encoding/json/v2"
 	"errors"
 	"os"
 	"path/filepath"
@@ -8,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	reportingv1 "github.com/SisyphusSQ/codex-pulse/api/codexpulse/reporting/v1"
 	reporting_do "github.com/SisyphusSQ/codex-pulse/server/internal/models/do/mysql/reporting_do"
 	schema_do "github.com/SisyphusSQ/codex-pulse/server/internal/models/do/mysql/schema_do"
 	"github.com/SisyphusSQ/codex-pulse/server/internal/repository/mysql/reporting_repo"
@@ -295,5 +297,75 @@ func TestV8UsageCutoverPreservesPublishedMultisetAndRollsBackOnFailure(t *testin
 	}
 	if want := []reporting_do.Usage{migrated, untimed, published}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("effective projections changed: %+v", got)
+	}
+}
+
+func TestV10UpgradeAddsV11ColumnsIndexesRetiredTableAndBackfillsAllProviders(t *testing.T) {
+	s, engine, _ := openTestDatabase(t, filepath.Join(t.TempDir(), "private", "center.sqlite"))
+	if err := s.Init(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	db := engine.DB(t.Context())
+	// 模拟 v10 库状态：回退 v11 新增表、索引与列，并保留既有 Codex 机器投影与非 Codex 来源。
+	for _, stmt := range []string{
+		"DROP TABLE pulse_retired_versions",
+		"DROP INDEX idx_quota_provider_account_window",
+		"DROP INDEX idx_machine_usage_client_time",
+		"ALTER TABLE pulse_session_capsules DROP COLUMN session_role",
+		"ALTER TABLE pulse_machine_usage_sources DROP COLUMN provider",
+	} {
+		if err := db.Exec(stmt).Error; err != nil {
+			t.Fatal(stmt, err)
+		}
+	}
+	if err := db.Exec(`INSERT INTO pulse_machine_usage_sources(session_key,client_id,source_id,session_id,title,project_id,collected_at_ms,complete,conflict,first_observed_at_ms,last_observed_at_ms,untimed_models)
+		VALUES('codex-sess','client-1','codex-src','raw-codex','Codex','proj-codex',1000,1,0,1000,2000,NULL)`).Error; err != nil {
+		t.Fatal(err)
+	}
+	agySnap := reportingv1.SessionSnapshot{
+		Provider: "agy", HomeID: "home-agy", SessionID: "raw-agy", Revision: 1, CollectedAtMS: 3000,
+		Title: "AGY", ProjectID: "proj-agy", ProjectName: "AGY", SourceKind: "agy_local", SessionKind: "session",
+		SessionRole: "swarm_worker", Complete: true,
+		Contributions: []reportingv1.Contribution{{
+			ID:           reportingv1.Key("c1"),
+			ObservedAtMS: new(int64(2500)),
+			TotalTokens:  new(int64(42)),
+			CostStatus:   "unpriced",
+		}},
+	}
+	agyBody, err := json.Marshal(agySnap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agyKey := reportingv1.Key("agy", "raw-agy")
+	if err := db.Create(&reporting_do.Session{ID: agyKey, Provider: "agy", SessionID: "raw-agy", Title: "AGY", ProjectID: "p", SourceKind: "agy_local", SessionKind: "session", CanonicalSourceID: "agy-src", CanonicalRevision: 1, CollectedAtMS: 3000, Complete: true}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&reporting_do.SessionSource{ID: "agy-src", SessionKey: agyKey, ClientID: "client-1", HomeID: "home-agy", SourceKind: "agy_local", Revision: 1, CollectedAtMS: 3000, Digest: "d", Payload: string(agyBody)}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&schema_do.SchemaVersion{}).Where("id = ?", 1).Updates(map[string]any{
+		"version":  10,
+		"checksum": "ca49f8facf10578de111d673cce9149d3f95bfbbbed84b2846e69d22f9651148",
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := s.Migrate(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.Check(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if !db.Migrator().HasTable("pulse_retired_versions") || !db.Migrator().HasColumn("pulse_session_capsules", "session_role") || !db.Migrator().HasIndex("pulse_quota_observations", "idx_quota_provider_account_window") || !db.Migrator().HasIndex("pulse_machine_usage_sources", "idx_machine_usage_client_time") {
+		t.Fatal("v11 objects missing after upgrade")
+	}
+	var rows []reporting_do.MachineUsageSource
+	if err := db.Order("provider, session_key").Find(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 || rows[0].Provider != "agy" || rows[0].FirstObservedAtMS == nil || *rows[0].FirstObservedAtMS != 2500 || rows[1].Provider != "codex" || rows[1].SessionKey != "codex-sess" {
+		t.Fatalf("machine usage backfill mismatch: %+v", rows)
 	}
 }

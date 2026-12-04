@@ -52,7 +52,7 @@ func readCodexSubscriptionRecords(
 	records := CodexSubscriptionRecords{
 		Binding: subscriptionaccounts.Binding{
 			State:             subscriptionaccounts.BindingState(binding.State),
-			AccountScope:      cloneQuotaString(binding.AccountScope),
+			AccountScope:      clonePtr(binding.AccountScope),
 			BindingGeneration: binding.BindingGeneration,
 		},
 		Detected: make([]subscriptionaccounts.DetectedAccount, 0, len(detected)),
@@ -114,9 +114,9 @@ func (repository *Repository) RecordDetectedCodexSubscriptionProfile(
 		if email != nil {
 			changed = !equalCodexSubscriptionPointer(current.DetectedEmail, email) ||
 				!equalCodexSubscriptionPointer(current.EmailMatchKey, matchKey)
-			next.DetectedEmail = cloneQuotaString(email)
-			next.EmailMatchKey = cloneQuotaString(matchKey)
-			next.DetectedEmailObservedAtMS = cloneInt64Value(profile.ObservedAtMS)
+			next.DetectedEmail = clonePtr(email)
+			next.EmailMatchKey = clonePtr(matchKey)
+			next.DetectedEmailObservedAtMS = pointerToValue(profile.ObservedAtMS)
 		}
 		if current.AutomaticPlanState != profile.Automatic.State {
 			changed = true
@@ -134,7 +134,7 @@ func (repository *Repository) RecordDetectedCodexSubscriptionProfile(
 			}
 			next.AutomaticPlan = nil
 		}
-		next.AutomaticPlanObservedAtMS = cloneInt64Value(profile.ObservedAtMS)
+		next.AutomaticPlanObservedAtMS = pointerToValue(profile.ObservedAtMS)
 		revision, err := nextSubscriptionRevision(current.Revision)
 		if err != nil {
 			return err
@@ -789,11 +789,11 @@ func manualModelFromNormalized(
 ) codexSubscriptionManualEntryModel {
 	return codexSubscriptionManualEntryModel{
 		ManualEntryID:  id,
-		Email:          cloneQuotaString(normalized.Email),
-		EmailMatchKey:  cloneQuotaString(normalized.EmailMatchKey),
-		Alias:          cloneQuotaString(normalized.Alias),
+		Email:          clonePtr(normalized.Email),
+		EmailMatchKey:  clonePtr(normalized.EmailMatchKey),
+		Alias:          clonePtr(normalized.Alias),
 		ManualPlan:     normalized.Plan,
-		MembershipDate: cloneQuotaString(normalized.MembershipDate),
+		MembershipDate: clonePtr(normalized.MembershipDate),
 		DateKind:       normalized.DateKind,
 		Revision:       revision,
 		CreatedAtMS:    createdAtMS,
@@ -830,7 +830,7 @@ func equalCodexSubscriptionPointer[Value comparable](left, right *Value) bool {
 func subscriptionMutation(result subscriptionaccounts.MutationResult, reason string) CodexSubscriptionMutation {
 	mutation := CodexSubscriptionMutation{Result: string(result)}
 	if reason != "" {
-		mutation.Reason = cloneQuotaString(&reason)
+		mutation.Reason = clonePtr(&reason)
 	}
 	return mutation
 }
@@ -872,9 +872,4 @@ func nextSubscriptionRevision(current int64) (int64, error) {
 		return 0, invalidRecord("codex subscription revision is exhausted")
 	}
 	return current + 1, nil
-}
-
-func cloneInt64Value(value int64) *int64 {
-	copied := value
-	return &copied
 }

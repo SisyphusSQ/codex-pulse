@@ -23,18 +23,20 @@ func (service *QueryService) ReadAccountSnapshot(ctx context.Context) (AccountSn
 		if status, err := qc.client.GetUserStatus(ctx); err == nil {
 			email := strings.TrimSpace(status.Email)
 			plan := NormalizeAGYPlanType(status.PlanName, status.TierName, status.TierID)
+			qc.mu.Lock()
+			// 切号或退出登录时必须无条件覆盖旧状态（含 plan == ""），防止跨账号套餐名污染。
+			qc.lastAccountEmail = email
+			qc.lastAccountPlan = plan
+			if id := status.AccountIdentity(); id != "" {
+				qc.lastAccountScope = agyAccountScopeDigest(id)
+			} else {
+				qc.lastAccountScope = ""
+			}
+			qc.mu.Unlock()
 			if email != "" || plan != "" {
-				qc.mu.Lock()
-				qc.lastAccountEmail = email
-				if plan != "" {
-					qc.lastAccountPlan = plan
-				}
-				if id := status.AccountIdentity(); id != "" {
-					qc.lastAccountScope = agyAccountScopeDigest(id)
-				}
-				qc.mu.Unlock()
 				return AccountSnapshot{Email: email, PlanType: plan}, nil
 			}
+			return AccountSnapshot{}, nil
 		}
 		// 离线时若当前进程曾在本轮会话读取过，可复用内存态并回退持久化 PlanType
 		qc.mu.Lock()

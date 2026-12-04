@@ -107,6 +107,12 @@ func (s *Schema) init(ctx context.Context) error {
 			if strings.HasPrefix(statement, "CREATE INDEX idx_") {
 				continue
 			}
+			if strings.HasPrefix(statement, "ALTER TABLE ") {
+				if err := s.execAlter(ctx, statement); err != nil {
+					return fmt.Errorf("initialize center structure: %w", err)
+				}
+				continue
+			}
 			if err := s.engine.DB(ctx).Exec(statement).Error; err != nil {
 				return fmt.Errorf("initialize center structure: %w", err)
 			}
@@ -124,4 +130,15 @@ func (s *Schema) init(ctx context.Context) error {
 	}
 	// MySQL DDL 会隐式提交；标记放在全部 DDL 和读回成功之后，不冒充可事务回滚。
 	return initialize(ctx)
+}
+
+func (s *Schema) execAlter(ctx context.Context, ddl string) error {
+	db := s.engine.DB(ctx)
+	fields := strings.Fields(ddl)
+	if len(fields) >= 6 && fields[0] == "ALTER" && fields[1] == "TABLE" && fields[3] == "ADD" && fields[4] == "COLUMN" {
+		if db.Migrator().HasColumn(fields[2], fields[5]) {
+			return nil
+		}
+	}
+	return db.Exec(ddl).Error
 }

@@ -56,7 +56,7 @@ export function installReviewApi(scenario:ReviewScenario,modelUsage?:ReviewModel
   if(method==='POST'&&path==='/api/v1/logout'){signedIn=false;return response({applied:true});}
   if(method==='GET'){
    if(scenario==='error'&&path!=='/api/v1/version')return response(null,503);
-   if(path==='/api/v1/version')return response({version:'设计预览',commit:'合成样本',built_at:'',reporting_protocol:1,throughput_capsule:1,schema:10});
+   if(path==='/api/v1/version')return response({version:'设计预览',commit:'合成样本',built_at:'',reporting_protocol:1,throughput_capsule:1,schema:11});
    if(path==='/api/v1/catalog')return response(reviewCatalog);
    if(['/api/v1/statistics/summary','/api/v1/statistics/annual','/api/v1/statistics/totals','/api/v1/statistics/activity','/api/v1/statistics/top-sessions','/api/v1/statistics/providers','/api/v1/statistics/models'].includes(path))return response(summary());
    if(path==='/api/v1/statistics/source-usage')return response(scenario==='empty'?{...reviewSourceUsage(filter),items:[]}:reviewSourceUsage(filter));
@@ -92,7 +92,7 @@ export function installReviewApi(scenario:ReviewScenario,modelUsage?:ReviewModel
     data.accounts=data.accounts.filter(a=>(!filter.provider||a.provider===filter.provider)&&(!url.searchParams.get('account_key')||a.key===url.searchParams.get('account_key')));
     if('credits' in data){
      if(path.endsWith('/accounts')){data.windows=[];data.credits=[];}
-     for(const w of data.windows){w.observation_count=w.observations.length;if(url.searchParams.get('view')==='summary'){delete w.observation_count;w.observations=[];w.cycles=[];}else if(url.searchParams.get('view')==='evidence'){const page=Number(url.searchParams.get('page')??1),limit=Number(url.searchParams.get('limit')??20);w.observations=w.observations.slice((page-1)*limit,page*limit);}}
+     for(const w of data.windows){w.observation_count=w.observations.length;w.distinct_clients=new Set(w.observations.map(o=>o.client_id)).size;if(url.searchParams.get('view')==='summary'){delete w.observation_count;w.observations=[];w.cycles=[];}else if(url.searchParams.get('view')==='evidence'){const page=Number(url.searchParams.get('page')??1),limit=Number(url.searchParams.get('limit')??20);w.observations=w.observations.slice((page-1)*limit,page*limit);}}
     }
     if(scenario==='empty'){data.accounts=[];data.windows=[];if('credits' in data){data.credits=[];data.paid_credits=[];}}
     return response(data);

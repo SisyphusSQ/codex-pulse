@@ -3,6 +3,8 @@ package schema_repo
 import (
 	"context"
 
+	"gorm.io/gorm/clause"
+
 	reporting_do "github.com/SisyphusSQ/codex-pulse/server/internal/models/do/mysql/reporting_do"
 	reporting_dto "github.com/SisyphusSQ/codex-pulse/server/internal/models/dto/reporting_dto"
 	"github.com/SisyphusSQ/codex-pulse/server/internal/repository/mysql/reporting_repo"
@@ -10,15 +12,18 @@ import (
 	"github.com/SisyphusSQ/codex-pulse/server/utils"
 )
 
-func (s *Schema) backfillMachineUsage(ctx context.Context) error {
+func (s *Schema) backfillMachineUsage(ctx context.Context, nonCodexOnly bool) error {
 	const sessionBatch = 64
 	db := s.engine.DB(ctx)
 	sources := reporting_repo.NewReporting(s.engine)
 	after := ""
 	for {
 		var keys []string
-		if err := db.Model(&reporting_do.Session{}).Where("provider = ? AND id > ?", "codex", after).
-			Order("id").Limit(sessionBatch).Pluck("id", &keys).Error; err != nil {
+		query := db.Model(&reporting_do.Session{}).Where("id > ?", after)
+		if nonCodexOnly {
+			query = query.Where("provider <> ?", "codex")
+		}
+		if err := query.Order("id").Limit(sessionBatch).Pluck("id", &keys).Error; err != nil {
 			return err
 		}
 		if len(keys) == 0 {
@@ -67,7 +72,7 @@ func (s *Schema) backfillMachineUsage(ctx context.Context) error {
 		}
 		// 在同一连接读完正文流，再写入这些会话的轻量投影。
 		if len(projections) != 0 {
-			if err := db.CreateInBatches(projections, sessionBatch).Error; err != nil {
+			if err := db.Clauses(clause.OnConflict{UpdateAll: true}).CreateInBatches(projections, sessionBatch).Error; err != nil {
 				return err
 			}
 		}

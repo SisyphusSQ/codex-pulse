@@ -4,6 +4,7 @@ package reporting_do
 type MachineUsageSource struct {
 	SessionKey        string `gorm:"primaryKey"`
 	ClientID          string `gorm:"primaryKey"`
+	Provider          string `gorm:"default:codex"`
 	SourceID          string
 	SessionID         string
 	Title             string

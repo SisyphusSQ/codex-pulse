@@ -23,7 +23,7 @@ func sessionCapsule(kind, id, key, client string, s reportingv1.SessionSnapshot)
 	}
 	slices.Sort(ids)
 	sum := sha256.Sum256([]byte(strconv.FormatInt(s.HistoryStartAtMS, 10) + "\n" + strings.Join(ids, "\n")))
-	row = reporting_do.SessionCapsule{Kind: kind, ID: id, SessionKey: key, ClientID: client, Complete: s.Complete, Deleted: s.Deleted, FactsDigest: hex.EncodeToString(sum[:])}
+	row = reporting_do.SessionCapsule{Kind: kind, ID: id, SessionKey: key, ClientID: client, Complete: s.Complete, Deleted: s.Deleted, FactsDigest: hex.EncodeToString(sum[:]), SessionRole: new(s.SessionRole)}
 	if s.Throughput != nil {
 		b, e := json.Marshal(s.Throughput)
 		if e != nil {

@@ -170,6 +170,8 @@ func (service *Service) UsageCost(
 			return UsageCostResponse{}, basequery.NewUnavailableFailure(err)
 		}
 	}
+	response.ActivitySummary = ComputeUsageCostActivitySummary(response, request.Granularity)
+	response.CacheHitRate = ComputeCacheHitRatePercent(response.Totals)
 	return response, nil
 }
 

@@ -21,7 +21,19 @@ type ExportFactsPage struct {
 	Done      bool
 }
 
-func (e *Exporter) captureIdentities(ctx context.Context) error {
+type identitiesCapturedContextKey struct{}
+
+func withIdentitiesCaptured(ctx context.Context) context.Context {
+	return context.WithValue(ctx, identitiesCapturedContextKey{}, true)
+}
+
+func identitiesAlreadyCaptured(ctx context.Context) bool {
+	v, _ := ctx.Value(identitiesCapturedContextKey{}).(bool)
+	return v
+}
+
+// CaptureIdentities 供 Runtime 在单轮 cycle 顶部统一采集一次账号身份。
+func (e *Exporter) CaptureIdentities(ctx context.Context) error {
 	if e.identities != nil {
 		identities, err := e.identities.ReportingAccountIdentities(ctx)
 		if err != nil {
@@ -58,6 +70,13 @@ func (e *Exporter) captureIdentities(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+func (e *Exporter) captureIdentities(ctx context.Context) error {
+	if identitiesAlreadyCaptured(ctx) {
+		return nil
+	}
+	return e.CaptureIdentities(ctx)
 }
 func (e *Exporter) FactsPartition(ctx context.Context, provider string) (string, error) {
 	source, err := e.source(ctx, provider, 0)

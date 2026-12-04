@@ -169,7 +169,7 @@ internal sealed class SessionsPage:FeaturePage
         {
             panel.Children.Add(Text(L.Text("会话用量趋势 · ","Session usage trend · ")+AnalysisQueries.TrendGranularity(response.TrendGranularity,L),"SubtitleTextBlockStyle"));
             panel.Children.Add(PresentationControls.Caption(response.ReportingTimeZone));
-            var usage=new UsageCostResponse();usage.Trend.Add(response.Trend);usage.Models.Add(response.Models);panel.Children.Add(Charts.Bars(DashboardPresentation.UsageTrend(usage),L,"Token",true,continuous:true));
+            var usage=new UsageCostResponse();usage.Trend.Add(response.Trend);usage.Models.Add(response.Models);panel.Children.Add(Charts.Bars(DashboardPresentation.UsageTrend(usage,L),L,"Token",true,continuous:true));
         }
         if(item.Project?.HasId==true)
         {

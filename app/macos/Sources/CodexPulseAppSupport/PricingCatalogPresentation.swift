@@ -14,6 +14,15 @@ public enum ReferencePriceFormatter {
         }
     }
 
+    public static func shouldDisplay(
+        _ item: Codexpulse_Core_V1_ModelReferencePrice,
+        usesPublishedCatalog: Bool = false
+    ) -> Bool {
+        if item.hasHidden { return !item.hidden }
+        if usesPublishedCatalog { return true }
+        return shouldDisplay(modelID: item.modelID)
+    }
+
     public static func rate(
         _ value: Codexpulse_Core_V1_NumericValue,
         currency: String
@@ -32,11 +41,12 @@ public enum ReferencePriceFormatter {
         _ value: Codexpulse_Core_V1_NumericValue
     ) -> String? {
         guard value.hasValue, value.value >= 0, value.unit == "milliseconds" else { return nil }
-        let formatter = DateFormatter()
-        formatter.locale = AppLocalizationRegistry.shared.current.locale
-        formatter.dateStyle = .medium
-        formatter.timeStyle = .none
-        return formatter.string(from: Date(timeIntervalSince1970: TimeInterval(value.value) / 1_000))
+        return FormatterPool.shared.formatDate(
+            Date(timeIntervalSince1970: TimeInterval(value.value) / 1_000),
+            dateStyle: .medium,
+            timeStyle: .none,
+            locale: AppLocalizationRegistry.shared.current.locale
+        )
     }
 
     public static func sourceURL(

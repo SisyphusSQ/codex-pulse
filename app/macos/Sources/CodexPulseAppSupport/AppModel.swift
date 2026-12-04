@@ -91,83 +91,343 @@ private enum FeatureTaskKey: Hashable {
 
 @MainActor
 public final class AppModel: ObservableObject {
-    @Published public private(set) var state: AppViewState = .idle
+    @Published public private(set) var state: AppViewState = .idle {
+        didSet {
+            let phase = StatusBarFallbackPhase(viewState: state)
+            if statusStore.fallbackPhase != phase {
+                statusStore.fallbackPhase = phase
+            }
+        }
+    }
     @Published public private(set) var lastShutdownOutcome: ShutdownOutcome?
-    @Published public private(set) var isOverviewRefreshing = false
+    @Published public private(set) var isOverviewRefreshing = false {
+        didSet { syncActiveFeatureRefreshing() }
+    }
     @Published public private(set) var isRefreshingAll = false
-    @Published public private(set) var isGlobalRefreshing = false
+    @Published public private(set) var isGlobalRefreshing = false {
+        didSet { syncActiveFeatureRefreshing() }
+    }
+    @Published public private(set) var activeFeatureIsRefreshing = false
     @Published public private(set) var globalRefreshPresentation: ProviderRefreshPresentation?
-    @Published public var selectedFeature: AppFeature = .dashboardSummary
-	@Published public private(set) var selectedProvider: AgentProvider?
-	@Published public private(set) var statusProvider: AgentProvider?
+    @Published public var selectedFeature: AppFeature = .dashboardSummary {
+        didSet { syncActiveFeatureRefreshing() }
+    }
+    @Published public private(set) var selectedProvider: AgentProvider?
+    @IsolatedPublished public private(set) var statusProvider: AgentProvider? {
+        didSet { statusStore.statusProvider = statusProvider }
+    }
     @Published public private(set) var providerCatalog: ProviderCatalog = .empty
     @Published public private(set) var renderedFeatures: Set<AppFeature> = []
-
-    @Published public var sessionOptions = SessionQueryOptions()
-    @Published public var projectOptions = ProjectQueryOptions()
-    @Published public var sourceOptions = RuntimeQueryOptions()
-    @Published public var jobOptions = RuntimeQueryOptions()
-    @Published public var healthOptions = RuntimeQueryOptions(firstField: "active", firstValues: ["true"])
-    @Published public var usageRange: DateRangePreset = .sevenDays
     @Published public private(set) var overviewRange: DateRangePreset = .quotaWeek
-    @Published public private(set) var dashboardRange: DateRangePreset = .today
-    @Published public private(set) var dashboardTrendMode: DashboardTrendMode = .total
-
-    @Published public private(set) var dashboardSummaryState:
-        FeatureLoadState<Codexpulse_Core_V1_DashboardSummaryResponse> = .idle
-    @Published public private(set) var usageState: FeatureLoadState<Codexpulse_Core_V1_UsageCostResponse> = .idle
-	@Published public private(set) var statusUsageState: FeatureLoadState<Codexpulse_Core_V1_UsageCostResponse> = .idle
-	@Published public private(set) var statusInvocationState: FeatureLoadState<Codexpulse_Core_V1_InvocationUsageResponse> = .idle
-	@Published public private(set) var statusOverviewState: FeatureLoadState<OverviewPresentation> = .idle
-    @Published public private(set) var pricingCatalogState:
-        FeatureLoadState<Codexpulse_Core_V1_PricingCatalogCurrentResponse> = .idle
-    @Published public private(set) var quotaState: FeatureLoadState<Codexpulse_Core_V1_QuotaCurrentResponse> = .idle
-    @Published public private(set) var quotaAccountState:
-        FeatureLoadState<Codexpulse_Core_V1_AccountSnapshotResponse> = .idle
-    @Published private var codexCardAccountSnapshot: Codexpulse_Core_V1_AccountSnapshotResponse?
-    @Published private var codexCardAccountIsLoading = false
-    @Published public private(set) var quotaPaceState:
-        FeatureLoadState<Codexpulse_Core_V1_QuotaPaceResponse> = .idle
-    @Published public private(set) var codexAccountQuotasState:
-        FeatureLoadState<Codexpulse_Core_V1_CodexAccountQuotasResponse> = .idle
-    @Published public private(set) var codexAccountQuotaClearState: ActionState = .idle
-    @Published public private(set) var apiSubscriptionsState:
-        FeatureLoadState<Codexpulse_Core_V1_APISubscriptionsCurrentResponse> = .idle
-    @Published public private(set) var apiCredentialStatus: APISubscriptionCredentialStatus?
-    @Published public private(set) var apiCredentialActionState: ActionState = .idle
-    @Published public var deepSeekAPIKeyDraft = ""
-    @Published public var openCodeGoAPIKeyDraft = ""
-    @Published public private(set) var quotaRefreshState: ActionState = .idle
-    @Published public private(set) var resetCreditsRefreshState: ActionState = .idle
-    private var quotaRefreshStates: [AgentProvider: ActionState] = [:]
-    private var resetCreditsRefreshStates: [AgentProvider: ActionState] = [:]
-    @Published public private(set) var runtimeActionState: ActionState = .idle
-    @Published public private(set) var sessionsState: FeatureLoadState<Codexpulse_Core_V1_SessionListResponse> = .idle
-    @Published public private(set) var sessionDetailState: FeatureLoadState<Codexpulse_Core_V1_SessionDetailResponse> = .idle
-    @Published public private(set) var projectsState: FeatureLoadState<Codexpulse_Core_V1_ProjectListResponse> = .idle
-    @Published public private(set) var projectDetailState: FeatureLoadState<Codexpulse_Core_V1_ProjectDetailResponse> = .idle
-    @Published public private(set) var sourcesState: FeatureLoadState<Codexpulse_Core_V1_SourceListResponse> = .idle
-    @Published public private(set) var sourceDetailState: FeatureLoadState<Codexpulse_Core_V1_SourceDetailResponse> = .idle
-    @Published public private(set) var jobsState: FeatureLoadState<Codexpulse_Core_V1_JobListResponse> = .idle
-    @Published public private(set) var jobDetailState: FeatureLoadState<Codexpulse_Core_V1_JobDetailResponse> = .idle
-    @Published public private(set) var healthProjectionState: FeatureLoadState<Codexpulse_Core_V1_HealthProjectionResponse> = .idle
-    @Published public private(set) var dataHealthState: FeatureLoadState<Codexpulse_Core_V1_DataHealthResponse> = .idle
-    @Published public private(set) var healthState: FeatureLoadState<Codexpulse_Core_V1_HealthListResponse> = .idle
-    @Published public private(set) var healthDetailState: FeatureLoadState<Codexpulse_Core_V1_HealthDetailResponse> = .idle
-    @Published public private(set) var settingsState: FeatureLoadState<Codexpulse_Core_V1_SettingsResponse> = .idle
-    @Published public var settingsDraft: SettingsDraft?
-    @Published public private(set) var settingsSaveState: SettingsSaveState = .idle
-    @Published public private(set) var codexSubscriptionAccountsState:
-        FeatureLoadState<Codexpulse_Core_V1_CodexSubscriptionAccountsResponse> = .idle
-    @Published public private(set) var codexSubscriptionActionState: CodexSubscriptionActionState = .idle
-    @Published public private(set) var updatePolicy: AppUpdatePolicy = .disabled
+    @IsolatedPublished public private(set) var statusOverviewState:
+        FeatureLoadState<OverviewPresentation> = .idle
+    {
+        didSet { statusStore.statusOverviewState = statusOverviewState }
+    }
+    @IsolatedPublished public private(set) var updatePolicy: AppUpdatePolicy = .disabled
     @Published public private(set) var localization: AppLocalization = .system
 
-    @Published public private(set) var selectedSessionID: String?
-    @Published public private(set) var selectedProjectKey: String?
-    @Published public private(set) var selectedSourceKey: String?
-    @Published public private(set) var selectedJobID: String?
-    @Published public private(set) var selectedHealthEventID: String?
+    public let statusStore = StatusOverviewStore()
+    public let codexCardAccountStore = CodexAccountCardStore()
+    public let dashboardStore = DashboardFeatureStore()
+    public let sessionsProjectsStore = SessionsProjectsFeatureStore()
+    public let quotaUsageStore = QuotaUsageFeatureStore()
+    public let apiSubscriptionsStore = APISubscriptionsFeatureStore()
+    public let localStatusStore = LocalStatusFeatureStore()
+    public let sourcesJobsStore = SourcesJobsFeatureStore()
+    public let settingsStore = SettingsFeatureStore()
+
+    public var sessionOptions: SessionQueryOptions {
+        get { sessionsProjectsStore.sessionOptions }
+        set { sessionsProjectsStore.sessionOptions = newValue }
+    }
+    public var projectOptions: ProjectQueryOptions {
+        get { sessionsProjectsStore.projectOptions }
+        set { sessionsProjectsStore.projectOptions = newValue }
+    }
+    public var sourceOptions: RuntimeQueryOptions {
+        get { sourcesJobsStore.sourceOptions }
+        set { sourcesJobsStore.sourceOptions = newValue }
+    }
+    public var jobOptions: RuntimeQueryOptions {
+        get { sourcesJobsStore.jobOptions }
+        set { sourcesJobsStore.jobOptions = newValue }
+    }
+    public var healthOptions: RuntimeQueryOptions {
+        get { localStatusStore.healthOptions }
+        set { localStatusStore.healthOptions = newValue }
+    }
+    public var usageRange: DateRangePreset {
+        get { quotaUsageStore.usageRange }
+        set { quotaUsageStore.usageRange = newValue }
+    }
+    public private(set) var dashboardRange: DateRangePreset {
+        get { dashboardStore.dashboardRange }
+        set { dashboardStore.dashboardRange = newValue }
+    }
+    public private(set) var dashboardTrendMode: DashboardTrendMode {
+        get { dashboardStore.dashboardTrendMode }
+        set { dashboardStore.dashboardTrendMode = newValue }
+    }
+
+    public private(set) var dashboardSummaryState:
+        FeatureLoadState<Codexpulse_Core_V1_DashboardSummaryResponse>
+    {
+        get { dashboardStore.dashboardSummaryState }
+        set {
+            dashboardStore.dashboardSummaryState = newValue
+            syncActiveFeatureRefreshing()
+        }
+    }
+    public private(set) var usageState: FeatureLoadState<Codexpulse_Core_V1_UsageCostResponse> {
+        get { quotaUsageStore.usageState }
+        set {
+            quotaUsageStore.usageState = newValue
+            syncActiveFeatureRefreshing()
+        }
+    }
+    public private(set) var statusUsageState: FeatureLoadState<Codexpulse_Core_V1_UsageCostResponse> {
+        get { statusStore.statusUsageState }
+        set { statusStore.statusUsageState = newValue }
+    }
+    public private(set) var statusInvocationState:
+        FeatureLoadState<Codexpulse_Core_V1_InvocationUsageResponse>
+    {
+        get { statusStore.statusInvocationState }
+        set { statusStore.statusInvocationState = newValue }
+    }
+    public private(set) var pricingCatalogState:
+        FeatureLoadState<Codexpulse_Core_V1_PricingCatalogCurrentResponse>
+    {
+        get { quotaUsageStore.pricingCatalogState }
+        set {
+            quotaUsageStore.pricingCatalogState = newValue
+            syncActiveFeatureRefreshing()
+        }
+    }
+    public private(set) var quotaState: FeatureLoadState<Codexpulse_Core_V1_QuotaCurrentResponse> {
+        get { quotaUsageStore.quotaState }
+        set {
+            quotaUsageStore.quotaState = newValue
+            syncActiveFeatureRefreshing()
+        }
+    }
+    public private(set) var quotaAccountState:
+        FeatureLoadState<Codexpulse_Core_V1_AccountSnapshotResponse>
+    {
+        get { quotaUsageStore.quotaAccountState }
+        set { quotaUsageStore.quotaAccountState = newValue }
+    }
+    private var codexCardAccountSnapshot: Codexpulse_Core_V1_AccountSnapshotResponse? {
+        get { codexCardAccountStore.snapshot }
+        set { codexCardAccountStore.snapshot = newValue }
+    }
+    private var codexCardAccountIsLoading: Bool {
+        get { codexCardAccountStore.isLoading }
+        set { codexCardAccountStore.isLoading = newValue }
+    }
+    public private(set) var quotaPaceState: FeatureLoadState<Codexpulse_Core_V1_QuotaPaceResponse> {
+        get { quotaUsageStore.quotaPaceState }
+        set {
+            quotaUsageStore.quotaPaceState = newValue
+            syncActiveFeatureRefreshing()
+        }
+    }
+    public private(set) var codexAccountQuotasState:
+        FeatureLoadState<Codexpulse_Core_V1_CodexAccountQuotasResponse>
+    {
+        get { quotaUsageStore.codexAccountQuotasState }
+        set {
+            quotaUsageStore.codexAccountQuotasState = newValue
+            syncActiveFeatureRefreshing()
+        }
+    }
+    public private(set) var codexAccountQuotaClearState: ActionState {
+        get { quotaUsageStore.codexAccountQuotaClearState }
+        set { quotaUsageStore.codexAccountQuotaClearState = newValue }
+    }
+    public private(set) var apiSubscriptionsState:
+        FeatureLoadState<Codexpulse_Core_V1_APISubscriptionsCurrentResponse>
+    {
+        get { apiSubscriptionsStore.apiSubscriptionsState }
+        set {
+            apiSubscriptionsStore.apiSubscriptionsState = newValue
+            syncActiveFeatureRefreshing()
+        }
+    }
+    public private(set) var apiCredentialStatus: APISubscriptionCredentialStatus? {
+        get { apiSubscriptionsStore.apiCredentialStatus }
+        set { apiSubscriptionsStore.apiCredentialStatus = newValue }
+    }
+    public private(set) var apiCredentialActionState: ActionState {
+        get { apiSubscriptionsStore.apiCredentialActionState }
+        set { apiSubscriptionsStore.apiCredentialActionState = newValue }
+    }
+    public var deepSeekAPIKeyDraft: String {
+        get { apiSubscriptionsStore.deepSeekAPIKeyDraft }
+        set { apiSubscriptionsStore.deepSeekAPIKeyDraft = newValue }
+    }
+    public var openCodeGoAPIKeyDraft: String {
+        get { apiSubscriptionsStore.openCodeGoAPIKeyDraft }
+        set { apiSubscriptionsStore.openCodeGoAPIKeyDraft = newValue }
+    }
+    public private(set) var quotaRefreshState: ActionState {
+        get { quotaUsageStore.quotaRefreshState }
+        set { quotaUsageStore.quotaRefreshState = newValue }
+    }
+    public private(set) var resetCreditsRefreshState: ActionState {
+        get { quotaUsageStore.resetCreditsRefreshState }
+        set { quotaUsageStore.resetCreditsRefreshState = newValue }
+    }
+    private var quotaRefreshStates: [AgentProvider: ActionState] = [:]
+    private var resetCreditsRefreshStates: [AgentProvider: ActionState] = [:]
+    public private(set) var runtimeActionState: ActionState {
+        get { localStatusStore.runtimeActionState }
+        set { localStatusStore.runtimeActionState = newValue }
+    }
+    public private(set) var sessionsState: FeatureLoadState<Codexpulse_Core_V1_SessionListResponse> {
+        get { sessionsProjectsStore.sessionsState }
+        set {
+            sessionsProjectsStore.sessionsState = newValue
+            syncActiveFeatureRefreshing()
+        }
+    }
+    public private(set) var sessionDetailState:
+        FeatureLoadState<Codexpulse_Core_V1_SessionDetailResponse>
+    {
+        get { sessionsProjectsStore.sessionDetailState }
+        set {
+            sessionsProjectsStore.sessionDetailState = newValue
+            syncActiveFeatureRefreshing()
+        }
+    }
+    public private(set) var projectsState: FeatureLoadState<Codexpulse_Core_V1_ProjectListResponse> {
+        get { sessionsProjectsStore.projectsState }
+        set {
+            sessionsProjectsStore.projectsState = newValue
+            syncActiveFeatureRefreshing()
+        }
+    }
+    public private(set) var projectDetailState:
+        FeatureLoadState<Codexpulse_Core_V1_ProjectDetailResponse>
+    {
+        get { sessionsProjectsStore.projectDetailState }
+        set {
+            sessionsProjectsStore.projectDetailState = newValue
+            syncActiveFeatureRefreshing()
+        }
+    }
+    public private(set) var sourcesState: FeatureLoadState<Codexpulse_Core_V1_SourceListResponse> {
+        get { sourcesJobsStore.sourcesState }
+        set {
+            sourcesJobsStore.sourcesState = newValue
+            syncActiveFeatureRefreshing()
+        }
+    }
+    public private(set) var sourceDetailState:
+        FeatureLoadState<Codexpulse_Core_V1_SourceDetailResponse>
+    {
+        get { sourcesJobsStore.sourceDetailState }
+        set {
+            sourcesJobsStore.sourceDetailState = newValue
+            syncActiveFeatureRefreshing()
+        }
+    }
+    public private(set) var jobsState: FeatureLoadState<Codexpulse_Core_V1_JobListResponse> {
+        get { sourcesJobsStore.jobsState }
+        set {
+            sourcesJobsStore.jobsState = newValue
+            syncActiveFeatureRefreshing()
+        }
+    }
+    public private(set) var jobDetailState: FeatureLoadState<Codexpulse_Core_V1_JobDetailResponse> {
+        get { sourcesJobsStore.jobDetailState }
+        set {
+            sourcesJobsStore.jobDetailState = newValue
+            syncActiveFeatureRefreshing()
+        }
+    }
+    public private(set) var healthProjectionState:
+        FeatureLoadState<Codexpulse_Core_V1_HealthProjectionResponse>
+    {
+        get { localStatusStore.healthProjectionState }
+        set {
+            localStatusStore.healthProjectionState = newValue
+            syncActiveFeatureRefreshing()
+        }
+    }
+    public private(set) var dataHealthState: FeatureLoadState<Codexpulse_Core_V1_DataHealthResponse> {
+        get { localStatusStore.dataHealthState }
+        set {
+            localStatusStore.dataHealthState = newValue
+            syncActiveFeatureRefreshing()
+        }
+    }
+    public private(set) var healthState: FeatureLoadState<Codexpulse_Core_V1_HealthListResponse> {
+        get { localStatusStore.healthState }
+        set {
+            localStatusStore.healthState = newValue
+            syncActiveFeatureRefreshing()
+        }
+    }
+    public private(set) var healthDetailState:
+        FeatureLoadState<Codexpulse_Core_V1_HealthDetailResponse>
+    {
+        get { localStatusStore.healthDetailState }
+        set {
+            localStatusStore.healthDetailState = newValue
+            syncActiveFeatureRefreshing()
+        }
+    }
+    public private(set) var settingsState: FeatureLoadState<Codexpulse_Core_V1_SettingsResponse> {
+        get { settingsStore.settingsState }
+        set {
+            settingsStore.settingsState = newValue
+            syncActiveFeatureRefreshing()
+        }
+    }
+    public var settingsDraft: SettingsDraft? {
+        get { settingsStore.settingsDraft }
+        set { settingsStore.settingsDraft = newValue }
+    }
+    public private(set) var settingsSaveState: SettingsSaveState {
+        get { settingsStore.settingsSaveState }
+        set { settingsStore.settingsSaveState = newValue }
+    }
+    public private(set) var codexSubscriptionAccountsState:
+        FeatureLoadState<Codexpulse_Core_V1_CodexSubscriptionAccountsResponse>
+    {
+        get { settingsStore.codexSubscriptionAccountsState }
+        set {
+            settingsStore.codexSubscriptionAccountsState = newValue
+            syncActiveFeatureRefreshing()
+        }
+    }
+    public private(set) var codexSubscriptionActionState: CodexSubscriptionActionState {
+        get { settingsStore.codexSubscriptionActionState }
+        set { settingsStore.codexSubscriptionActionState = newValue }
+    }
+
+    public private(set) var selectedSessionID: String? {
+        get { sessionsProjectsStore.selectedSessionID }
+        set { sessionsProjectsStore.selectedSessionID = newValue }
+    }
+    public private(set) var selectedProjectKey: String? {
+        get { sessionsProjectsStore.selectedProjectKey }
+        set { sessionsProjectsStore.selectedProjectKey = newValue }
+    }
+    public private(set) var selectedSourceKey: String? {
+        get { sourcesJobsStore.selectedSourceKey }
+        set { sourcesJobsStore.selectedSourceKey = newValue }
+    }
+    public private(set) var selectedJobID: String? {
+        get { sourcesJobsStore.selectedJobID }
+        set { sourcesJobsStore.selectedJobID = newValue }
+    }
+    public private(set) var selectedHealthEventID: String? {
+        get { localStatusStore.selectedHealthEventID }
+        set { localStatusStore.selectedHealthEventID = newValue }
+    }
 
     private let runtime: AppRuntime
     private var reportingSettingsModel: ReportingSettingsModel?
@@ -178,15 +438,19 @@ public final class AppModel: ObservableObject {
         return model
     }
     private let observesUpdatePolicy: Bool
-	private let providerDefaults: UserDefaults
-	private let persistsProviderSelection: Bool
-	private static let selectedProviderKey = "CodexPulse.selectedProvider"
-	private static let statusProviderKey = "CodexPulse.statusProvider"
-	private static let selectedFeatureKey = "CodexPulse.selectedFeature"
+    private let providerDefaults: UserDefaults
+    private let persistsProviderSelection: Bool
+    private static let selectedProviderKey = "CodexPulse.selectedProvider"
+    private static let statusProviderKey = "CodexPulse.statusProvider"
+    private static let selectedFeatureKey = "CodexPulse.selectedFeature"
+    private static let minimumUpdatePolicyIntervalSeconds: Int64 = 60
     private var startTask: Task<Void, Never>?
     private var updatePolicyTask: Task<Void, Never>?
     private var overviewRefreshTask: Task<Void, Never>?
     private var overviewRefreshGeneration: UInt64 = 0
+    private var providerSwitchTask: Task<Void, Never>?
+    private var providerSwitchGeneration: UInt64 = 0
+    private var lifecycleTask: Task<Void, Never>?
     private var featureTasks: [FeatureTaskKey: Task<Void, Never>] = [:]
     private var featureGenerations: [FeatureTaskKey: UInt64] = [:]
     private var consumedCursors: [FeatureTaskKey: Set<String>] = [:]
@@ -194,18 +458,24 @@ public final class AppModel: ObservableObject {
     private var refreshAllWaitsForOverview = false
     private var globalRefreshTask: Task<Void, Never>?
     private var latestRuntimeState: CoreConnectionState = .idle
-	private var loadFeaturesOnNextOverview = true
-	private var statusOverviewCache: [AgentProvider: OverviewPresentation] = [:]
-	private var statusOverviewResponses: [AgentProvider: OverviewResponses] = [:]
-	private let codexCardAccountRetryScheduler = CodexCardAccountRetryScheduler()
-	private var codexCardAccountEpoch: UInt64 = 0
-	private var codexCardAccountRetried = false
-	private var statusConsistencyRefreshKey: CodexAccountContextKey?
-	private var quotaConsistencyRefreshKey: CodexAccountContextKey?
-	private var statusRefreshPendingAfterLoad = false
-	private var statusRefreshPendingOnlyIndex = false
-	private var statusUsageCache:
-		[AgentProvider: Codexpulse_Core_V1_UsageCostResponse] = [:]
+    private var latestSettingsSnapshot: Codexpulse_Core_V1_SettingsResponse?
+    private var latestSettingsConsumedByPolicyLoop = false
+    private var configuredOverviewRangeRawValue: String?
+    private var userSelectedOverviewRangeInSession = false
+    private var mainWindowVisible = true
+    private var loadFeaturesOnNextOverview = true
+    private var statusOverviewCache: [AgentProvider: OverviewPresentation] = [:]
+    private var statusOverviewResponses: [AgentProvider: OverviewResponses] = [:]
+    private let codexCardAccountRetryScheduler = CodexCardAccountRetryScheduler()
+    private var codexCardAccountEpoch: UInt64 = 0
+    private var codexCardAccountRetried = false
+    private var statusConsistencyRefreshKey: CodexAccountContextKey?
+    private var quotaConsistencyRefreshKey: CodexAccountContextKey?
+    private var statusRefreshAwaitingMain = false
+    private var statusRefreshPendingAfterLoad = false
+    private var statusRefreshPendingOnlyIndex = false
+    private var statusUsageCache:
+        [AgentProvider: Codexpulse_Core_V1_UsageCostResponse] = [:]
     private let codexSubscriptionDayBoundaryScheduler =
         CodexSubscriptionDayBoundaryScheduler()
     private var codexSubscriptionSnapshotGeneration: UInt64 = 0
@@ -223,6 +493,7 @@ public final class AppModel: ObservableObject {
 		statusProvider = configuration.smokeMode
 			? .codex
 			: AgentProvider(rawValue: providerDefaults.string(forKey: Self.statusProviderKey) ?? "") ?? .codex
+        statusStore.statusProvider = statusProvider
 		overviewRange = selectedProvider?.defaultOverviewRange ?? .quotaWeek
 		selectedFeature = Self.restoredFeature(
 			defaults: providerDefaults,
@@ -258,6 +529,7 @@ public final class AppModel: ObservableObject {
 		statusProvider = persistsProviderSelection
 			? AgentProvider(rawValue: providerDefaults.string(forKey: Self.statusProviderKey) ?? "") ?? .codex
 			: .codex
+        statusStore.statusProvider = statusProvider
 		overviewRange = selectedProvider?.defaultOverviewRange ?? .quotaWeek
 		selectedFeature = Self.restoredFeature(
 			defaults: providerDefaults,
@@ -315,8 +587,11 @@ public final class AppModel: ObservableObject {
 			if provider != .codex, selectedFeature == .accountQuotas {
 				selectedFeature = .overview
 				persistSelectedFeature()
+                syncOverviewActiveToRuntime()
 			}
-            overviewRange = provider.defaultOverviewRange
+            overviewRange = provider.resolvedOverviewRange(
+                configuredRawValue: configuredOverviewRangeRawValue
+            )
         }
         guard previous != provider else { return }
 		loadFeaturesOnNextOverview = true
@@ -332,6 +607,7 @@ public final class AppModel: ObservableObject {
     private func assignStatusProvider(_ provider: AgentProvider?) {
         guard provider != statusProvider else { return }
         invalidateTasks([.statusOverview, .statusAccount])
+        statusRefreshAwaitingMain = false
         statusRefreshPendingAfterLoad = false
         statusRefreshPendingOnlyIndex = false
         statusProvider = provider
@@ -354,6 +630,11 @@ public final class AppModel: ObservableObject {
     }
 
     public var statusItemTitle: String {
+        let summary = statusPresentation.flatMap { StatusBarQuotaPresentation($0) }
+        return statusItemTitle(summary: summary)
+    }
+
+    public func statusItemTitle(summary: StatusBarQuotaPresentation?) -> String {
         guard let statusProvider else {
             return "Codex Pulse --"
         }
@@ -364,20 +645,21 @@ public final class AppModel: ObservableObject {
         switch statusPresentation {
         case .some(let overview):
             if statusProvider == .agy {
-                if let summary = StatusBarQuotaPresentation(overview) {
+                if let summary {
                     return "\(summary.remainingText) · \(summary.usageText)"
                 }
                 return "\(statusProvider.compactTitle) --"
             }
             let values = overview.quotaWindows.prefix(2).map { window in
-                let percent = window.remainingPercent.map { currentLocalization.percent($0) } ?? "--"
+                let remaining = window.isExpired ? nil : window.displayRemainingPercent
+                let percent = remaining.map { currentLocalization.percent($0) } ?? "--"
                 return "\(window.title) \(percent)"
             }
             return values.isEmpty ? "Codex Pulse --" : values.joined(separator: " · ")
         case .none:
-            switch state {
+            switch statusStore.fallbackPhase {
             case .loading: return statusProvider == .agy ? "\(statusProvider.compactTitle) …" : "Codex Pulse …"
-            case .recovery, .restartRequired:
+            case .recovery:
                 return "Codex Pulse \(currentLocalization.textValue("恢复"))"
             case .unavailable:
                 return "Codex Pulse \(currentLocalization.textValue("离线"))"
@@ -519,24 +801,51 @@ public final class AppModel: ObservableObject {
         }
     }
 
+    private func syncActiveFeatureRefreshing() {
+        let next = isRefreshing(selectedFeature)
+        if next != activeFeatureIsRefreshing {
+            activeFeatureIsRefreshing = next
+        }
+    }
+
+    public func setMainWindowVisible(_ visible: Bool) {
+        guard mainWindowVisible != visible else { return }
+        mainWindowVisible = visible
+        let runtime = runtime
+        Task { await runtime.setMainWindowVisible(visible) }
+    }
+
+    private func syncOverviewActiveToRuntime() {
+        let isOverview = selectedFeature == .overview
+        let runtime = runtime
+        Task { await runtime.setOverviewActive(isOverview) }
+    }
+
     public func start() {
         guard startTask == nil else { return }
         let runtime = runtime
+        let initialWindowVisible = mainWindowVisible
+        let initialOverviewActive = selectedFeature == .overview
         startTask = Task { [weak self] in
             guard let self else { return }
+            await runtime.setMainWindowVisible(initialWindowVisible)
+            await runtime.setOverviewActive(initialOverviewActive)
             await runtime.setStateSink { [weak self] runtimeState in
                 await self?.receive(runtimeState)
             }
-            await runtime.setInvalidationSink { [weak self] domain in
-                await self?.receiveInvalidation(domain: domain)
+            await runtime.setInvalidationBatchSink { [weak self] domains in
+                await self?.receiveInvalidations(domains: domains)
+            }
+            await runtime.setAccountInvalidationSink { [weak self] in
+                await self?.clearInvalidatedAccountIdentity()
+            }
+            await runtime.setSettingsSink { [weak self] settings in
+                await self?.applyStartupSettings(settings)
             }
             await runtime.setCatalogSink { [weak self] catalog in
                 await self?.applyProviderCatalog(catalog)
             }
             await runtime.start()
-            if self.observesUpdatePolicy {
-                self.loadSettings()
-            }
             self.startTimeZoneObservationIfNeeded()
             self.startTask = nil
         }
@@ -553,10 +862,22 @@ public final class AppModel: ObservableObject {
 		} else {
 			load(selectedFeature)
 		}
-		Task { [weak self, runtime] in
-			await runtime.selectProvider(provider)
-			guard let self, self.selectedProvider == provider else { return }
-		}
+        providerSwitchGeneration &+= 1
+        let generation = providerSwitchGeneration
+        let previousTask = providerSwitchTask
+        previousTask?.cancel()
+        let runtime = runtime
+        providerSwitchTask = Task { @MainActor [weak self] in
+            if let previousTask {
+                await previousTask.value
+            }
+            guard let self, self.providerSwitchGeneration == generation, !Task.isCancelled else {
+                return
+            }
+            await runtime.selectProvider(provider)
+            guard self.providerSwitchGeneration == generation else { return }
+            self.providerSwitchTask = nil
+        }
 	}
 
 	public func selectStatusProvider(_ provider: AgentProvider) {
@@ -620,6 +941,7 @@ public final class AppModel: ObservableObject {
 
     public func selectOverviewRange(_ range: DateRangePreset) {
         guard range != .all, range != overviewRange, canRefreshOrRestart else { return }
+        userSelectedOverviewRangeInSession = true
         overviewRange = range
         isOverviewRefreshing = true
         overviewRefreshGeneration &+= 1
@@ -665,6 +987,7 @@ public final class AppModel: ObservableObject {
             cancelCodexSubscriptionDayBoundaryReload()
         }
         selectedFeature = feature
+        syncOverviewActiveToRuntime()
         guard canRefreshOrRestart else { return }
         if feature.requiresEnabledProvider, selectedProvider == nil {
             return
@@ -832,8 +1155,23 @@ public final class AppModel: ObservableObject {
         requiresCoreRestart ? restartCore() : refresh()
     }
 
+    private func enqueueLifecycleTask(
+        _ operation: @escaping @MainActor (AppModel) async -> Void
+    ) {
+        let previous = lifecycleTask
+        lifecycleTask = Task { @MainActor [weak self] in
+            if let previous {
+                await previous.value
+            }
+            guard let self, !Task.isCancelled else { return }
+            await operation(self)
+        }
+    }
+
     public func retryRecovery() {
-        Task { await runtime.retryRecovery() }
+        enqueueLifecycleTask { model in
+            await model.runtime.retryRecovery()
+        }
     }
 
     public func restartCore() {
@@ -841,15 +1179,21 @@ public final class AppModel: ObservableObject {
         cancelUpdatePolicyObservation()
         cancelAllFeatureTasks()
         resetFeatureState()
-        Task { await runtime.restart() }
+        enqueueLifecycleTask { model in
+            await model.runtime.restart()
+        }
     }
 
     public func applicationDidBecomeActive() {
-        Task { await runtime.applicationDidBecomeActive() }
+        enqueueLifecycleTask { model in
+            await model.runtime.applicationDidBecomeActive()
+        }
     }
 
     public func applicationWillResignActive() {
-        Task { await runtime.applicationWillResignActive() }
+        enqueueLifecycleTask { model in
+            await model.runtime.applicationWillResignActive()
+        }
     }
 
     public func prepareForSleep() {
@@ -860,14 +1204,15 @@ public final class AppModel: ObservableObject {
             messageKey: "app.notice.system_sleeping",
             retryable: true
         ))
-        Task { await runtime.prepareForSleep() }
+        enqueueLifecycleTask { model in
+            await model.runtime.prepareForSleep()
+        }
     }
 
     public func resumeAfterWake() {
-        Task { [weak self] in
-            guard let self else { return }
-            await runtime.resumeAfterWake()
-            startUpdatePolicyObservationIfNeeded()
+        enqueueLifecycleTask { model in
+            await model.runtime.resumeAfterWake()
+            model.startUpdatePolicyObservationIfNeeded()
         }
     }
 
@@ -885,6 +1230,11 @@ public final class AppModel: ObservableObject {
         reportingSettingsModel?.stop()
         startTask?.cancel()
         startTask = nil
+        lifecycleTask?.cancel()
+        lifecycleTask = nil
+        providerSwitchTask?.cancel()
+        providerSwitchTask = nil
+        providerSwitchGeneration &+= 1
         overviewRefreshTask?.cancel()
         overviewRefreshTask = nil
         overviewRefreshGeneration &+= 1
@@ -914,7 +1264,7 @@ public final class AppModel: ObservableObject {
         let cursor = reset ? nil : previous?.meta.page.nextCursor
         guard reset || (previous.map { pageHasMore($0.meta) } == true) else { return }
         guard beginPage(.sessions, cursor: cursor, reset: reset) else {
-            if let previous { sessionsState = stoppedPagination(previous) }
+            if let previous { sessionsState = stoppedPagination(previous, clearing: \.meta.page) }
             return
         }
         sessionsState = .loading(previous: previous)
@@ -946,7 +1296,7 @@ public final class AppModel: ObservableObject {
         let cursor = reset ? nil : previous?.turnPage.nextCursor
         guard reset || (previous?.turnPage.hasMore_p == true && previous?.turnPage.hasNextCursor == true) else { return }
         guard beginPage(.sessionDetail, cursor: cursor, reset: reset) else {
-            if let previous { sessionDetailState = stoppedPagination(previous) }
+            if let previous { sessionDetailState = stoppedPagination(previous, clearing: \.turnPage) }
             return
         }
         sessionDetailState = .loading(previous: previous)
@@ -956,7 +1306,9 @@ public final class AppModel: ObservableObject {
 			guard let self, selectedSessionID == sessionID,
 				response.providerContext.effectiveProvider == provider.rawValue else { return }
             completePage(.sessionDetail, cursor: cursor)
-            let merged = FeatureResponseMerge.sessionDetail(previous, response, append: !reset)
+            let merged = FeatureResponseMerge.merge(
+                previous, response, append: !reset, items: \.turns, id: \.timelineKey
+            )
             sessionDetailState = loadState(value: merged, meta: merged.meta, isEmpty: false)
         } failure: { [weak self] error in
             guard let self else { return }
@@ -978,7 +1330,7 @@ public final class AppModel: ObservableObject {
         let cursor = reset ? nil : previous?.meta.page.nextCursor
         guard reset || (previous.map { pageHasMore($0.meta) } == true) else { return }
         guard beginPage(.projects, cursor: cursor, reset: reset) else {
-            if let previous { projectsState = stoppedPagination(previous) }
+            if let previous { projectsState = stoppedPagination(previous, clearing: \.meta.page) }
             return
         }
         projectsState = .loading(previous: previous)
@@ -986,7 +1338,9 @@ public final class AppModel: ObservableObject {
         launch(.projects, operation: { [runtime] in try await runtime.listProjects(request) }) { [weak self] response in
 			guard let self, selectedProvider == provider, response.providerContext.effectiveProvider == provider.rawValue else { return }
             completePage(.projects, cursor: cursor)
-            let merged = FeatureResponseMerge.projects(previous, response, append: !reset)
+            let merged = FeatureResponseMerge.merge(
+                previous, response, append: !reset, items: \.items, id: \.dimensionKey
+            )
             projectsState = loadState(value: merged, meta: merged.meta, isEmpty: merged.items.isEmpty)
         } failure: { [weak self] error in
             self?.projectsState = failedLoadState(previous: previous, error: error)
@@ -1027,7 +1381,11 @@ public final class AppModel: ObservableObject {
             guard !cursorKeys.isEmpty,
                   cursorKeys.allSatisfy({ cursorIsAvailable(.projectDetail, cursor: $0) })
             else {
-                if let previous { projectDetailState = stoppedPagination(previous) }
+                if let previous {
+                    projectDetailState = stoppedPagination(
+                        previous, clearing: \.sessionPage, \.modelPage
+                    )
+                }
                 return
             }
         }
@@ -1390,7 +1748,7 @@ public final class AppModel: ObservableObject {
         let cursor = reset ? nil : previous?.meta.page.nextCursor
         guard reset || (previous.map { pageHasMore($0.meta) } == true) else { return }
         guard beginPage(.sources, cursor: cursor, reset: reset) else {
-            if let previous { sourcesState = stoppedPagination(previous) }
+            if let previous { sourcesState = stoppedPagination(previous, clearing: \.meta.page) }
             return
         }
         sourcesState = .loading(previous: previous)
@@ -1398,7 +1756,9 @@ public final class AppModel: ObservableObject {
         launch(.sources, operation: { [runtime] in try await runtime.listSources(request) }) { [weak self] response in
             guard let self else { return }
             completePage(.sources, cursor: cursor)
-            let merged = FeatureResponseMerge.sources(previous, response, append: !reset)
+            let merged = FeatureResponseMerge.merge(
+                previous, response, append: !reset, items: \.items, id: \.sourceKey
+            )
             sourcesState = loadState(value: merged, meta: merged.meta, isEmpty: merged.items.isEmpty)
         } failure: { [weak self] error in
             self?.sourcesState = failedLoadState(previous: previous, error: error)
@@ -1436,7 +1796,7 @@ public final class AppModel: ObservableObject {
         let cursor = reset ? nil : previous?.meta.page.nextCursor
         guard reset || (previous.map { pageHasMore($0.meta) } == true) else { return }
         guard beginPage(.jobs, cursor: cursor, reset: reset) else {
-            if let previous { jobsState = stoppedPagination(previous) }
+            if let previous { jobsState = stoppedPagination(previous, clearing: \.meta.page) }
             return
         }
         jobsState = .loading(previous: previous)
@@ -1444,7 +1804,9 @@ public final class AppModel: ObservableObject {
         launch(.jobs, operation: { [runtime] in try await runtime.listJobs(request) }) { [weak self] response in
             guard let self else { return }
             completePage(.jobs, cursor: cursor)
-            let merged = FeatureResponseMerge.jobs(previous, response, append: !reset)
+            let merged = FeatureResponseMerge.merge(
+                previous, response, append: !reset, items: \.items, id: \.jobID
+            )
             jobsState = loadState(value: merged, meta: merged.meta, isEmpty: merged.items.isEmpty)
         } failure: { [weak self] error in
             self?.jobsState = failedLoadState(previous: previous, error: error)
@@ -1515,7 +1877,7 @@ public final class AppModel: ObservableObject {
         let cursor = reset ? nil : previous?.meta.page.nextCursor
         guard reset || (previous.map { pageHasMore($0.meta) } == true) else { return }
         guard beginPage(.healthList, cursor: cursor, reset: reset) else {
-            if let previous { healthState = stoppedPagination(previous) }
+            if let previous { healthState = stoppedPagination(previous, clearing: \.meta.page) }
             return
         }
         healthState = .loading(previous: previous)
@@ -1523,7 +1885,9 @@ public final class AppModel: ObservableObject {
         launch(.healthList, operation: { [runtime] in try await runtime.listHealth(request) }) { [weak self] response in
             guard let self else { return }
             completePage(.healthList, cursor: cursor)
-            let merged = FeatureResponseMerge.health(previous, response, append: !reset)
+            let merged = FeatureResponseMerge.merge(
+                previous, response, append: !reset, items: \.items, id: \.eventID
+            )
             healthState = loadState(value: merged, meta: merged.meta, isEmpty: merged.items.isEmpty)
         } failure: { [weak self] error in
             self?.healthState = failedLoadState(previous: previous, error: error)
@@ -1561,7 +1925,9 @@ public final class AppModel: ObservableObject {
         launch(.settings, operation: { [runtime] in try await runtime.settings() }) { [weak self] response in
             guard let self else { return }
             settingsState = loadState(value: response, meta: response.meta, isEmpty: false)
+            recordLoadedSettingsSnapshot(response)
             _ = applyProviderCatalog(ProviderCatalog(response))
+            applyConfiguredOverviewRangeIfUnmodified(response.snapshot.ui.overviewRange)
             let editedDuringLoad = settingsDraft != draftAtStart
             let preservedDraft = editedDuringLoad ? settingsDraft : (hadUnsavedChanges ? draftAtStart : nil)
             let effectiveDraft = preservedDraft ?? SettingsDraft(response)
@@ -1608,18 +1974,27 @@ public final class AppModel: ObservableObject {
                     return
                 }
                 settingsState = loadState(value: readback, meta: readback.meta, isEmpty: false)
+                recordLoadedSettingsSnapshot(readback)
                 _ = applyProviderCatalog(ProviderCatalog(readback))
                 switch receipt.result {
                 case "applied":
                     let effectiveDraft = pendingDraft ?? SettingsDraft(readback)
                     settingsDraft = effectiveDraft
                     applyLocalePreference(effectiveDraft.locale)
+                    syncSavedOverviewRange(
+                        from: readback,
+                        previousRawValue: authoritative.snapshot.ui.overviewRange
+                    )
                     settingsSaveState = pendingDraft == nil ? .applied(revision: receipt.revision) : .idle
                     restartUpdatePolicyObservation()
                 case "applied_reconcile_required":
                     let effectiveDraft = pendingDraft ?? SettingsDraft(readback)
                     settingsDraft = effectiveDraft
                     applyLocalePreference(effectiveDraft.locale)
+                    syncSavedOverviewRange(
+                        from: readback,
+                        previousRawValue: authoritative.snapshot.ui.overviewRange
+                    )
                     settingsSaveState = .reconcileRequired(revision: receipt.revision)
                     restartUpdatePolicyObservation()
                 default:
@@ -2100,6 +2475,7 @@ public final class AppModel: ObservableObject {
     }
 
     private func cancelAllFeatureTasks() {
+        statusRefreshAwaitingMain = false
         statusRefreshPendingAfterLoad = false
         statusRefreshPendingOnlyIndex = false
         cancelCodexSubscriptionDayBoundaryReload()
@@ -2138,10 +2514,94 @@ public final class AppModel: ObservableObject {
         cancelRefreshAll()
     }
 
+    private func applyStartupSettings(_ response: Codexpulse_Core_V1_SettingsResponse) {
+        recordLoadedSettingsSnapshot(response)
+        let locale = response.snapshot.ui.locale
+        if !locale.isEmpty {
+            applyLocalePreference(locale)
+        }
+        applyConfiguredOverviewRangeIfUnmodified(response.snapshot.ui.overviewRange)
+    }
+
+    private func recordLoadedSettingsSnapshot(_ response: Codexpulse_Core_V1_SettingsResponse) {
+        latestSettingsSnapshot = response
+        latestSettingsConsumedByPolicyLoop = false
+        if !response.snapshot.ui.overviewRange.isEmpty {
+            configuredOverviewRangeRawValue = response.snapshot.ui.overviewRange
+        }
+    }
+
+    private func applyConfiguredOverviewRangeIfUnmodified(_ rawValue: String) {
+        guard !rawValue.isEmpty else { return }
+        configuredOverviewRangeRawValue = rawValue
+        guard !userSelectedOverviewRangeInSession, let provider = selectedProvider else { return }
+        let resolved = provider.resolvedOverviewRange(configuredRawValue: rawValue)
+        if overviewRange != resolved {
+            overviewRange = resolved
+        }
+    }
+
+    private func syncSavedOverviewRange(
+        from readback: Codexpulse_Core_V1_SettingsResponse,
+        previousRawValue: String
+    ) {
+        let savedRawValue = readback.snapshot.ui.overviewRange
+        guard !savedRawValue.isEmpty else { return }
+        configuredOverviewRangeRawValue = savedRawValue
+        guard savedRawValue != previousRawValue else { return }
+        userSelectedOverviewRangeInSession = false
+        if let provider = selectedProvider {
+            overviewRange = provider.resolvedOverviewRange(configuredRawValue: savedRawValue)
+        }
+        let runtime = runtime
+        Task { await runtime.applyConfiguredOverviewRange(savedRawValue, force: true) }
+    }
+
+    private func projectMainOverviewToStatusIfApplicable(_ snapshot: OverviewSnapshot) {
+        guard let provider = statusProvider, snapshot.responses.provider == provider else { return }
+        let responses = snapshot.responses
+        guard responses.canProjectStatusOverview(for: provider) else {
+            // The new quota can change the official period after we chose to share the main read.
+            if statusRefreshAwaitingMain { loadStatusOverview() }
+            return
+        }
+        statusRefreshAwaitingMain = false
+        let presentation = snapshot.presentation(for: localization)
+        invalidateTasks([.statusOverview])
+        statusRefreshPendingAfterLoad = false
+        statusRefreshPendingOnlyIndex = false
+        statusOverviewResponses[provider] = responses
+        statusOverviewCache[provider] = presentation
+        statusOverviewState = presentation.isPartial
+            ? .partial(presentation, notices: presentation.notices)
+            : .ready(presentation)
+        if provider.usesOfficialPeriodRing {
+            statusUsageCache[provider] = responses.usage
+            statusUsageState = loadState(
+                value: responses.usage,
+                meta: responses.usage.meta,
+                isEmpty: false
+            )
+        } else {
+            statusUsageState = .idle
+        }
+        if provider == .codex, responses.account == nil, codexCardAccountSnapshot == nil {
+            scheduleCodexCardAccountRetry()
+        }
+    }
+
     private func receive(_ runtimeState: CoreConnectionState) {
         latestRuntimeState = runtimeState
         switch runtimeState {
-        case .normal(let responses), .partial(let responses, _):
+        case .normal(let snapshot), .partial(let snapshot, _):
+            let responses = snapshot.responses
+            if responses.provider == selectedProvider,
+               let preset = responses.rangeResolution?.requestedPreset,
+               preset != .all,
+               overviewRange != preset
+            {
+                overviewRange = preset
+            }
             if responses.provider == .codex {
                 if let account = responses.account {
                     if account.hasAccount {
@@ -2151,6 +2611,7 @@ public final class AppModel: ObservableObject {
                     }
                 }
             }
+            projectMainOverviewToStatusIfApplicable(snapshot)
         default: break
         }
         switch runtimeState {
@@ -2198,8 +2659,18 @@ public final class AppModel: ObservableObject {
             while !Task.isCancelled {
                 var retryDelay: Int64 = 3_600
                 do {
-                    let settings = try await runtime.settings()
-                    try Task.checkCancellation()
+                    let settings: Codexpulse_Core_V1_SettingsResponse
+                    if let cached = self.latestSettingsSnapshot,
+                       !self.latestSettingsConsumedByPolicyLoop
+                    {
+                        self.latestSettingsConsumedByPolicyLoop = true
+                        settings = cached
+                    } else {
+                        settings = try await runtime.settings()
+                        try Task.checkCancellation()
+                        self.latestSettingsSnapshot = settings
+                        self.latestSettingsConsumedByPolicyLoop = true
+                    }
                     guard let channel = AppUpdateChannel(
                         rawValue: settings.snapshot.updates.channel
                     ) else {
@@ -2214,7 +2685,10 @@ public final class AppModel: ObservableObject {
                         checkIntervalSeconds: settings.snapshot.updates.checkIntervalSeconds
                     )
                     updatePolicy = policy
-                    retryDelay = Int64(policy.checkIntervalSeconds)
+                    retryDelay = max(
+                        Int64(policy.checkIntervalSeconds),
+                        Self.minimumUpdatePolicyIntervalSeconds
+                    )
                     guard policy.automaticallyChecks else {
                         updatePolicyTask = nil
                         return
@@ -2225,8 +2699,9 @@ public final class AppModel: ObservableObject {
                     if Task.isCancelled { return }
                 }
                 do {
+                    let boundedDelay = max(retryDelay, Self.minimumUpdatePolicyIntervalSeconds)
                     try await Task.sleep(
-                        nanoseconds: UInt64(max(retryDelay, 0)) * 1_000_000_000
+                        nanoseconds: UInt64(boundedDelay) * 1_000_000_000
                     )
                 } catch {
                     return
@@ -2264,18 +2739,19 @@ public final class AppModel: ObservableObject {
     }
 
     private func cancelRefreshAll() {
+        globalRefreshTask?.cancel()
+        globalRefreshTask = nil
         isRefreshingAll = false
         refreshAllPendingTasks.removeAll()
         refreshAllWaitsForOverview = false
         isGlobalRefreshing = false
-        globalRefreshTask = nil
     }
 
     private func runGlobalManualRefresh(then reload: @escaping () -> Void) {
         if let existing = globalRefreshTask {
             Task { @MainActor [weak self] in
                 await existing.value
-                guard let self, self.canRefreshOrRestart else { return }
+                guard let self, !existing.isCancelled, self.canRefreshOrRestart else { return }
                 reload()
             }
             return
@@ -2285,10 +2761,15 @@ public final class AppModel: ObservableObject {
             guard let self else { return }
             do {
                 let receipt = try await self.runtime.requestProviderRefresh(trigger: "manual")
+                guard !Task.isCancelled else { return }
                 self.globalRefreshPresentation = ProviderRefreshPresentation(receipt)
+            } catch is CancellationError {
+                return
             } catch {
+                guard !Task.isCancelled else { return }
                 // Keep last committed presentation; do not mark the whole app unavailable.
             }
+            guard !Task.isCancelled else { return }
             self.isGlobalRefreshing = false
             self.globalRefreshTask = nil
             guard self.canRefreshOrRestart else { return }
@@ -2319,136 +2800,197 @@ public final class AppModel: ObservableObject {
         }
     }
 
-    private func receiveInvalidation(domain: String) {
-        let notice = AppNotice(
-            code: "content_invalidated",
-            messageKey: "app.notice.content_invalidated.\(domain)",
-            retryable: true
+    private func willMainOverviewCoverStatusRefresh(domains: Set<String>) -> Bool {
+        guard let provider = statusProvider,
+              provider == selectedProvider,
+              mainWindowVisible,
+              selectedFeature == .overview
+        else { return false }
+        let officialPreset = provider.officialPeriodPreset(
+            windowMinutes: statusOverviewResponses[provider]?.quota.current.windows
+                .first(where: \.hasWindowMinutes)?.windowMinutes
         )
-        let affected: Set<AppFeature>
-		let refreshesStatus: Bool
-        let quotaInvalidation = domain == "quota" || domain.hasPrefix("quota_")
-        switch domain {
-        case "index":
-            invalidateTasks([
-                .usage, .sessions, .sessionDetail, .projects, .projectDetail,
-                .dashboardSummary,
-            ])
-            usageState = stale(usageState, notice)
-            sessionsState = stale(sessionsState, notice)
-            sessionDetailState = stale(sessionDetailState, notice)
-            projectsState = stale(projectsState, notice)
-            projectDetailState = stale(projectDetailState, notice)
-            dashboardSummaryState = stale(dashboardSummaryState, notice)
-            affected = [.sessions, .projects, .quotaUsage, .dashboardSummary]
-			refreshesStatus = true
-        case "quota", "quota_codex", "quota_cursor", "quota_grok":
-            let sourceProvider: AgentProvider? = switch domain {
-            case "quota_codex": .codex
-            case "quota_cursor": .cursor
-            case "quota_grok": .grok
-            default: nil
-            }
-            let refreshesSelectedQuota = sourceProvider == nil || selectedProvider == sourceProvider
-            let refreshesCodexAccountQuotas = sourceProvider == nil || sourceProvider == .codex
-            if domain == "quota" { invalidateCodexCardAccount() }
-            if refreshesSelectedQuota {
-                invalidateTasks([.quota, .quotaAccount, .quotaPace])
-                quotaState = stale(quotaState, notice)
-                quotaAccountState = stale(quotaAccountState, notice)
-                quotaPaceState = stale(quotaPaceState, notice)
-            }
-            if refreshesCodexAccountQuotas {
-                invalidateTasks([.accountQuotas])
-                codexAccountQuotasState = stale(codexAccountQuotasState, notice)
-            }
-            invalidateTasks([.dashboardSummary])
-            dashboardSummaryState = stale(dashboardSummaryState, notice)
-			var next: Set<AppFeature> = [.dashboardSummary]
-			if refreshesSelectedQuota { next.insert(.quotaUsage) }
-			if refreshesCodexAccountQuotas { next.insert(.accountQuotas) }
-			affected = next
-			refreshesStatus = sourceProvider == nil || statusProvider == sourceProvider
-        case "health":
-            invalidateTasks([.healthProjection, .dataHealth, .healthList, .healthDetail, .sources, .sourceDetail, .jobs, .jobDetail])
-            healthProjectionState = stale(healthProjectionState, notice)
-            dataHealthState = stale(dataHealthState, notice)
-            healthState = stale(healthState, notice)
-            healthDetailState = stale(healthDetailState, notice)
-            sourcesState = stale(sourcesState, notice)
-            sourceDetailState = stale(sourceDetailState, notice)
-            jobsState = stale(jobsState, notice)
-            jobDetailState = stale(jobDetailState, notice)
-            affected = [.localStatus, .sourcesJobs]
-			refreshesStatus = false
-        case "settings":
-            invalidateTasks([.settings, .dashboardSummary])
-            settingsState = stale(settingsState, notice)
-            dashboardSummaryState = stale(dashboardSummaryState, notice)
-            var next: Set<AppFeature> = [.settings, .dashboardSummary]
-            if selectedFeature.requiresEnabledProvider {
-                next.insert(selectedFeature)
-            }
-            affected = next
-			refreshesStatus = true
-        case "account":
-            invalidateCodexCardAccount()
-            invalidateTasks([.codexSubscriptionList, .accountQuotas, .quota, .quotaAccount, .quotaPace, .statusAccount])
-            codexSubscriptionAccountsState = stale(codexSubscriptionAccountsState, notice)
-			codexAccountQuotasState = stale(codexAccountQuotasState, notice)
-            quotaAccountState = stale(quotaAccountState, notice)
-            if selectedProvider == .codex {
-                quotaState = stale(quotaState, notice)
-                quotaPaceState = stale(quotaPaceState, notice)
-            }
-            if selectedFeature == .settings, !requiresCoreRestart {
-                loadCodexSubscriptionAccounts()
-            } else if selectedFeature == .quotaUsage, selectedProvider == .codex,
-                      !requiresCoreRestart
-            {
-                let now = Date()
-                loadQuota(now: now)
-                loadQuotaPace(now: now)
-                loadQuotaAccount()
-			} else if selectedFeature == .accountQuotas, selectedProvider == .codex,
-				!requiresCoreRestart
-			{
-				loadCodexAccountQuotas()
-            }
-            affected = []
-			refreshesStatus = true
-        case "lifecycle":
-            cancelFeatureReadTasks()
-            markFeatureStatesStale(notice)
-            affected = Set(AppFeature.allCases.filter { $0 != .overview })
-			refreshesStatus = false
-        default:
-            return
+        guard overviewRange == officialPreset else { return false }
+        let quotaDomain: String? = switch provider {
+        case .codex: "quota_codex"
+        case .cursor: "quota_cursor"
+        case .grok: "quota_grok"
+        case .agy: "quota_agy"
+        case .dsh: nil
         }
-		if affected.contains(selectedFeature), !requiresCoreRestart {
-			if domain == "index", selectedFeature == .quotaUsage {
-				loadUsage()
-			} else if quotaInvalidation, selectedFeature == .quotaUsage {
-				let now = Date()
-				loadQuota(now: now)
-				loadQuotaPace(now: now)
-				if selectedProvider == .codex { loadQuotaAccount() }
-			} else {
-				reloadFeature(selectedFeature)
-			}
-		}
-			if refreshesStatus, !requiresCoreRestart {
-				if !statusOverviewState.isLoading {
-					invalidateTasks(domain == "index" ? [.statusOverview] : [.statusOverview, .statusAccount])
-					statusOverviewState = stale(statusOverviewState, notice)
-					loadStatusOverview(reuseAccountOnIndex: domain == "index")
-				} else {
-					statusRefreshPendingOnlyIndex = !statusRefreshPendingAfterLoad
-						? domain == "index"
-						: statusRefreshPendingOnlyIndex && domain == "index"
-					statusRefreshPendingAfterLoad = true
-				}
-			}
+        return domains.contains("index")
+            || domains.contains("quota")
+            || (quotaDomain.map { domains.contains($0) } ?? false)
+            || (provider == .codex && domains.contains("account"))
+    }
+
+    private func receiveInvalidations(domains: Set<String>) {
+        guard !domains.isEmpty else { return }
+        var affected: Set<AppFeature> = []
+        var refreshesStatus = false
+        var statusOnlyIndex = true
+        var reloadQuotaUsageUsage = false
+        var reloadQuotaUsageQuota = false
+        var reloadAccountDirect = false
+        var primaryNoticeDomain = "index"
+
+        for domain in domains.sorted() {
+            primaryNoticeDomain = domain
+            let notice = AppNotice(
+                code: "content_invalidated",
+                messageKey: "app.notice.content_invalidated.\(domain)",
+                retryable: true
+            )
+            switch domain {
+            case "index":
+                invalidateTasks([
+                    .usage, .sessions, .sessionDetail, .projects, .projectDetail,
+                    .dashboardSummary,
+                ])
+                usageState = stale(usageState, notice)
+                sessionsState = stale(sessionsState, notice)
+                sessionDetailState = stale(sessionDetailState, notice)
+                projectsState = stale(projectsState, notice)
+                projectDetailState = stale(projectDetailState, notice)
+                dashboardSummaryState = stale(dashboardSummaryState, notice)
+                affected.formUnion([.sessions, .projects, .quotaUsage, .dashboardSummary])
+                reloadQuotaUsageUsage = true
+                refreshesStatus = true
+            case "quota", "quota_codex", "quota_cursor", "quota_grok", "quota_agy":
+                let sourceProvider: AgentProvider? = switch domain {
+                case "quota_codex": .codex
+                case "quota_cursor": .cursor
+                case "quota_grok": .grok
+                case "quota_agy": .agy
+                default: nil
+                }
+                let refreshesSelectedQuota = sourceProvider == nil || selectedProvider == sourceProvider
+                let refreshesCodexAccountQuotas = sourceProvider == nil || sourceProvider == .codex
+                if domain == "quota" { invalidateCodexCardAccount() }
+                if refreshesSelectedQuota {
+                    invalidateTasks([.quota, .quotaAccount, .quotaPace])
+                    quotaState = stale(quotaState, notice)
+                    quotaAccountState = stale(quotaAccountState, notice)
+                    quotaPaceState = stale(quotaPaceState, notice)
+                    affected.insert(.quotaUsage)
+                    reloadQuotaUsageQuota = true
+                }
+                if refreshesCodexAccountQuotas {
+                    invalidateTasks([.accountQuotas])
+                    codexAccountQuotasState = stale(codexAccountQuotasState, notice)
+                    affected.insert(.accountQuotas)
+                }
+                invalidateTasks([.dashboardSummary])
+                dashboardSummaryState = stale(dashboardSummaryState, notice)
+                affected.insert(.dashboardSummary)
+                if sourceProvider == nil || statusProvider == sourceProvider {
+                    refreshesStatus = true
+                    statusOnlyIndex = false
+                }
+            case "health":
+                invalidateTasks([
+                    .healthProjection, .dataHealth, .healthList, .healthDetail,
+                    .sources, .sourceDetail, .jobs, .jobDetail,
+                ])
+                healthProjectionState = stale(healthProjectionState, notice)
+                dataHealthState = stale(dataHealthState, notice)
+                healthState = stale(healthState, notice)
+                healthDetailState = stale(healthDetailState, notice)
+                sourcesState = stale(sourcesState, notice)
+                sourceDetailState = stale(sourceDetailState, notice)
+                jobsState = stale(jobsState, notice)
+                jobDetailState = stale(jobDetailState, notice)
+                affected.formUnion([.localStatus, .sourcesJobs])
+            case "settings":
+                invalidateTasks([.settings, .dashboardSummary])
+                settingsState = stale(settingsState, notice)
+                dashboardSummaryState = stale(dashboardSummaryState, notice)
+                affected.formUnion([.settings, .dashboardSummary])
+                if selectedFeature.requiresEnabledProvider {
+                    affected.insert(selectedFeature)
+                }
+                refreshesStatus = true
+                statusOnlyIndex = false
+            case "account":
+                invalidateCodexCardAccount()
+                invalidateTasks([
+                    .codexSubscriptionList, .accountQuotas, .quota, .quotaAccount, .quotaPace,
+                    .statusAccount,
+                ])
+                codexSubscriptionAccountsState = stale(codexSubscriptionAccountsState, notice)
+                codexAccountQuotasState = stale(codexAccountQuotasState, notice)
+                quotaAccountState = stale(quotaAccountState, notice)
+                if selectedProvider == .codex {
+                    quotaState = stale(quotaState, notice)
+                    quotaPaceState = stale(quotaPaceState, notice)
+                }
+                reloadAccountDirect = true
+                refreshesStatus = true
+                statusOnlyIndex = false
+            case "lifecycle":
+                cancelFeatureReadTasks()
+                markFeatureStatesStale(notice)
+                affected.formUnion(AppFeature.allCases.filter { $0 != .overview })
+            default:
+                continue
+            }
+        }
+
+        if !requiresCoreRestart {
+            if affected.contains(selectedFeature) {
+                if selectedFeature == .quotaUsage,
+                   !domains.contains("settings"),
+                   !domains.contains("lifecycle")
+                {
+                    if reloadQuotaUsageUsage { loadUsage() }
+                    if reloadQuotaUsageQuota || (reloadAccountDirect && selectedProvider == .codex) {
+                        let now = Date()
+                        loadQuota(now: now)
+                        loadQuotaPace(now: now)
+                        if selectedProvider == .codex { loadQuotaAccount() }
+                    }
+                } else {
+                    reloadFeature(selectedFeature)
+                }
+            } else if reloadAccountDirect {
+                if selectedFeature == .settings {
+                    loadCodexSubscriptionAccounts()
+                } else if selectedFeature == .quotaUsage, selectedProvider == .codex {
+                    let now = Date()
+                    loadQuota(now: now)
+                    loadQuotaPace(now: now)
+                    loadQuotaAccount()
+                } else if selectedFeature == .accountQuotas, selectedProvider == .codex {
+                    loadCodexAccountQuotas()
+                }
+            }
+        }
+
+        if refreshesStatus, !requiresCoreRestart {
+            if willMainOverviewCoverStatusRefresh(domains: domains) {
+                statusRefreshAwaitingMain = true
+                return
+            }
+            let notice = AppNotice(
+                code: "content_invalidated",
+                messageKey: "app.notice.content_invalidated.\(primaryNoticeDomain)",
+                retryable: true
+            )
+            if featureTasks[.statusOverview] == nil {
+                invalidateTasks(statusOnlyIndex ? [.statusOverview] : [.statusOverview, .statusAccount])
+                statusOverviewState = stale(statusOverviewState, notice)
+                loadStatusOverview(reuseAccountOnIndex: statusOnlyIndex)
+            } else {
+                statusRefreshPendingOnlyIndex = !statusRefreshPendingAfterLoad
+                    ? statusOnlyIndex
+                    : statusRefreshPendingOnlyIndex && statusOnlyIndex
+                statusRefreshPendingAfterLoad = true
+            }
+        }
+    }
+
+    private func receiveInvalidation(domain: String) {
+        receiveInvalidations(domains: [domain])
     }
 
     private func invalidateTasks(_ keys: Set<FeatureTaskKey>) {
@@ -2525,6 +3067,7 @@ public final class AppModel: ObservableObject {
 	}
 
 	private func loadStatusOverview(reuseAccountOnIndex: Bool = false) {
+        statusRefreshAwaitingMain = false
 		guard let provider = statusProvider else {
             statusOverviewState = .idle
             statusUsageState = .idle
@@ -2576,10 +3119,10 @@ public final class AppModel: ObservableObject {
 					? .partial(cached, notices: cached.notices)
 					: .ready(cached)
 				codexCardAccountIsLoading = false
-			} else if provider != .agy && (!reuseAccountOnIndex || provider != .codex ||
-				(accountKey != nil &&
-					CodexAccountContext.key(fromQuota: responses.quota) != nil &&
-					accountKey != CodexAccountContext.key(fromQuota: responses.quota))) {
+            } else if provider != .agy && (!reuseAccountOnIndex || provider != .codex ||
+                (responses.codexAccountContextKey != nil &&
+                    (featureTasks[.statusAccount] == nil ||
+                     responses.codexAccountContextKey != previous?.codexAccountContextKey))) {
 				loadStatusAccount(for: responses, provider: provider)
 			}
 			if provider.usesOfficialPeriodRing {
@@ -2678,6 +3221,10 @@ public final class AppModel: ObservableObject {
               let key = CodexAccountContext.key(fromQuota: quota),
               CodexAccountContext.key(fromAccount: account) == key
         else { return }
+        publishConfirmedCardAccount(account)
+    }
+
+    private func publishConfirmedCardAccount(_ account: Codexpulse_Core_V1_AccountSnapshotResponse) {
         codexCardAccountSnapshot = account
         codexCardAccountIsLoading = false
         codexCardAccountRetried = false
@@ -2688,6 +3235,16 @@ public final class AppModel: ObservableObject {
         if CodexAccountContext.key(fromAccount: codexCardAccountSnapshot) == key {
             codexCardAccountSnapshot = nil
         }
+    }
+
+    private func clearInvalidatedAccountIdentity() {
+        if statusProvider == .codex {
+            invalidateTasks([.statusOverview, .statusAccount])
+        }
+        if selectedProvider == .codex {
+            invalidateTasks([.quotaAccount])
+        }
+        invalidateCodexCardAccount()
     }
 
     private func invalidateCodexCardAccount() {
@@ -2728,33 +3285,20 @@ public final class AppModel: ObservableObject {
             guard let self else { return }
             codexCardAccountIsLoading = false
             let accountKey = CodexAccountContext.key(fromAccount: account)
-            var accepted = false
-            if statusProvider == .codex,
-               let responses = statusOverviewResponses[.codex],
-               accountKey != nil,
-               accountKey == CodexAccountContext.key(fromQuota: responses.quota) {
-                acceptCodexCardAccount(account, matching: responses.quota)
-                accepted = account.hasAccount
-            }
-            if selectedProvider == .codex,
-               let quota = quotaState.value,
-               accountKey != nil,
-               accountKey == CodexAccountContext.key(fromQuota: quota) {
-                acceptCodexCardAccount(account, matching: quota)
-                accepted = account.hasAccount
-                quotaAccountState = .ready(account)
-            }
+            let matchesStatus = statusProvider == .codex && accountKey != nil
+                && accountKey == statusOverviewResponses[.codex]?.codexAccountContextKey
+            let matchesQuota = selectedProvider == .codex && accountKey != nil
+                && accountKey == quotaState.value.flatMap(CodexAccountContext.key(fromQuota:))
+            if matchesQuota { quotaAccountState = .ready(account) }
+            let matchesMain: Bool
             switch state {
             case .overview(let overview), .partial(let overview):
-                if overview.provider == .codex, accountKey != nil,
-                   accountKey == overview.codexAccountContextKey {
-                    // The main Overview has already validated this binding.
-                    codexCardAccountSnapshot = account
-                    accepted = account.hasAccount
-                }
-            default: break
+                matchesMain = overview.provider == .codex && accountKey != nil && accountKey == overview.codexAccountContextKey
+            default: matchesMain = false
             }
-            if !accepted {
+            if account.hasAccount && (matchesStatus || matchesQuota || matchesMain) {
+                publishConfirmedCardAccount(account)
+            } else {
                 codexCardAccountSnapshot = nil
                 codexCardAccountRetried = true
             }
@@ -2805,69 +3349,16 @@ public final class AppModel: ObservableObject {
         )
     }
 
-    private func stoppedPagination(
-        _ response: Codexpulse_Core_V1_SessionListResponse
-    ) -> FeatureLoadState<Codexpulse_Core_V1_SessionListResponse> {
-        var response = response
-        response.meta.page.hasMore_p = false
-        response.meta.page.clearNextCursor()
-        return .partial(response, notices: [paginationNotice])
-    }
-
-    private func stoppedPagination(
-        _ response: Codexpulse_Core_V1_SessionDetailResponse
-    ) -> FeatureLoadState<Codexpulse_Core_V1_SessionDetailResponse> {
-        var response = response
-        response.turnPage.hasMore_p = false
-        response.turnPage.clearNextCursor()
-        return .partial(response, notices: [paginationNotice])
-    }
-
-    private func stoppedPagination(
-        _ response: Codexpulse_Core_V1_ProjectListResponse
-    ) -> FeatureLoadState<Codexpulse_Core_V1_ProjectListResponse> {
-        var response = response
-        response.meta.page.hasMore_p = false
-        response.meta.page.clearNextCursor()
-        return .partial(response, notices: [paginationNotice])
-    }
-
-    private func stoppedPagination(
-        _ response: Codexpulse_Core_V1_ProjectDetailResponse
-    ) -> FeatureLoadState<Codexpulse_Core_V1_ProjectDetailResponse> {
-        var response = response
-        response.sessionPage.hasMore_p = false
-        response.sessionPage.clearNextCursor()
-        response.modelPage.hasMore_p = false
-        response.modelPage.clearNextCursor()
-        return .partial(response, notices: [paginationNotice])
-    }
-
-    private func stoppedPagination(
-        _ response: Codexpulse_Core_V1_SourceListResponse
-    ) -> FeatureLoadState<Codexpulse_Core_V1_SourceListResponse> {
-        var response = response
-        response.meta.page.hasMore_p = false
-        response.meta.page.clearNextCursor()
-        return .partial(response, notices: [paginationNotice])
-    }
-
-    private func stoppedPagination(
-        _ response: Codexpulse_Core_V1_JobListResponse
-    ) -> FeatureLoadState<Codexpulse_Core_V1_JobListResponse> {
-        var response = response
-        response.meta.page.hasMore_p = false
-        response.meta.page.clearNextCursor()
-        return .partial(response, notices: [paginationNotice])
-    }
-
-    private func stoppedPagination(
-        _ response: Codexpulse_Core_V1_HealthListResponse
-    ) -> FeatureLoadState<Codexpulse_Core_V1_HealthListResponse> {
-        var response = response
-        response.meta.page.hasMore_p = false
-        response.meta.page.clearNextCursor()
-        return .partial(response, notices: [paginationNotice])
+    private func stoppedPagination<Response: Sendable>(
+        _ response: Response,
+        clearing pages: WritableKeyPath<Response, Codexpulse_Core_V1_PageInfo>...
+    ) -> FeatureLoadState<Response> {
+        var updated = response
+        for page in pages {
+            updated[keyPath: page].hasMore_p = false
+            updated[keyPath: page].clearNextCursor()
+        }
+        return .partial(updated, notices: [paginationNotice])
     }
 
     private func markFeatureStatesStale(_ notice: AppNotice) {

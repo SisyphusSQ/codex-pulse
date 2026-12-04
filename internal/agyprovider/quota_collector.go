@@ -12,8 +12,9 @@ import (
 
 const (
 	// DefaultQuotaMinRefresh 是 AGY 本机 LS 配额自动刷新的默认最小间隔。
-	DefaultQuotaMinRefresh    = 5 * time.Minute
-	defaultAGYMaxObsPerWindow = 256
+	DefaultQuotaMinRefresh        = 5 * time.Minute
+	defaultAGYFailureRetryBackoff = 30 * time.Second
+	defaultAGYMaxObsPerWindow     = 256
 )
 
 // QuotaStore 持久化 AGY 配额池快照、观测点及 agy.ls_rpc 来源健康。
@@ -25,9 +26,20 @@ type QuotaStore interface {
 	UpsertAGYSourceStatus(context.Context, store.CursorSourceStatus) error
 }
 
+// QuotaSourceStatusReader 是可选的单行来源健康读接口，供 QuotaCurrent/QuotaPace 避免加载完整轨迹快照。
+type QuotaSourceStatusReader interface {
+	AGYSourceStatus(ctx context.Context, sourceKey string) (store.CursorSourceStatus, bool, error)
+}
+
+// QuotaObservationBatchReader 是可选的按账号批量读取观测点接口，消除多窗口 N+1 SQLite 查询。
+type QuotaObservationBatchReader interface {
+	AGYQuotaObservationsByScope(ctx context.Context, accountScope string) ([]store.AGYQuotaObservation, error)
+}
+
 // QuotaCollectorConfig 控制本机 LS RPC 配额采集器的刷新节流与子开关。
 type QuotaCollectorConfig struct {
 	MinimumRefresh time.Duration
+	RetryBackoff   time.Duration
 	Now            func() time.Time
 	Enabled        func() bool
 	MaxPerWindow   int
@@ -56,7 +68,10 @@ type QuotaCollector struct {
 	store  QuotaStore
 	config QuotaCollectorConfig
 
-	mu                sync.Mutex
+	// fetchMu 串行化网络采集与落盘写操作；mu 仅保护内存状态快照，绝不在网络 I/O 期间持锁。
+	fetchMu sync.Mutex
+	mu      sync.Mutex
+
 	lastAttempt       time.Time
 	lastSuccess       time.Time
 	lastErr           error
@@ -75,6 +90,12 @@ func NewQuotaCollector(client *LSClient, storeRepo QuotaStore, config QuotaColle
 	}
 	if config.MaxPerWindow <= 0 {
 		config.MaxPerWindow = defaultAGYMaxObsPerWindow
+	}
+	if config.RetryBackoff <= 0 {
+		config.RetryBackoff = defaultAGYFailureRetryBackoff
+	}
+	if config.MinimumRefresh > 0 && config.RetryBackoff > config.MinimumRefresh {
+		config.RetryBackoff = config.MinimumRefresh
 	}
 	return &QuotaCollector{
 		client: client,
@@ -100,19 +121,35 @@ func (c *QuotaCollector) RefreshIfDue(ctx context.Context, force bool) OnlineRef
 	if !c.isEnabled() {
 		return OnlineRefreshClass{Disabled: true}
 	}
-	c.mu.Lock()
-	now := c.config.Now()
-	if !force && !c.lastAttempt.IsZero() && now.Sub(c.lastAttempt) < c.config.MinimumRefresh {
-		c.mu.Unlock()
-		return OnlineRefreshClass{Attempted: false}
+
+	c.fetchMu.Lock()
+	defer c.fetchMu.Unlock()
+
+	if !c.isEnabled() {
+		return OnlineRefreshClass{Disabled: true}
 	}
-	c.lastAttempt = now
+
+	now := c.config.Now()
+	c.mu.Lock()
+	if !force && !c.lastAttempt.IsZero() {
+		cooldown := c.config.MinimumRefresh
+		if c.lastErr != nil && c.config.RetryBackoff < cooldown {
+			cooldown = c.config.RetryBackoff
+		}
+		if now.Sub(c.lastAttempt) < cooldown {
+			c.mu.Unlock()
+			return OnlineRefreshClass{Attempted: false}
+		}
+	}
 	c.mu.Unlock()
 
 	atMS := now.UnixMilli()
 	result, err := c.client.FetchAccountAndQuota(ctx, force)
 	if err != nil {
-		c.recordFailure(ctx, atMS, err)
+		// 调用方取消上下文时不得推进 lastAttempt 锁死后续正常刷新。
+		if ctx.Err() == nil {
+			c.recordFailure(ctx, now, atMS, err)
+		}
 		return OnlineRefreshClass{Attempted: true, Remote: true, Err: err}
 	}
 
@@ -144,6 +181,14 @@ func (c *QuotaCollector) RefreshIfDue(ctx context.Context, force bool) OnlineRef
 		})
 	}
 
+	sourceState := "available"
+	coverageState := "exact"
+	if len(snapshots) == 0 {
+		// 空窗口不得伪报 available/exact，显式暴露 partial/unknown。
+		sourceState = "partial"
+		coverageState = "unknown"
+	}
+
 	if err := providercontrol.WriteWithCommit(ctx, func() error {
 		if len(snapshots) > 0 {
 			if err := c.store.ReplaceAGYQuotaSnapshots(ctx, accountScope, snapshots); err != nil {
@@ -167,8 +212,8 @@ func (c *QuotaCollector) RefreshIfDue(ctx context.Context, force bool) OnlineRef
 			Provider:        "agy",
 			SourceKey:       SourceLSRPC,
 			SourceType:      "ls_rpc",
-			State:           "available",
-			CoverageState:   "exact",
+			State:           sourceState,
+			CoverageState:   coverageState,
 			CheckpointKind:  "snapshot",
 			RowCount:        int64(len(snapshots)),
 			LastAttemptAtMS: atMS,
@@ -176,11 +221,14 @@ func (c *QuotaCollector) RefreshIfDue(ctx context.Context, force bool) OnlineRef
 			UpdatedAtMS:     atMS,
 		})
 	}); err != nil {
-		c.recordFailure(ctx, atMS, err)
+		if ctx.Err() == nil {
+			c.recordFailure(ctx, now, atMS, err)
+		}
 		return OnlineRefreshClass{Attempted: true, Remote: true, Err: err}
 	}
 
 	c.mu.Lock()
+	c.lastAttempt = now
 	c.lastSuccess = now
 	c.lastErr = nil
 	c.lastAccountScope = accountScope
@@ -192,8 +240,9 @@ func (c *QuotaCollector) RefreshIfDue(ctx context.Context, force bool) OnlineRef
 	return OnlineRefreshClass{Attempted: true, Remote: true}
 }
 
-func (c *QuotaCollector) recordFailure(ctx context.Context, atMS int64, err error) {
+func (c *QuotaCollector) recordFailure(ctx context.Context, now time.Time, atMS int64, err error) {
 	c.mu.Lock()
+	c.lastAttempt = now
 	c.lastErr = err
 	var lastSuccessPtr *int64
 	if !c.lastSuccess.IsZero() {

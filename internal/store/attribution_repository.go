@@ -455,12 +455,12 @@ func sessionAttributionFromModel(model sessionAttributionModel) SessionAttributi
 		TitleConfidence: attribution.Confidence(model.TitleConfidence),
 		TitleSource:     attribution.Source(model.TitleSource), TitleReason: attribution.Reason(model.TitleReason),
 		Project: ProjectAttribution{
-			ProjectID: cloneAttributionString(model.ProjectID), DisplayName: cloneAttributionString(model.ProjectDisplay),
+			ProjectID: clonePtr(model.ProjectID), DisplayName: clonePtr(model.ProjectDisplay),
 			Confidence: attribution.Confidence(model.ProjectConfidence),
 			Source:     attribution.Source(model.ProjectSource), Reason: attribution.Reason(model.ProjectReason),
 		},
 		Model: ModelAttribution{
-			ModelKey: cloneAttributionString(model.ModelKey), DisplayName: cloneAttributionString(model.ModelDisplay),
+			ModelKey: clonePtr(model.ModelKey), DisplayName: clonePtr(model.ModelDisplay),
 			Confidence: attribution.Confidence(model.ModelConfidence),
 			Source:     attribution.Source(model.ModelSource), Reason: attribution.Reason(model.ModelReason),
 		},
@@ -472,12 +472,12 @@ func turnAttributionFromModel(model turnAttributionModel) TurnAttributionSnapsho
 	return TurnAttributionSnapshot{
 		TurnID: model.TurnID,
 		Project: ProjectAttribution{
-			ProjectID: cloneAttributionString(model.ProjectID), DisplayName: cloneAttributionString(model.ProjectDisplay),
+			ProjectID: clonePtr(model.ProjectID), DisplayName: clonePtr(model.ProjectDisplay),
 			Confidence: attribution.Confidence(model.ProjectConfidence),
 			Source:     attribution.Source(model.ProjectSource), Reason: attribution.Reason(model.ProjectReason),
 		},
 		Model: ModelAttribution{
-			ModelKey: cloneAttributionString(model.ModelKey), DisplayName: cloneAttributionString(model.ModelDisplay),
+			ModelKey: clonePtr(model.ModelKey), DisplayName: clonePtr(model.ModelDisplay),
 			Confidence: attribution.Confidence(model.ModelConfidence),
 			Source:     attribution.Source(model.ModelSource), Reason: attribution.Reason(model.ModelReason),
 		},
@@ -490,14 +490,6 @@ func optionalAttributionString(value string) *string {
 		return nil
 	}
 	return &value
-}
-
-func cloneAttributionString(value *string) *string {
-	if value == nil {
-		return nil
-	}
-	copy := *value
-	return &copy
 }
 
 func valueOrEmpty(value *string) string {

@@ -15,3 +15,11 @@ func (jobRunModel) TableName() string { return "job_runs" }
 type sourceAttemptModel struct{}
 
 func (sourceAttemptModel) TableName() string { return "source_attempts" }
+
+type quotaObservationModel struct{}
+
+func (quotaObservationModel) TableName() string { return "quota_observations" }
+
+type quotaArbitrationEvidenceModel struct{}
+
+func (quotaArbitrationEvidenceModel) TableName() string { return "quota_arbitration_evidence" }

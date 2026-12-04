@@ -27,6 +27,42 @@ private struct OverviewCacheKey: Hashable, Sendable {
 	let accountContext: CodexAccountContextKey?
 }
 
+private struct CachedTokenActivity: Sendable {
+    let dayKey: String
+    let response: Codexpulse_Core_V1_UsageCostResponse
+}
+
+public struct RestartBudget: Sendable, Equatable {
+    public let maxAttempts: Int
+    public let window: Duration
+    private var attemptInstants: [ContinuousClock.Instant] = []
+
+    public init(maxAttempts: Int = 3, window: Duration = .seconds(600)) {
+        self.maxAttempts = max(0, maxAttempts)
+        self.window = window > .zero ? window : .zero
+    }
+
+    public mutating func prune(now: ContinuousClock.Instant = ContinuousClock.now) {
+        attemptInstants.removeAll { $0.duration(to: now) >= window }
+    }
+
+    public mutating func consume(now: ContinuousClock.Instant = ContinuousClock.now) -> Bool {
+        prune(now: now)
+        guard attemptInstants.count < maxAttempts else { return false }
+        attemptInstants.append(now)
+        return true
+    }
+
+    public mutating func remainingAttempts(now: ContinuousClock.Instant = ContinuousClock.now) -> Int {
+        prune(now: now)
+        return max(0, maxAttempts - attemptInstants.count)
+    }
+
+    public mutating func reset() {
+        attemptInstants.removeAll()
+    }
+}
+
 private enum OverviewSectionResult<Value: Sendable>: Sendable {
     case value(Value)
     case failure(AppNotice)
@@ -216,6 +252,9 @@ public actor AppRuntime {
     private static let helperLogger = Logger(subsystem: "com.sisyphus.codexpulse", category: "helper-lifecycle")
     public typealias StateSink = @Sendable (CoreConnectionState) async -> Void
     public typealias InvalidationSink = @Sendable (_ domain: String) async -> Void
+    public typealias InvalidationBatchSink = @Sendable (_ domains: Set<String>) async -> Void
+    public typealias AccountInvalidationSink = @Sendable () async -> Void
+    public typealias SettingsSink = @Sendable (Codexpulse_Core_V1_SettingsResponse) async -> Void
     public typealias CatalogSink = @Sendable (ProviderCatalog) async -> AgentProvider?
     public typealias ClientFactory = @Sendable (RunningHelper) throws -> any AppCoreServing
     public typealias ProcessMonitorFactory = @Sendable (
@@ -228,9 +267,15 @@ public actor AppRuntime {
     private let clientVersion: String
     private let sendLifecycleToHelper: Bool
     private let shutdownRequestTimeout: Duration
+    private let invalidationDebounceInterval: Duration
+    private let automaticReconnectDelay: Duration
+    private let nowProvider: @Sendable () -> Date
     private let processMonitorFactory: ProcessMonitorFactory?
     private var stateSink: StateSink = { _ in }
     private var invalidationSink: InvalidationSink = { _ in }
+    private var invalidationBatchSink: InvalidationBatchSink?
+    private var accountInvalidationSink: AccountInvalidationSink = {}
+    private var settingsSink: SettingsSink = { _ in }
     private var catalogSink: CatalogSink = { catalog in catalog.enabledProviders.first }
     private var client: (any AppCoreServing)?
     private var streamController: InvalidationStreamController?
@@ -239,19 +284,30 @@ public actor AppRuntime {
     private var refreshTaskGeneration: UInt64?
     private var providerRefreshTask: Task<Codexpulse_Core_V1_ProviderRefreshReceipt, any Error>?
     private var accountRefreshTask: Task<Void, Never>?
+    private var invalidationDebounceTask: Task<Void, Never>?
+    private var pendingInvalidationDomains: Set<String> = []
+    private var settingsInvalidationRevision: UInt64 = 0
     private var lastResponses: OverviewResponses?
-	private var overviewCache: [OverviewCacheKey: OverviewResponses] = [:]
-	private var lastOverviewContext: [AgentProvider: CodexAccountContextKey?] = [:]
-	private var overviewRange: DateRangePreset = .quotaWeek
-	private var selectedProvider: AgentProvider?
+    private var lastSnapshot: OverviewSnapshot?
+    private var overviewCache: [OverviewCacheKey: OverviewResponses] = [:]
+    private var tokenActivityCache: [AgentProvider: CachedTokenActivity] = [:]
+    private var lastOverviewContext: [AgentProvider: CodexAccountContextKey?] = [:]
+    private var overviewRange: DateRangePreset = .quotaWeek
+    private var configuredOverviewRangeRawValue: String?
+    private var userSelectedOverviewRangeInSession = false
+    private var selectedProvider: AgentProvider?
     private var runtimeGeneration: UInt64 = 0
     private var refreshGeneration: UInt64 = 0
     private var refreshAdmissionGeneration: UInt64?
     private var accountRefreshGeneration: UInt64 = 0
     private var startInFlight = false
     private var shuttingDown = false
-    private var automaticReconnectAttempts = 0
+    private var restartBudget: RestartBudget
     private var applicationIsActive = true
+    private var mainWindowVisible = true
+    private var activeFeatureIsOverview = true
+    private var overviewDirty = false
+    private var overviewDirtyOnlyIndex = false
     private var systemIsSleeping = false
     private var sleepTransitionInFlight = false
     private var wakeAfterSleepPending = false
@@ -274,6 +330,10 @@ public actor AppRuntime {
         self.clientVersion = configuration.clientVersion
         self.sendLifecycleToHelper = configuration.sendLifecycleToHelper
         self.shutdownRequestTimeout = .seconds(5)
+        self.invalidationDebounceInterval = .milliseconds(200)
+        self.automaticReconnectDelay = .milliseconds(500)
+        self.nowProvider = { Date() }
+        self.restartBudget = RestartBudget()
         self.processMonitorFactory = { processID, onExit in
             DispatchHelperProcessMonitor(processID: processID, onExit: onExit)
         }
@@ -287,6 +347,10 @@ public actor AppRuntime {
         clientVersion: String = "test",
         sendLifecycleToHelper: Bool = true,
         shutdownRequestTimeout: Duration = .seconds(5),
+        invalidationDebounceInterval: Duration = .milliseconds(200),
+        restartBudget: RestartBudget = RestartBudget(),
+        automaticReconnectDelay: Duration = .milliseconds(500),
+        nowProvider: @escaping @Sendable () -> Date = { Date() },
         processMonitorFactory: ProcessMonitorFactory? = nil,
         clientFactory: @escaping ClientFactory
     ) {
@@ -294,6 +358,10 @@ public actor AppRuntime {
         self.clientVersion = clientVersion
         self.sendLifecycleToHelper = sendLifecycleToHelper
         self.shutdownRequestTimeout = shutdownRequestTimeout
+        self.invalidationDebounceInterval = invalidationDebounceInterval
+        self.restartBudget = restartBudget
+        self.automaticReconnectDelay = automaticReconnectDelay
+        self.nowProvider = nowProvider
         self.processMonitorFactory = processMonitorFactory
         self.clientFactory = clientFactory
     }
@@ -306,8 +374,62 @@ public actor AppRuntime {
         invalidationSink = sink
     }
 
+    public func setInvalidationBatchSink(_ sink: @escaping InvalidationBatchSink) {
+        invalidationBatchSink = sink
+    }
+
+    public func setAccountInvalidationSink(_ sink: @escaping AccountInvalidationSink) {
+        accountInvalidationSink = sink
+    }
+
+    public func setSettingsSink(_ sink: @escaping SettingsSink) {
+        settingsSink = sink
+    }
+
     public func setCatalogSink(_ sink: @escaping CatalogSink) {
         catalogSink = sink
+    }
+
+    public func setMainWindowVisible(_ visible: Bool) async {
+        let changed = mainWindowVisible != visible
+        mainWindowVisible = visible
+        guard changed, visible, activeFeatureIsOverview else { return }
+        await flushDeferredOverviewIfNeeded()
+    }
+
+    public func setOverviewActive(_ active: Bool) async {
+        let changed = activeFeatureIsOverview != active
+        activeFeatureIsOverview = active
+        guard changed, active, mainWindowVisible else { return }
+        await flushDeferredOverviewIfNeeded()
+    }
+
+    public func applyConfiguredOverviewRange(_ rawValue: String, force: Bool = false) async {
+        configuredOverviewRangeRawValue = rawValue
+        guard force || !userSelectedOverviewRangeInSession,
+              let provider = selectedProvider
+        else { return }
+        let resolved = provider.resolvedOverviewRange(configuredRawValue: rawValue)
+        guard resolved != overviewRange else { return }
+        overviewRange = resolved
+        refreshGeneration &+= 1
+        refreshAdmissionGeneration = nil
+        invalidationRefreshPending = false
+        restorePendingInitialOverviewAfterCancellation()
+        abandonRefreshTask()
+        cancelAccountRefresh()
+        lastResponses = overviewCache[overviewCacheKey(provider: provider, range: overviewRange)]
+        lastSnapshot = nil
+        if readyForOverview, !systemIsSleeping, !shuttingDown {
+            if let lastResponses {
+                await publishOverview(lastResponses)
+            }
+            await refresh(showLoading: lastResponses == nil, forceTokenActivity: false)
+        }
+    }
+
+    public func currentOverviewRange() -> DateRangePreset {
+        overviewRange
     }
 
     public func start() async {
@@ -351,7 +473,7 @@ public actor AppRuntime {
             switch BootstrapState(bootstrap) {
             case .normal:
                 readyForOverview = true
-                try await activateProviderCatalog(client: connectedClient, generation: generation)
+                _ = try await activateProviderCatalog(client: connectedClient, generation: generation)
                 if selectedProvider != nil {
                     requestInitialOverviewRefresh()
                 }
@@ -375,7 +497,9 @@ public actor AppRuntime {
             case .recovery(let snapshot):
                 readyForOverview = false
                 lastResponses = nil
-				overviewCache.removeAll()
+                lastSnapshot = nil
+                overviewCache.removeAll()
+                tokenActivityCache.removeAll()
                 await emit(.recovery(snapshot))
             case .unsupported:
                 throw AppRuntimeError.invalidBootstrap
@@ -392,22 +516,49 @@ public actor AppRuntime {
     }
 
     public func refresh() async {
-        await refresh(showLoading: false)
+        await refresh(showLoading: false, forceTokenActivity: true)
     }
 
 	public func selectProvider(_ provider: AgentProvider?) async {
         await applySelectedProvider(provider, refreshIfReady: true)
 	}
 
+    @discardableResult
     private func activateProviderCatalog(
         client: any AppCoreServing,
-        generation: UInt64
-    ) async throws {
-        let settings = try await client.settings(retryPolicy: .transportDefault)
-        guard generation == runtimeGeneration else { throw CancellationError() }
+        generation: UInt64,
+        settingsRevision: UInt64? = nil
+    ) async throws -> Bool {
+        func current() -> Bool {
+            generation == runtimeGeneration && (settingsRevision == nil || settingsRevision == settingsInvalidationRevision)
+        }
+        let settings = try await client.settings(retryPolicy: settingsRevision == nil ? .transportDefault : .none)
+        guard current() else { throw CancellationError() }
+        let previousConfiguredRange = configuredOverviewRangeRawValue
+        configuredOverviewRangeRawValue = settings.snapshot.ui.overviewRange
+        await settingsSink(settings)
+        guard current() else { throw CancellationError() }
         let chosen = await catalogSink(ProviderCatalog(settings))
-        guard generation == runtimeGeneration else { throw CancellationError() }
+        guard current() else { throw CancellationError() }
+        let providerChanged = chosen != selectedProvider
         await applySelectedProvider(chosen, refreshIfReady: false)
+        guard current() else { throw CancellationError() }
+        if !providerChanged,
+           let provider = selectedProvider,
+           !userSelectedOverviewRangeInSession,
+           configuredOverviewRangeRawValue != previousConfiguredRange
+        {
+            let resolved = provider.resolvedOverviewRange(
+                configuredRawValue: configuredOverviewRangeRawValue
+            )
+            if resolved != overviewRange {
+                overviewRange = resolved
+                lastResponses = overviewCache[overviewCacheKey(provider: provider, range: overviewRange)]
+                lastSnapshot = nil
+                return true
+            }
+        }
+        return false
     }
 
     private func applySelectedProvider(_ provider: AgentProvider?, refreshIfReady: Bool) async {
@@ -416,24 +567,31 @@ public actor AppRuntime {
 		refreshGeneration &+= 1
 		refreshAdmissionGeneration = nil
 		invalidationRefreshPending = false
+        overviewDirty = false
+        overviewDirtyOnlyIndex = false
 		abandonRefreshTask()
 		cancelAccountRefresh()
 		guard let provider else {
 			lastResponses = nil
+            lastSnapshot = nil
 			return
 		}
-		overviewRange = provider.defaultOverviewRange
+		overviewRange = provider.resolvedOverviewRange(
+            configuredRawValue: configuredOverviewRangeRawValue
+        )
 		lastResponses = overviewCache[overviewCacheKey(provider: provider, range: overviewRange)]
+        lastSnapshot = nil
 		if refreshIfReady, readyForOverview {
 			if let lastResponses {
 				await publishOverview(lastResponses)
 			}
-			await refresh(showLoading: lastResponses == nil)
+			await refresh(showLoading: lastResponses == nil, forceTokenActivity: false)
 		}
 	}
 
     public func refresh(range: DateRangePreset) async {
         guard range != .all else { return }
+        userSelectedOverviewRangeInSession = true
         if range != overviewRange {
             overviewRange = range
             refreshGeneration &+= 1
@@ -443,7 +601,7 @@ public actor AppRuntime {
             abandonRefreshTask()
             cancelAccountRefresh()
         }
-        await refresh(showLoading: false)
+        await refresh(showLoading: false, forceTokenActivity: false)
     }
 
     public func usageCost(
@@ -751,7 +909,6 @@ public actor AppRuntime {
         let response = try await performMutation {
             try await $0.updateAPICredential(preparedRequest)
         }
-        await restart()
         return APISubscriptionCredentialStatus(response)
     }
 
@@ -1259,6 +1416,7 @@ public actor AppRuntime {
         refreshGeneration &+= 1
         refreshAdmissionGeneration = nil
         invalidationRefreshPending = false
+        cancelPendingInvalidations()
         restorePendingInitialOverviewAfterCancellation()
         abandonRefreshTask()
         cancelAccountRefresh()
@@ -1277,12 +1435,9 @@ public actor AppRuntime {
             await finishSleepTransition(generation: generation)
         } catch {
             guard generation == runtimeGeneration, !shuttingDown else { return }
-            sleepTransitionInFlight = false
-            if wakeAfterSleepPending {
-                wakeAfterSleepPending = false
-                systemIsSleeping = false
-            }
+            sleepLifecycleDelivered = false
             await emitRefreshFailure(error)
+            await finishSleepTransition(generation: generation)
         }
     }
 
@@ -1315,7 +1470,7 @@ public actor AppRuntime {
                 )
                 guard streamOutcome == .ready, !systemIsSleeping else { return }
                 guard generation == runtimeGeneration, !shuttingDown else { return }
-                await refreshAfterStreamReady(showLoading: lastResponses == nil)
+                await refreshAfterStreamReady(showLoading: lastResponses == nil, forceTokenActivity: true)
                 guard generation == runtimeGeneration, !shuttingDown else { return }
                 await deliverPendingActive(client: client, generation: generation)
             } catch {
@@ -1325,13 +1480,17 @@ public actor AppRuntime {
             return
         }
         do {
+            let needsFullResync = await streamController.requiresFullResyncOnWake()
             suppressNextStreamReadyRefresh = true
             try await streamController.resumeAfterWake(sendLifecycle: sendLifecycleToHelper)
             guard generation == runtimeGeneration, !shuttingDown else { return }
             try await streamController.waitUntilReady()
             guard generation == runtimeGeneration, !shuttingDown else { return }
             sleepLifecycleDelivered = false
-            await refreshAfterStreamReady(showLoading: lastResponses == nil)
+            await refreshAfterStreamReady(
+                showLoading: lastResponses == nil,
+                forceTokenActivity: needsFullResync
+            )
             guard generation == runtimeGeneration, !shuttingDown, let client else { return }
             await deliverPendingActive(client: client, generation: generation)
         } catch {
@@ -1366,7 +1525,7 @@ public actor AppRuntime {
                 await emit(.recovery(snapshot))
             case .normal:
                 readyForOverview = true
-                try await activateProviderCatalog(client: client, generation: generation)
+                _ = try await activateProviderCatalog(client: client, generation: generation)
                 if selectedProvider != nil {
                     requestInitialOverviewRefresh()
                 }
@@ -1397,7 +1556,7 @@ public actor AppRuntime {
 
     public func restart() async {
         guard !startInFlight, !shuttingDown else { return }
-        automaticReconnectAttempts = 0
+        restartBudget.reset()
         runtimeGeneration &+= 1
         _ = await stopCurrentCore(reason: "client_restart")
         await start()
@@ -1417,6 +1576,9 @@ public actor AppRuntime {
         refreshGeneration &+= 1
         refreshAdmissionGeneration = nil
         invalidationRefreshPending = false
+        overviewDirty = false
+        overviewDirtyOnlyIndex = false
+        cancelPendingInvalidations()
         abandonRefreshTask()
         cancelAccountRefresh()
         await emit(.shuttingDown)
@@ -1426,7 +1588,24 @@ public actor AppRuntime {
         return outcome
     }
 
-    private func refresh(showLoading: Bool, reuseAccountOnIndex: Bool = false) async {
+    private static func tokenActivityDayKey(
+        now: Date,
+        timeZone: TimeZone = .current
+    ) -> String {
+        let dateText = FormatterPool.shared.formatDate(
+            now,
+            format: "yyyy-MM-dd",
+            locale: Locale(identifier: "en_US_POSIX"),
+            timeZone: timeZone
+        )
+        return "\(timeZone.identifier)|\(dateText)"
+    }
+
+    private func refresh(
+        showLoading: Bool,
+        reuseAccountOnIndex: Bool = false,
+        forceTokenActivity: Bool = false
+    ) async {
         guard readyForOverview, !systemIsSleeping, !shuttingDown, let client else { return }
         guard let provider = selectedProvider else { return }
         if let refreshTask {
@@ -1437,6 +1616,8 @@ public actor AppRuntime {
         if !(reuseAccountOnIndex && accountRefreshTask != nil) {
             cancelAccountRefresh()
         }
+        overviewDirty = false
+        overviewDirtyOnlyIndex = false
         refreshGeneration &+= 1
         let generation = refreshGeneration
         let admittedRuntimeGeneration = runtimeGeneration
@@ -1455,9 +1636,20 @@ public actor AppRuntime {
             }
             return
         }
-		let requests = OverviewRequestSet.make(provider: provider)
+        let now = nowProvider()
+        let requests = OverviewRequestSet.make(provider: provider, now: now)
         let requestedRange = overviewRange
         let previousAccount = lastResponses?.account
+        let previousQuotaKey = lastResponses?.codexAccountContextKey
+        let currentDayKey = Self.tokenActivityDayKey(now: now)
+        let cachedTokenActivity: Codexpulse_Core_V1_UsageCostResponse? = {
+            guard !forceTokenActivity,
+                  let cached = tokenActivityCache[provider],
+                  cached.dayKey == currentDayKey,
+                  cached.response.meta.status != "unavailable"
+            else { return nil }
+            return cached.response
+        }()
         if initialOverviewRefreshState == .pending {
             initialOverviewRefreshState = .inFlight
         }
@@ -1468,12 +1660,12 @@ public actor AppRuntime {
             let quotaResponse: Codexpulse_Core_V1_QuotaCurrentResponse
             switch quotaResult {
             case .value(let response): quotaResponse = response
-            case .failure: quotaResponse = unavailableQuota(at: Date(), provider: provider)
+            case .failure: quotaResponse = unavailableQuota(at: now, provider: provider)
             }
             let quotaNow = quotaResponse.current.evaluatedAtMs > 0
                 ? Date(timeIntervalSince1970: TimeInterval(quotaResponse.current.evaluatedAtMs) / 1_000)
-                : Date()
-			let rangeNow = [.quotaWeek, .quotaMonth].contains(requestedRange) ? quotaNow : Date()
+                : now
+			let rangeNow = [.quotaWeek, .quotaMonth].contains(requestedRange) ? quotaNow : now
             let range = OverviewRequestSet.resolveRange(
                 requestedRange, quota: quotaResponse, now: rangeNow)
             let weeklyProjectRange = OverviewRequestSet.resolveRange(
@@ -1489,7 +1681,10 @@ public actor AppRuntime {
 				: OverviewRequestSet.weeklyUsageRequest(quota: quotaResponse, provider: provider)
 			let weeklyProjectRequest = OverviewRequestSet.weeklyProjectRanking(
 				range: weeklyProjectRange, provider: provider)
-			let tokenActivityRequest = OverviewRequestSet.tokenActivityRequest(provider: provider)
+			let tokenActivityRequest = OverviewRequestSet.tokenActivityRequest(
+                provider: provider,
+                now: now
+            )
 			let todayRange = OverviewRequestSet.resolveRange(.today, quota: quotaResponse, now: rangeNow)
 			let todayContent = OverviewRequestSet.content(range: todayRange, provider: provider)
 			async let quotaPaceResult = captureOverviewSection {
@@ -1522,10 +1717,15 @@ public actor AppRuntime {
             async let healthResult = captureOverviewSection {
                 try await client.healthProjection(retryPolicy: .transportDefault)
             }
-            async let tokenActivityResult = captureOverviewSection {
-                try await client.usageCost(
-                    tokenActivityRequest, retryPolicy: .transportDefault)
-            }
+            async let tokenActivityResult: OverviewSectionResult<Codexpulse_Core_V1_UsageCostResponse> = {
+                if let cachedTokenActivity {
+                    return .value(cachedTokenActivity)
+                }
+                return await captureOverviewSection {
+                    try await client.usageCost(
+                        tokenActivityRequest, retryPolicy: .transportDefault)
+                }
+            }()
             async let invocationUsageResult = captureOverviewSection {
 				guard provider.supportsInvocationStatistics else {
 					return unavailableInvocationUsage(
@@ -1691,24 +1891,28 @@ public actor AppRuntime {
 				responses.quotaPace.providerContext.effectiveProvider == selectedProvider?.rawValue
 			else { throw AppRuntimeError.providerMismatch }
             clearOwnedRefreshTask(generation)
+            if cachedTokenActivity == nil,
+               responses.tokenActivityUsage.meta.status != "unavailable"
+            {
+                tokenActivityCache[provider] = CachedTokenActivity(
+                    dayKey: currentDayKey,
+                    response: responses.tokenActivityUsage
+                )
+            }
             await publishOverview(responses)
             completeInitialOverviewRefreshIfNeeded()
             await drainPendingInvalidationRefresh()
             guard generation == refreshGeneration, !shuttingDown else { return }
             // Account data is optional and has its own bounded RPC/task lifecycle,
             // so it cannot delay the primary Overview publication above.
-			let accountKey = CodexAccountContext.key(fromAccount: responses.account)
-			let reusableAccount = reuseAccountOnIndex && provider == .codex
-				&& responses.account?.hasAccount == true && accountKey != nil
-				&& accountKey == CodexAccountContext.key(fromQuota: responses.quota)
-			let previousAccountKey = CodexAccountContext.key(fromAccount: previousAccount)
-			let currentQuotaKey = CodexAccountContext.key(fromQuota: responses.quota)
-			let bindingChangedOnIndex = reuseAccountOnIndex && provider == .codex
-				&& previousAccountKey != nil && currentQuotaKey != nil
-				&& previousAccountKey != currentQuotaKey
-			if !reusableAccount &&
-				(!reuseAccountOnIndex || provider != .codex || bindingChangedOnIndex) &&
-				!(reuseAccountOnIndex && accountRefreshTask != nil && !bindingChangedOnIndex) {
+            let quotaKey = responses.codexAccountContextKey
+            let reusedAccount = responses.account?.hasAccount == true
+                && quotaKey != nil && CodexAccountContext.key(fromAccount: responses.account) == quotaKey
+            // An index update can carry a new binding without an account notification.
+            // Keep the existing read for the same binding, but replace a read for an old binding.
+            let needsIndexAccount = quotaKey != nil && !reusedAccount
+                && (accountRefreshTask == nil || quotaKey != previousQuotaKey)
+            if !reuseAccountOnIndex || provider != .codex || needsIndexAccount {
 				startAccountRefresh(
 					client: client,
 					provider: provider,
@@ -1785,31 +1989,8 @@ public actor AppRuntime {
         accountRefreshTask = nil
         guard let response, let responses = lastResponses else { return }
         let mixed = responses.replacingAccount(response)
-        if mixed.provider == .codex {
-            let quotaKey = CodexAccountContext.key(fromQuota: mixed.quota)
-            let accountKey = CodexAccountContext.key(fromAccount: response)
-            guard quotaKey == accountKey else {
-                await publishOverview(mixed)
-                await scheduleAccountConsistentOverviewRefresh()
-                return
-            }
-        }
         await publishOverview(mixed)
-    }
-
-    private func scheduleAccountConsistentOverviewRefresh() async {
-        let quotaKey = lastResponses.flatMap { CodexAccountContext.key(fromQuota: $0.quota) }
-        if didScheduleConsistencyRefresh, scheduledConsistencyQuotaKey == quotaKey {
-            return
-        }
-        didScheduleConsistencyRefresh = true
-        scheduledConsistencyQuotaKey = quotaKey
-        if refreshTask != nil {
-            markInvalidationRefreshPending()
-            return
-        }
-        invalidationRefreshPending = false
-        await refresh(showLoading: false)
+        if refreshTask == nil { await drainPendingInvalidationRefresh() }
     }
 
     private func cancelAccountRefresh() {
@@ -1832,9 +2013,15 @@ public actor AppRuntime {
 
     private func publishOverview(_ responses: OverviewResponses) async {
         let validated = CodexAccountContext.validatePublishedOverview(responses)
+        let quotaKey = validated.responses.codexAccountContextKey
         if validated.needsConsistencyRefresh {
-            markInvalidationRefreshPending()
-        } else {
+            if !didScheduleConsistencyRefresh || scheduledConsistencyQuotaKey != quotaKey {
+                didScheduleConsistencyRefresh = true
+                scheduledConsistencyQuotaKey = quotaKey
+                markInvalidationRefreshPending()
+            }
+        } else if responses.account?.hasAccount == true || scheduledConsistencyQuotaKey != quotaKey {
+            // Publishing quota before its asynchronous account read is not a successful reconciliation.
             didScheduleConsistencyRefresh = false
             scheduledConsistencyQuotaKey = nil
         }
@@ -1846,10 +2033,15 @@ public actor AppRuntime {
             range: requestedRange
         )] = validated.responses
         let presentation = OverviewPresentation(validated.responses)
+        let snapshot = OverviewSnapshot(
+            responses: validated.responses,
+            presentation: presentation
+        )
+        lastSnapshot = snapshot
         if presentation.isPartial {
-            await emit(.partial(validated.responses, presentation.notices))
+            await emit(.partial(snapshot, presentation.notices))
         } else {
-            await emit(.normal(validated.responses))
+            await emit(.normal(snapshot))
         }
     }
 
@@ -1873,7 +2065,10 @@ public actor AppRuntime {
         streamHasReachedReady = false
         suppressNextStreamReadyRefresh = false
         let controller = InvalidationStreamController(
-            domains: ["index", "quota", "quota_codex", "quota_cursor", "quota_grok", "account", "health", "settings"],
+            domains: [
+                "index", "quota", "quota_codex", "quota_cursor", "quota_grok", "quota_agy",
+                "account", "health", "settings",
+            ],
             consumeInvalidations: { domains, afterSequence, onReady, onEvent in
                 try await client.consumeInvalidations(
                     domains: domains,
@@ -1895,7 +2090,7 @@ public actor AppRuntime {
                     code: "invalidation_stream_failed"
                 )
             },
-            onEvent: { event in await runtime.handleInvalidation(domain: event.domain) }
+            onEvent: { event in await runtime.enqueueInvalidation(domain: event.domain) }
         )
         streamController = controller
         await controller.start()
@@ -1950,23 +2145,33 @@ public actor AppRuntime {
             markInvalidationRefreshPending()
             return
         }
-        await refresh(showLoading: false)
+        await refresh(showLoading: false, forceTokenActivity: false)
     }
 
-    private func handleInvalidation(domain: String) async {
-        let previousSelection = selectedProvider
-        let quotaProvider: AgentProvider? = switch domain {
-        case "quota_codex": .codex
-        case "quota_cursor": .cursor
-        case "quota_grok": .grok
-        default: nil
+    private static func quotaInvalidationDomain(for provider: AgentProvider) -> String? {
+        switch provider {
+        case .codex: "quota_codex"
+        case .cursor: "quota_cursor"
+        case .grok: "quota_grok"
+        case .agy: "quota_agy"
+        case .dsh: nil
         }
+    }
+
+    private func enqueueInvalidation(domain: String) async {
+        guard !shuttingDown, readyForOverview, client != nil else { return }
+        if domain == "settings" { settingsInvalidationRevision &+= 1 }
         if domain == "account" {
             cancelAccountRefresh()
             overviewCache = overviewCache.filter { $0.key.provider != .codex }
+            tokenActivityCache.removeValue(forKey: .codex)
             lastOverviewContext[.codex] = nil
             didScheduleConsistencyRefresh = false
             scheduledConsistencyQuotaKey = nil
+            if lastResponses?.provider == .codex {
+                lastResponses = lastResponses?.replacingAccount(nil)
+                lastSnapshot = nil
+            }
             if selectedProvider == .codex {
                 refreshGeneration &+= 1
                 refreshAdmissionGeneration = nil
@@ -1975,49 +2180,181 @@ public actor AppRuntime {
                     markInvalidationRefreshPending()
                 }
             }
+            await accountInvalidationSink()
         }
-        if domain == "settings" {
-            guard let client else { return }
-            do {
-                try await activateProviderCatalog(client: client, generation: runtimeGeneration)
-            } catch {
-                return
-            }
-        }
-        await invalidationSink(domain)
-        guard !systemIsSleeping else { return }
-        if let quotaProvider, selectedProvider != quotaProvider { return }
-        if domain == "settings" {
-            if selectedProvider != previousSelection, selectedProvider != nil, readyForOverview {
-                if refreshTask != nil {
-                    markInvalidationRefreshPending()
-                    return
-                }
-                await refresh(showLoading: lastResponses == nil)
-            }
+        pendingInvalidationDomains.insert(domain)
+        if invalidationDebounceInterval <= .zero {
+            let generation = runtimeGeneration
+            let domains = drainPendingInvalidationDomains()
+            guard !domains.isEmpty else { return }
+            await handleInvalidationBatch(domains: domains, generation: generation)
             return
         }
-        if domain == "account" {
-            guard selectedProvider == .codex else { return }
+        guard invalidationDebounceTask == nil else { return }
+        let generation = runtimeGeneration
+        let interval = invalidationDebounceInterval
+        invalidationDebounceTask = Task { [weak self] in
+            try? await Task.sleep(for: interval)
+            guard !Task.isCancelled else { return }
+            await self?.flushPendingInvalidations(generation: generation)
+        }
+    }
+
+    private func flushPendingInvalidations(generation: UInt64) async {
+        invalidationDebounceTask = nil
+        guard generation == runtimeGeneration, !shuttingDown else {
+            pendingInvalidationDomains.removeAll()
+            return
+        }
+        let domains = drainPendingInvalidationDomains()
+        guard !domains.isEmpty else { return }
+        await handleInvalidationBatch(domains: domains, generation: generation)
+    }
+
+    private func drainPendingInvalidationDomains() -> Set<String> {
+        let domains = pendingInvalidationDomains
+        pendingInvalidationDomains.removeAll()
+        return domains
+    }
+
+    private func cancelPendingInvalidations() {
+        settingsInvalidationRevision &+= 1
+        invalidationDebounceTask?.cancel()
+        invalidationDebounceTask = nil
+        pendingInvalidationDomains.removeAll()
+    }
+
+    private func notifyInvalidationSinks(domains: Set<String>) async {
+        if let invalidationBatchSink {
+            await invalidationBatchSink(domains)
+            return
+        }
+        for domain in domains.sorted() {
+            await invalidationSink(domain)
+        }
+    }
+
+    private func handleInvalidationBatch(domains: Set<String>, generation: UInt64) async {
+        guard generation == runtimeGeneration, !shuttingDown, !domains.isEmpty else { return }
+        guard domains.contains("settings"), let client else {
+            await applyInvalidationBatch(domains, generation: generation)
+            return
+        }
+
+        let revision = settingsInvalidationRevision
+        var remaining = domains
+        for attempt in 1...2 {
+            let previousSelection = selectedProvider
+            do {
+                let rangeChanged = try await activateProviderCatalog(
+                    client: client, generation: generation, settingsRevision: revision
+                )
+                let selectionChanged = selectedProvider != nil && (selectedProvider != previousSelection || rangeChanged)
+                await applyInvalidationBatch(remaining, generation: generation, settingsChangedSelection: selectionChanged)
+                return
+            } catch {
+                // Deliver unrelated changes even if catalog settings are temporarily unreadable.
+                guard attempt == 1 else { return }
+                remaining.remove("settings")
+                await applyInvalidationBatch(remaining, generation: generation)
+                remaining = ["settings"]
+                try? await Task.sleep(for: invalidationDebounceInterval)
+                guard generation == runtimeGeneration, revision == settingsInvalidationRevision,
+                      !shuttingDown, !systemIsSleeping, !Task.isCancelled else { return }
+            }
+        }
+    }
+
+    private func applyInvalidationBatch(
+        _ domains: Set<String>, generation: UInt64, settingsChangedSelection: Bool = false
+    ) async {
+        guard !domains.isEmpty, generation == runtimeGeneration, !shuttingDown else { return }
+        await notifyInvalidationSinks(domains: domains)
+        guard !systemIsSleeping, generation == runtimeGeneration, !shuttingDown, readyForOverview else {
+            return
+        }
+
+        let hasAccount = domains.contains("account") && selectedProvider == .codex
+        let hasIndex = domains.contains("index")
+        let hasHealth = domains.contains("health")
+        let hasGenericQuota = domains.contains("quota")
+        let matchingQuotaDomain = selectedProvider.flatMap(Self.quotaInvalidationDomain(for:))
+        let hasProviderQuota = matchingQuotaDomain.map { domains.contains($0) } ?? false
+        let hasQuota = hasGenericQuota || hasProviderQuota
+        guard hasAccount || hasIndex || hasHealth || hasQuota || settingsChangedSelection else {
+            return
+        }
+
+        let onlyIndex = hasIndex && !hasAccount && !hasQuota && !hasHealth && !settingsChangedSelection
+        if lastResponses != nil,
+           !mainWindowVisible || !activeFeatureIsOverview,
+           !hasAccount,
+           !settingsChangedSelection,
+           !hasQuota,
+           hasIndex || hasHealth
+        {
+            overviewDirtyOnlyIndex = overviewDirty
+                ? (overviewDirtyOnlyIndex && onlyIndex)
+                : onlyIndex
+            overviewDirty = true
+            return
+        }
+
+        if settingsChangedSelection, !hasIndex, !hasAccount, !hasQuota, !hasHealth {
             if refreshTask != nil {
                 markInvalidationRefreshPending()
                 return
             }
-        }
-        if refreshTask != nil {
-            markInvalidationRefreshPending(reuseAccountOnIndex: domain == "index")
+            await refresh(showLoading: lastResponses == nil, forceTokenActivity: false)
             return
         }
-        if domain == "health", lastResponses != nil {
+
+        if refreshTask != nil {
+            markInvalidationRefreshPending(reuseAccountOnIndex: onlyIndex)
+            return
+        }
+
+        if hasHealth, !hasIndex, !hasAccount, !hasQuota, !settingsChangedSelection, lastResponses != nil {
             await refreshOverviewHealth()
             return
         }
-        if quotaProvider != nil, lastResponses != nil,
-           overviewRange != .quotaWeek, overviewRange != .quotaMonth {
+
+        if hasProviderQuota, !hasGenericQuota, !hasIndex, !hasAccount, !hasHealth, !settingsChangedSelection,
+           lastResponses != nil,
+           overviewRange != .quotaWeek, overviewRange != .quotaMonth
+        {
             await refreshOverviewQuota()
             return
         }
-        await refresh(showLoading: false, reuseAccountOnIndex: domain == "index")
+
+        await refresh(
+            showLoading: false,
+            reuseAccountOnIndex: onlyIndex,
+            forceTokenActivity: false
+        )
+    }
+
+    private func flushDeferredOverviewIfNeeded() async {
+        guard overviewDirty,
+              mainWindowVisible,
+              activeFeatureIsOverview,
+              readyForOverview,
+              !systemIsSleeping,
+              !shuttingDown,
+              client != nil
+        else { return }
+        let reuseAccountOnIndex = overviewDirtyOnlyIndex
+        overviewDirty = false
+        overviewDirtyOnlyIndex = false
+        if refreshTask != nil {
+            markInvalidationRefreshPending(reuseAccountOnIndex: reuseAccountOnIndex)
+            return
+        }
+        await refresh(
+            showLoading: false,
+            reuseAccountOnIndex: reuseAccountOnIndex,
+            forceTokenActivity: false
+        )
     }
 
     private func refreshOverviewQuota() async {
@@ -2102,9 +2439,12 @@ public actor AppRuntime {
         }
     }
 
-    private func refreshAfterStreamReady(showLoading: Bool) async {
+    private func refreshAfterStreamReady(
+        showLoading: Bool,
+        forceTokenActivity: Bool = false
+    ) async {
         if initialOverviewRefreshState == .completed {
-            await refresh(showLoading: showLoading)
+            await refresh(showLoading: showLoading, forceTokenActivity: forceTokenActivity)
             return
         }
         await drainInitialOverviewRefresh(showLoading: showLoading)
@@ -2113,7 +2453,7 @@ public actor AppRuntime {
     private func drainInitialOverviewRefresh(showLoading: Bool) async {
         requestInitialOverviewRefresh()
         guard initialOverviewRefreshState == .pending else { return }
-        await refresh(showLoading: showLoading)
+        await refresh(showLoading: showLoading, forceTokenActivity: false)
     }
 
     private func completeInitialOverviewRefreshIfNeeded() {
@@ -2148,9 +2488,11 @@ public actor AppRuntime {
                 return
             }
         }
-        await invalidationSink("lifecycle")
+        await notifyInvalidationSinks(domains: ["lifecycle"])
         if lastResponses == nil {
-            await refresh(showLoading: true)
+            await refresh(showLoading: true, forceTokenActivity: false)
+        } else if overviewDirty, mainWindowVisible, activeFeatureIsOverview {
+            await flushDeferredOverviewIfNeeded()
         }
     }
 
@@ -2221,9 +2563,13 @@ public actor AppRuntime {
         refreshGeneration &+= 1
         refreshAdmissionGeneration = nil
         invalidationRefreshPending = false
+        overviewDirty = false
+        overviewDirtyOnlyIndex = false
         initialOverviewRefreshState = .idle
+        cancelPendingInvalidations()
         abandonRefreshTask()
         cancelAccountRefresh()
+        tokenActivityCache.removeAll()
         helperProcessMonitor?.cancel()
         helperProcessMonitor = nil
         if let streamController {
@@ -2242,9 +2588,10 @@ public actor AppRuntime {
             retryable: true,
             detail: exitStatus.map { "本地服务意外退出（状态码 \($0)）" }
         ))
-        guard !startInFlight, !systemIsSleeping, automaticReconnectAttempts == 0 else { return }
-        automaticReconnectAttempts = 1
-        try? await Task.sleep(for: .milliseconds(500))
+        guard !startInFlight, !systemIsSleeping, restartBudget.consume() else { return }
+        if automaticReconnectDelay > .zero {
+            try? await Task.sleep(for: automaticReconnectDelay)
+        }
         guard failureGeneration == runtimeGeneration, !shuttingDown, !startInFlight else { return }
         await start()
     }
@@ -2255,7 +2602,8 @@ public actor AppRuntime {
 
     private func emitRefreshFailure(_ notice: AppNotice) async {
         if let lastResponses {
-            await emit(.stale(lastResponses, notice))
+            let snapshot = lastSnapshot ?? OverviewSnapshot(responses: lastResponses)
+            await emit(.stale(snapshot, notice))
         } else if notice.code == "cancelled" {
             await emit(.cancelled)
         } else {
@@ -2275,7 +2623,10 @@ public actor AppRuntime {
         refreshGeneration &+= 1
         refreshAdmissionGeneration = nil
         invalidationRefreshPending = false
+        overviewDirty = false
+        overviewDirtyOnlyIndex = false
         initialOverviewRefreshState = .idle
+        cancelPendingInvalidations()
         abandonRefreshTask()
         cancelAccountRefresh()
         if let streamController {
@@ -2283,7 +2634,9 @@ public actor AppRuntime {
             self.streamController = nil
         }
         lastResponses = nil
-		overviewCache.removeAll()
+        lastSnapshot = nil
+        overviewCache.removeAll()
+        tokenActivityCache.removeAll()
 
         guard let client else {
             await supervisor.stop(mode: .terminate)
@@ -2294,6 +2647,7 @@ public actor AppRuntime {
         if shutdownResult == .accepted {
             do {
                 let status = try await supervisor.waitForExit(timeout: .seconds(10))
+                Task { await client.closeTransport() }
                 return status == 0 ? .clean : .uncertain
             } catch {
                 // Fall through to the forced bounded shutdown path.
@@ -2305,7 +2659,13 @@ public actor AppRuntime {
             _ = try await supervisor.waitForExit(timeout: .seconds(1))
             return .forced
         } catch {
-            return .uncertain
+            await supervisor.stop(mode: .kill)
+            do {
+                _ = try await supervisor.waitForExit(timeout: .seconds(1))
+                return .forced
+            } catch {
+                return .uncertain
+            }
         }
     }
 
@@ -2361,9 +2721,14 @@ public actor AppRuntime {
         refreshGeneration &+= 1
         refreshAdmissionGeneration = nil
         invalidationRefreshPending = false
+        overviewDirty = false
+        overviewDirtyOnlyIndex = false
         initialOverviewRefreshState = .idle
+        cancelPendingInvalidations()
         abandonRefreshTask()
         cancelAccountRefresh()
+        lastSnapshot = nil
+        tokenActivityCache.removeAll()
         await supervisor.stop(mode: .terminate)
     }
 

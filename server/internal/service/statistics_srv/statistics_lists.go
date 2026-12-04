@@ -277,7 +277,7 @@ func (s *Statistics) Project(ctx context.Context, p access_dto.Principal, q stat
 
 // attachPageSources 只延迟列表展示元数据；统计候选、总量和机器范围仲裁仍完整计算。
 func (s *Statistics) attachPageSources(ctx context.Context, q statistics_dto.StatisticsQuery, items []statistics_vo.StatisticsSession, read *statisticsRead) error {
-	if q.ClientID != "" || len(items) == 0 {
+	if len(items) == 0 {
 		return nil
 	}
 	q.MatchedSessionKeys = make([]string, 0, len(items))

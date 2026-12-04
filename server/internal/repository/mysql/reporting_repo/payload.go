@@ -35,6 +35,57 @@ func ResolvePayload(ctx context.Context, db *gorm.DB, payload string) (string, e
 	return assemblePayload(ref, parts)
 }
 
+// ResolvePayloads 批量解引用多条内联或分段快照正文，消除逐行查询 pulse_payload_parts 的 N+1。
+func ResolvePayloads(ctx context.Context, db *gorm.DB, payloads []string) ([]string, error) {
+	out := make([]string, len(payloads))
+	refs := make([]*reporting_dto.PayloadReference, len(payloads))
+	keySet := make(map[string]struct{})
+	keys := make([]string, 0)
+	for i, payload := range payloads {
+		if !strings.HasPrefix(payload, `{"payload_ref":`) {
+			out[i] = payload
+			continue
+		}
+		ref, err := parsePayloadReference(payload)
+		if err != nil {
+			return nil, err
+		}
+		refs[i] = &ref
+		if _, exists := keySet[ref.PayloadKey]; !exists {
+			keySet[ref.PayloadKey] = struct{}{}
+			keys = append(keys, ref.PayloadKey)
+		}
+	}
+	if len(keys) == 0 {
+		return out, nil
+	}
+	partsByKey := make(map[string][]reporting_do.PayloadPart, len(keys))
+	for start := 0; start < len(keys); start += 64 {
+		chunk := keys[start:min(start+64, len(keys))]
+		var rows []reporting_do.PayloadPart
+		if err := db.WithContext(ctx).Session(&gorm.Session{}).
+			Where("payload_key IN ?", chunk).
+			Order("payload_key, part_index").
+			Find(&rows).Error; err != nil {
+			return nil, err
+		}
+		for _, part := range rows {
+			partsByKey[part.PayloadKey] = append(partsByKey[part.PayloadKey], part)
+		}
+	}
+	for i, ref := range refs {
+		if ref == nil {
+			continue
+		}
+		resolved, err := assemblePayload(*ref, partsByKey[ref.PayloadKey])
+		if err != nil {
+			return nil, err
+		}
+		out[i] = resolved
+	}
+	return out, nil
+}
+
 // ResolvePayloadParts 校验有序流已经读出的分片，不在流式 rows 上再查询数据库。
 func ResolvePayloadParts(payload string, parts []reporting_do.PayloadPart) (string, error) {
 	if !strings.HasPrefix(payload, `{"payload_ref":`) {
@@ -105,19 +156,115 @@ func PublishedUsage(db *gorm.DB) *gorm.DB {
 		Joins("JOIN pulse_session_publications AS p ON p.session_key = u.session_key AND p.generation = u.generation")
 }
 
+func (r *Reporting) retireVersion(ctx context.Context, kind, targetKey, sessionKey string) error {
+	if targetKey == "" {
+		return nil
+	}
+	row := reporting_do.RetiredVersion{
+		Kind:        kind,
+		TargetKey:   targetKey,
+		SessionKey:  sessionKey,
+		RetiredAtMS: time.Now().UnixMilli(),
+	}
+	return r.engine.DB(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&row).Error
+}
+
 func (r *Reporting) setPayloadOwner(ctx context.Context, id, payload string) error {
-	var ref reporting_dto.PayloadReference
+	db := r.engine.DB(ctx)
+	var previous reporting_do.PayloadOwner
+	prevErr := db.Where("id = ?", id).Take(&previous).Error
+	if prevErr != nil && !errors.Is(prevErr, gorm.ErrRecordNotFound) {
+		return prevErr
+	}
+	newKey := ""
 	if strings.HasPrefix(payload, `{"payload_ref":`) {
+		var ref reporting_dto.PayloadReference
 		if err := json.Unmarshal([]byte(payload), &ref); err != nil {
 			return err
 		}
-		return r.engine.DB(ctx).Save(&reporting_do.PayloadOwner{ID: id, PayloadKey: ref.PayloadKey}).Error
+		newKey = ref.PayloadKey
+		if err := db.Save(&reporting_do.PayloadOwner{ID: id, PayloadKey: ref.PayloadKey}).Error; err != nil {
+			return err
+		}
+	} else {
+		if err := db.Where("id = ?", id).Delete(&reporting_do.PayloadOwner{}).Error; err != nil {
+			return err
+		}
 	}
-	return r.engine.DB(ctx).Where("id = ?", id).Delete(&reporting_do.PayloadOwner{}).Error
+	if previous.PayloadKey != "" && previous.PayloadKey != newKey {
+		return r.retireVersion(ctx, reporting_do.RetiredVersionKindPayloadKey, previous.PayloadKey, "")
+	}
+	return nil
 }
 
-// CollectVersions 仅回收无发布指针的派生版本；处理租约期间不碰正在构建的数据。
+// CollectRetiredVersions 按 pulse_retired_versions 精准按键回收旧用量代与分段快照，
+// 稳态下避免全表扫描 pulse_usage_versions 与 pulse_payload_parts。
+func (r *Reporting) CollectRetiredVersions(ctx context.Context) error {
+	db := r.engine.DB(ctx)
+	for _, kind := range []string{reporting_do.RetiredVersionKindUsageGeneration, reporting_do.RetiredVersionKindPayloadKey} {
+		for {
+			var retired []reporting_do.RetiredVersion
+			if err := db.Where("kind = ?", kind).Order("retired_at_ms,target_key,session_key").Limit(32).Find(&retired).Error; err != nil {
+				return err
+			}
+			if len(retired) == 0 {
+				break
+			}
+			for _, entry := range retired {
+				var reclaimed bool
+				var err error
+				switch kind {
+				case reporting_do.RetiredVersionKindUsageGeneration:
+					rows := db.Model(&reporting_do.UsageVersion{}).Where("generation = ?", entry.TargetKey)
+					owners := db.Model(&reporting_do.SessionPublication{}).Where("generation = ?", entry.TargetKey)
+					if entry.SessionKey != "" {
+						rows = rows.Where("session_key = ?", entry.SessionKey)
+						owners = owners.Where("session_key = ?", entry.SessionKey)
+					}
+					reclaimed, err = reclaimRetiredRows[reporting_do.UsageVersion](db, entry, rows, owners, "generation,session_key,contribution_id", 250)
+				case reporting_do.RetiredVersionKindPayloadKey:
+					rows := db.Model(&reporting_do.PayloadPart{}).Where("payload_key = ?", entry.TargetKey)
+					owners := db.Model(&reporting_do.PayloadOwner{}).Where("payload_key = ?", entry.TargetKey)
+					reclaimed, err = reclaimRetiredRows[reporting_do.PayloadPart](db, entry, rows, owners, "payload_key,part_index", 16)
+				}
+				if err != nil || !reclaimed {
+					// 发布者持有全局租约时，保留待办，由下一轮继续。
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// reclaimRetiredRows 只读取候选主键，每次删除都重新核对活跃租约与所有者。
+func reclaimRetiredRows[T any](db *gorm.DB, entry reporting_do.RetiredVersion, target, owners *gorm.DB, keys string, limit int) (bool, error) {
+	owners = owners.Select("1").Session(&gorm.Session{})
+	target = target.Session(&gorm.Session{})
+	for {
+		lease := db.Model(&reporting_do.PublicationJob{}).Select("1").Where("lease_until_ms > ?", time.Now().UnixMilli())
+		var rows []T
+		if err := target.Select(keys).Where("NOT EXISTS (?) AND NOT EXISTS (?)", lease, owners).Limit(limit).Find(&rows).Error; err != nil {
+			return false, err
+		}
+		if len(rows) == 0 {
+			// 若查询期间出现租约，仍有数据的退役项不得被误清。
+			result := db.Where("retired_at_ms = ? AND (EXISTS (?) OR NOT EXISTS (?))", entry.RetiredAtMS, owners, target.Select("1")).Delete(&entry)
+			return result.RowsAffected > 0, result.Error
+		}
+		lease = db.Model(&reporting_do.PublicationJob{}).Select("1").Where("lease_until_ms > ?", time.Now().UnixMilli())
+		result := db.Where("NOT EXISTS (?) AND NOT EXISTS (?)", lease, owners).Delete(&rows)
+		if result.Error != nil || result.RowsAffected == 0 {
+			return false, result.Error
+		}
+	}
+}
+
+// CollectVersions 先按键精准回收已登记旧代，再执行低频无遗漏兜底清理（兼容旧数据与崩溃残留）。
 func (r *Reporting) CollectVersions(ctx context.Context) error {
+	if err := r.CollectRetiredVersions(ctx); err != nil {
+		return err
+	}
 	db := r.engine.DB(ctx)
 	unleased := func(db *gorm.DB) *gorm.DB {
 		active := r.engine.DB(ctx).Model(&reporting_do.PublicationJob{}).Select("id").Where("lease_until_ms > ?", time.Now().UnixMilli())

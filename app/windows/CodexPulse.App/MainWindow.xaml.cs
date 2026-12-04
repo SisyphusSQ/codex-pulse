@@ -93,7 +93,7 @@ public sealed partial class MainWindow : Window
         Client = new(() => Session?.Connection.Raw ?? throw new IOException("helper_disconnected"));
         SettingsEditor=new(Client,()=>Workspace.Context);
         Reporting=new(Client,()=>Workspace.Context);
-        ApiSubscriptions=new(Client,()=>Workspace.Context,async()=>{var previous=Session;await StartAsync();return Session?.State==CoreConnectionState.Connected && !ReferenceEquals(previous,Session);});
+        ApiSubscriptions=new(Client,()=>Workspace.Context);
         WindowsUpdates=new(AppContext.BaseDirectory,Options.Runtime,Options.Home,()=>{var value=Settings?.Snapshot.Updates;return(value?.AutoCheckEnabled??false,value?.Channel??"stable",value?.CheckIntervalSeconds??3600);},QuitForUpdateAsync);
         PageCatalog.Register(Feature.Summary, host => new DashboardPage(host));
         PageCatalog.Register(Feature.Overview, host => new OverviewPage(host));
@@ -328,7 +328,7 @@ public sealed partial class MainWindow : Window
                     }
                     trayPanel?.Invalidate(change?.Domain);
                     pendingDomains.Add(change?.Domain ?? "settings");
-                    if (change is null) pendingDomains.UnionWith(["index", "quota", "health", "account"]);
+                    if (change is null) pendingDomains.UnionWith(["index", "quota", "quota_codex", "quota_cursor", "quota_grok", "quota_agy", "health", "account"]);
                     invalidations.Start();
                 });
                 return Task.CompletedTask;

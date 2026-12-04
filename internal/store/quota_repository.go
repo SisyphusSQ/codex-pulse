@@ -273,14 +273,14 @@ func quotaObservationSemanticMatches(model quotaObservationModel, sample QuotaOb
 func quotaObservationModelFromSample(sample QuotaObservationSample) *quotaObservationModel {
 	return &quotaObservationModel{
 		ObservationID: sample.ObservationID, AccountScope: sample.AccountScope,
-		Source: string(sample.Source), LimitID: cloneQuotaString(sample.LimitID),
-		LimitName: cloneQuotaString(sample.LimitName), WindowKind: string(sample.WindowKind),
+		Source: string(sample.Source), LimitID: clonePtr(sample.LimitID),
+		LimitName: clonePtr(sample.LimitName), WindowKind: string(sample.WindowKind),
 		UsedPercent: sample.UsedPercent, WindowMinutes: sample.WindowMinutes, ResetsAtMS: sample.ResetsAtMS,
-		PlanType: cloneQuotaString(sample.PlanType), Validity: string(sample.Validity),
+		PlanType: clonePtr(sample.PlanType), Validity: string(sample.Validity),
 		RejectionReason:   optionalQuotaReasonString(sample.RejectionReason),
 		FirstObservedAtMS: sample.ObservedAtMS, LastObservedAtMS: sample.ObservedAtMS, SampleCount: 1,
-		RequestID: cloneQuotaString(sample.RequestID), SessionID: cloneQuotaString(sample.SessionID),
-		SourceFileID:          cloneQuotaString(sample.SourceFileID),
+		RequestID: clonePtr(sample.RequestID), SessionID: clonePtr(sample.SessionID),
+		SourceFileID:          clonePtr(sample.SourceFileID),
 		FirstSourceGeneration: sample.SourceGeneration, FirstSourceOffset: sample.SourceOffset,
 		SourceGeneration: sample.SourceGeneration, SourceOffset: sample.SourceOffset,
 	}
@@ -319,13 +319,13 @@ func quotaObservationFromModel(model quotaObservationModel) (QuotaObservation, e
 	}
 	return QuotaObservation{
 		ObservationID: model.ObservationID, AccountScope: model.AccountScope, Source: source,
-		LimitID: cloneQuotaString(model.LimitID), LimitName: cloneQuotaString(model.LimitName),
+		LimitID: clonePtr(model.LimitID), LimitName: clonePtr(model.LimitName),
 		WindowKind: window, UsedPercent: model.UsedPercent,
-		WindowMinutes: model.WindowMinutes, ResetsAtMS: model.ResetsAtMS, PlanType: cloneQuotaString(model.PlanType),
+		WindowMinutes: model.WindowMinutes, ResetsAtMS: model.ResetsAtMS, PlanType: clonePtr(model.PlanType),
 		Validity: validity, RejectionReason: reason, FirstObservedAtMS: model.FirstObservedAtMS,
 		LastObservedAtMS: model.LastObservedAtMS, SampleCount: model.SampleCount,
-		RequestID: cloneQuotaString(model.RequestID), SessionID: cloneQuotaString(model.SessionID),
-		SourceFileID:          cloneQuotaString(model.SourceFileID),
+		RequestID: clonePtr(model.RequestID), SessionID: clonePtr(model.SessionID),
+		SourceFileID:          clonePtr(model.SourceFileID),
 		FirstSourceGeneration: model.FirstSourceGeneration, FirstSourceOffset: model.FirstSourceOffset,
 		SourceGeneration: model.SourceGeneration, SourceOffset: model.SourceOffset,
 	}, nil
@@ -337,14 +337,6 @@ func optionalQuotaReasonString(reason *QuotaRejectionReason) *string {
 	}
 	value := string(*reason)
 	return &value
-}
-
-func cloneQuotaString(value *string) *string {
-	if value == nil {
-		return nil
-	}
-	cloned := *value
-	return &cloned
 }
 
 func validQuotaSource(source QuotaSource) bool {

@@ -13,6 +13,10 @@ const (
 	// RetentionWindow is the fixed v0.1 rolling window for disposable runtime rows.
 	RetentionWindow = 24 * time.Hour
 
+	// QuotaRetainedCycles keeps the most recent N reset cycles per
+	// (account_scope, limit_id, window_kind), never pruning active cycles.
+	QuotaRetainedCycles = 6
+
 	DefaultRetentionBatchSize = 100
 	MaxRetentionBatchSize     = 1000
 )
@@ -29,15 +33,18 @@ type RetentionCleanupOptions struct {
 
 // RetentionDeletedCounts reports committed deletions by runtime table.
 type RetentionDeletedCounts struct {
-	RuntimeSamples int64
-	HealthEvents   int64
-	JobRuns        int64
-	SourceAttempts int64
+	RuntimeSamples           int64
+	HealthEvents             int64
+	JobRuns                  int64
+	SourceAttempts           int64
+	QuotaObservations        int64
+	QuotaArbitrationEvidence int64
 }
 
 // Total returns the number of committed rows represented by the counts.
 func (counts RetentionDeletedCounts) Total() int64 {
-	return counts.RuntimeSamples + counts.HealthEvents + counts.JobRuns + counts.SourceAttempts
+	return counts.RuntimeSamples + counts.HealthEvents + counts.JobRuns + counts.SourceAttempts +
+		counts.QuotaObservations + counts.QuotaArbitrationEvidence
 }
 
 func (counts *RetentionDeletedCounts) add(other RetentionDeletedCounts) {
@@ -45,6 +52,8 @@ func (counts *RetentionDeletedCounts) add(other RetentionDeletedCounts) {
 	counts.HealthEvents += other.HealthEvents
 	counts.JobRuns += other.JobRuns
 	counts.SourceAttempts += other.SourceAttempts
+	counts.QuotaObservations += other.QuotaObservations
+	counts.QuotaArbitrationEvidence += other.QuotaArbitrationEvidence
 }
 
 // RetentionCleanupBatchReport describes one independently committed batch.
@@ -108,8 +117,8 @@ func (repository *Repository) CleanupRetention(
 	}
 }
 
-// CleanupRetentionBatch deletes at most BatchSize eligible rows in one
-// low-priority transaction. It never exposes counts from a rolled-back batch.
+// CleanupRetentionBatch deletes at most BatchSize eligible facts plus their
+// dependent evidence and receipts in one low-priority transaction. It never exposes counts from a rolled-back batch.
 func (repository *Repository) CleanupRetentionBatch(
 	ctx context.Context,
 	options RetentionCleanupOptions,
@@ -166,10 +175,18 @@ func (repository *Repository) cleanupRetentionBatch(
 		}
 		remaining -= int(candidate.SourceAttempts)
 
+		nowMS := options.Now.UnixMilli()
+		candidate.QuotaObservations, candidate.QuotaArbitrationEvidence, err = deleteExpiredQuotaHistory(
+			ctx, transaction, nowMS, remaining,
+		)
+		if err != nil {
+			return err
+		}
+
 		// Deleting a resume leaf can make its terminal parent eligible inside
 		// the same transaction even when this batch still has capacity.
 		if candidate.Total() > 0 {
-			more, err = hasExpiredRuntimeRows(ctx, transaction, cutoffMS)
+			more, err = hasExpiredRuntimeRows(ctx, transaction, cutoffMS, nowMS)
 			if err != nil {
 				return err
 			}
@@ -288,6 +305,61 @@ func deleteExpiredSourceAttempts(
 	return requireDeletedRows("source attempts", result, len(requestIDs))
 }
 
+const expiredQuotaObservationsSQL = `
+WITH cycles AS (
+	SELECT account_scope, window_kind, limit_id, window_generation,
+		ROW_NUMBER() OVER (PARTITION BY account_scope, window_kind, limit_id
+			ORDER BY window_generation DESC) AS cycle_rank
+	FROM quota_arbitration_evidence
+	WHERE disposition IN ('selected', 'eligible', 'superseded')
+	GROUP BY account_scope, window_kind, limit_id, window_generation
+)
+SELECT e.observation_id
+FROM cycles kept
+JOIN quota_arbitration_evidence e USING (account_scope, window_kind, limit_id)
+JOIN quota_current c USING (account_scope, window_kind, limit_id)
+JOIN quota_observations o ON o.observation_id = e.observation_id
+WHERE kept.cycle_rank = ?
+	AND e.window_generation < kept.window_generation
+	AND e.window_generation < c.window_generation
+	AND o.resets_at_ms < ?
+	AND e.observation_id <> c.observation_id
+ORDER BY e.window_generation, e.observation_id
+LIMIT ?`
+
+func deleteExpiredQuotaHistory(
+	ctx context.Context,
+	transaction *gorm.DB,
+	nowMS int64,
+	limit int,
+) (int64, int64, error) {
+	if limit <= 0 {
+		return 0, 0, nil
+	}
+	database := transaction.WithContext(ctx)
+	if !database.Migrator().HasTable("quota_observations") || !database.Migrator().HasTable("quota_current") || !database.Migrator().HasTable("quota_arbitration_evidence") {
+		return 0, 0, nil
+	}
+	var observationIDs []string
+	if err := database.Raw(expiredQuotaObservationsSQL, QuotaRetainedCycles, nowMS, limit).
+		Scan(&observationIDs).Error; err != nil {
+		return 0, 0, err
+	}
+	if len(observationIDs) == 0 {
+		return 0, 0, nil
+	}
+	evidenceResult := database.Where("observation_id IN ?", observationIDs).Delete(&quotaArbitrationEvidenceModel{})
+	if evidenceResult.Error != nil {
+		return 0, 0, evidenceResult.Error
+	}
+	obsResult := database.Where("observation_id IN ?", observationIDs).Delete(&quotaObservationModel{})
+	deletedObservations, err := requireDeletedRows("quota observations", obsResult, len(observationIDs))
+	if err != nil {
+		return 0, 0, err
+	}
+	return deletedObservations, evidenceResult.RowsAffected, nil
+}
+
 func expiredHealthEvents(database *gorm.DB, cutoffMS int64) *gorm.DB {
 	return database.Model(&healthEventModel{}).
 		Where("resolved_at_ms IS NOT NULL AND resolved_at_ms < ?", cutoffMS)
@@ -321,7 +393,7 @@ func expiredSourceAttempts(database *gorm.DB, cutoffMS int64) *gorm.DB {
 	return database.Model(&sourceAttemptModel{}).Where("finished_at_ms < ?", cutoffMS)
 }
 
-func hasExpiredRuntimeRows(ctx context.Context, transaction *gorm.DB, cutoffMS int64) (bool, error) {
+func hasExpiredRuntimeRows(ctx context.Context, transaction *gorm.DB, cutoffMS int64, nowMS int64) (bool, error) {
 	queries := []struct {
 		column string
 		query  *gorm.DB
@@ -338,6 +410,17 @@ func hasExpiredRuntimeRows(ctx context.Context, transaction *gorm.DB, cutoffMS i
 			return false, result.Error
 		}
 		if result.RowsAffected > 0 {
+			return true, nil
+		}
+	}
+	database := transaction.WithContext(ctx)
+	if database.Migrator().HasTable("quota_observations") && database.Migrator().HasTable("quota_current") && database.Migrator().HasTable("quota_arbitration_evidence") {
+		var observationIDs []string
+		if err := database.Raw(expiredQuotaObservationsSQL, QuotaRetainedCycles, nowMS, 1).
+			Scan(&observationIDs).Error; err != nil {
+			return false, err
+		}
+		if len(observationIDs) > 0 {
 			return true, nil
 		}
 	}

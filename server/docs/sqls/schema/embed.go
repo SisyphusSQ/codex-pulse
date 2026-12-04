@@ -6,13 +6,14 @@ import (
 	"embed"
 	"encoding/hex"
 	"fmt"
+	"slices"
 	"strings"
 )
 
 // Version 只在已交付结构发生有意升级时递增。
-const Version int64 = 10
+const Version int64 = 11
 
-//go:embed center_mysql.sql center_sqlite.sql v3_mysql.sql v3_sqlite.sql v4_mysql.sql v4_sqlite.sql v5_mysql.sql v5_sqlite.sql v6_mysql.sql v6_sqlite.sql v7_mysql.sql v7_sqlite.sql v8_mysql.sql v8_sqlite.sql v10_mysql.sql v10_sqlite.sql
+//go:embed center_mysql.sql center_sqlite.sql v3_mysql.sql v3_sqlite.sql v4_mysql.sql v4_sqlite.sql v5_mysql.sql v5_sqlite.sql v6_mysql.sql v6_sqlite.sql v7_mysql.sql v7_sqlite.sql v8_mysql.sql v8_sqlite.sql v10_mysql.sql v10_sqlite.sql v11_mysql.sql v11_sqlite.sql
 var files embed.FS
 
 //go:embed v9_usage_cutover.sql
@@ -73,6 +74,11 @@ func Definition(driver string) ([]string, string, map[string][]string, error) {
 		return nil, "", nil, err
 	}
 	content = append(content, addition...)
+	addition, err = files.ReadFile("v11_" + driver + ".sql")
+	if err != nil {
+		return nil, "", nil, err
+	}
+	content = append(content, addition...)
 
 	sum := sha256.Sum256(append(content, usageCutover...))
 	var lines []string
@@ -87,6 +93,13 @@ func Definition(driver string) ([]string, string, map[string][]string, error) {
 		if strings.HasPrefix(line, "CREATE TABLE IF NOT EXISTS ") {
 			table = strings.Fields(line)[5]
 			columns[table] = nil
+		} else if strings.HasPrefix(line, "ALTER TABLE ") {
+			fields := strings.Fields(line)
+			if len(fields) >= 6 && fields[3] == "ADD" && fields[4] == "COLUMN" {
+				if !slices.Contains(columns[fields[2]], fields[5]) {
+					columns[fields[2]] = append(columns[fields[2]], fields[5])
+				}
+			}
 		} else if strings.HasPrefix(line, ")") {
 			table = ""
 		} else if table != "" {

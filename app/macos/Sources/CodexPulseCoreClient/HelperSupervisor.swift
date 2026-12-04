@@ -49,15 +49,21 @@ public actor HelperSupervisor {
         public let executablePath: String
         public let runtimeDirectory: String
         public let startupTimeout: Duration
+        public let terminateTimeout: Duration
+        public let killWaitTimeout: Duration
 
         public init(
             executablePath: String,
             runtimeDirectory: String,
-            startupTimeout: Duration = .seconds(30)
+            startupTimeout: Duration = .seconds(30),
+            terminateTimeout: Duration = .seconds(8),
+            killWaitTimeout: Duration = .seconds(2)
         ) {
             self.executablePath = executablePath
             self.runtimeDirectory = runtimeDirectory
             self.startupTimeout = startupTimeout
+            self.terminateTimeout = terminateTimeout
+            self.killWaitTimeout = killWaitTimeout
         }
     }
 
@@ -185,7 +191,11 @@ public actor HelperSupervisor {
                 return exitStatus
             }
             if result == -1 {
-                if errno == ECHILD, self.processID != processID {
+                if errno == ECHILD {
+                    if self.processID == processID {
+                        self.processID = nil
+                        closeAuthPipe()
+                    }
                     return lastExit?.processID == processID ? lastExit!.status : 0
                 }
                 throw HelperSupervisorError.wait(errno)
@@ -200,17 +210,55 @@ public actor HelperSupervisor {
     }
 
     public func stop(mode: HelperStopMode) async {
+        await stop(mode: mode, gracefulTimeout: nil)
+    }
+
+    public func stop(mode: HelperStopMode, gracefulTimeout: Duration?) async {
         guard let processID else { return }
         launchGeneration &+= 1
         switch mode {
         case .terminate:
             closeAuthPipe()
             Darwin.kill(processID, SIGTERM)
+            let waitDuration = gracefulTimeout ?? configuration.terminateTimeout
+            do {
+                _ = try await waitForExit(timeout: waitDuration)
+                return
+            } catch {
+                // Graceful shutdown timed out or failed: escalate to SIGKILL to prevent
+                // zombie processes and permanent alreadyRunning deadlocks.
+                Self.logger.warning("helper shutdown stage=escalate_sigkill pid=\(processID)")
+                Darwin.kill(processID, SIGKILL)
+                _ = try? await waitForExit(timeout: configuration.killWaitTimeout)
+                reapOrClearIfExited(processID)
+            }
         case .kill:
             Darwin.kill(processID, SIGKILL)
             closeAuthPipe()
+            _ = try? await waitForExit(timeout: configuration.killWaitTimeout)
+            reapOrClearIfExited(processID)
         }
-        _ = try? await waitForExit(timeout: .seconds(5))
+    }
+
+    private func reapOrClearIfExited(_ targetProcessID: pid_t) {
+        guard self.processID == targetProcessID else { return }
+        var status: Int32 = 0
+        let result = Darwin.waitpid(targetProcessID, &status, WNOHANG)
+        if result == targetProcessID {
+            lastExit = (targetProcessID, Self.exitStatus(status))
+            self.processID = nil
+            closeAuthPipe()
+            return
+        }
+        if result == -1 && errno == ECHILD {
+            self.processID = nil
+            closeAuthPipe()
+            return
+        }
+        if Darwin.kill(targetProcessID, 0) == -1 && errno == ESRCH {
+            self.processID = nil
+            closeAuthPipe()
+        }
     }
 
     private func prepareRuntimePaths() throws -> (socket: String, database: String, preferences: String) {

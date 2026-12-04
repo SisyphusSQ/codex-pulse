@@ -26,7 +26,7 @@ func (s *Schema) queryIndexes(ctx context.Context, fromVersion int64) error {
 			return fmt.Errorf("invalid managed index definition")
 		}
 		name, table := words[2], words[4]
-		create := fromVersion < 8 || fromVersion < 10 && table == "pulse_machine_usage_sources"
+		create := fromVersion < 8 || (fromVersion < 10 && table == "pulse_machine_usage_sources") || (fromVersion < 11 && (table == "pulse_quota_observations" || table == "pulse_machine_usage_sources"))
 		if create && !db.Migrator().HasIndex(table, name) {
 			if err := db.Exec(ddl).Error; err != nil {
 				return fmt.Errorf("create query index %s: %w", name, err)

@@ -43,9 +43,37 @@ type RuntimeConfig struct {
 	RuntimeDirectory string
 }
 
+type helperApplication interface {
+	Service() *core.Service
+	Broker() *core.InvalidationBroker
+	Recovery() core.MigrationRecoveryService
+	LifecycleNotifier
+	ShutdownRequester
+	StopRequested() <-chan string
+	Close(context.Context) error
+}
+
+type runtimeHooks struct {
+	openApp func(context.Context, app.Config) (helperApplication, error)
+	listen  func(RuntimeConfig) (net.Listener, func() error, error)
+}
+
+func defaultRuntimeHooks() runtimeHooks {
+	return runtimeHooks{
+		openApp: func(ctx context.Context, cfg app.Config) (helperApplication, error) {
+			return app.Open(ctx, cfg)
+		},
+		listen: listenEndpoint,
+	}
+}
+
 // Run starts the authenticated local gRPC server and blocks until shutdown RPC,
 // signal cancellation, or parent-pipe EOF. It never opens a TCP listener.
 func Run(ctx context.Context, config RuntimeConfig) error {
+	return runWithHooks(ctx, config, defaultRuntimeHooks())
+}
+
+func runWithHooks(ctx context.Context, config RuntimeConfig, hooks runtimeHooks) error {
 	if ctx == nil || config.SocketPath == "" || config.AuthFD < 3 || config.HelperVersion == "" ||
 		config.ShutdownTimeout < 0 {
 		return ErrRuntime
@@ -62,11 +90,6 @@ func Run(ctx context.Context, config RuntimeConfig) error {
 	if err != nil {
 		return err
 	}
-	listener, cleanupSocket, err := listenEndpoint(config)
-	if err != nil {
-		return err
-	}
-	defer cleanupSocket()
 	runtimeDirectory := config.RuntimeDirectory
 	if runtimeDirectory == "" {
 		runtimeDirectory = filepath.Dir(config.SocketPath)
@@ -101,7 +124,7 @@ func Run(ctx context.Context, config RuntimeConfig) error {
 			profileLogger.Printf("query_profile phase=rpc method=%s duration_us=%d code=%s", method, duration.Microseconds(), code)
 		}
 	}
-	application, err := app.Open(ctx, applicationConfig(config, broker))
+	application, err := hooks.openApp(ctx, applicationConfig(config, broker))
 	if err != nil {
 		broker.Close()
 		return errors.Join(ErrRuntime, err)
@@ -112,10 +135,19 @@ func Run(ctx context.Context, config RuntimeConfig) error {
 		Lifecycle: application, Shutdown: application, ObserveRPC: observeRPC,
 	})
 	if err != nil {
-		_ = listener.Close()
 		_ = application.Close(context.Background())
+		broker.Close()
 		return err
 	}
+	// Expose the local endpoint (ListenUnix on Unix, Named Pipe on Windows) only after
+	// app.Open and NewGRPCServer succeed so clients never connect before the server is ready.
+	listener, cleanupSocket, err := hooks.listen(config)
+	if err != nil {
+		_ = application.Close(context.Background())
+		broker.Close()
+		return err
+	}
+	defer cleanupSocket()
 	serveDone := make(chan error, 1)
 	go func() { serveDone <- server.Serve(listener) }()
 

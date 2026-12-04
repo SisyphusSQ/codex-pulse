@@ -83,7 +83,7 @@ function AgyPoolWindowSlot({poolLabel,slotLabel,window:w,selectedKey,onSelect,de
  const showActiveValue=!expired&&!unknown;
  const countdownMs=w.current.freshness==='fresh'&&!w.current.conflict?(w.current.reset_remaining_ms??w.current.snapshot_reset_remaining_ms??null):null;
  const clientName=w.current.selected_client_id?(devices.find(d=>d.id===w.current.selected_client_id)?.name??w.current.selected_client_id):null;
- const distinctClients=new Set(w.observations.map(o=>o.client_id)).size;
+ const distinctClients=w.distinct_clients??new Set(w.observations.map(o=>o.client_id)).size;
  return <div className={`agy-pool-window ${w.key===selectedKey?'selected-window':''}`}>
   <div className="agy-pool-window-head">
    <Button type="link" className="record-link" aria-pressed={w.key===selectedKey} aria-label={`${poolLabel} · ${slotLabel}`} onClick={()=>onSelect(w.key)}>{slotLabel}</Button>

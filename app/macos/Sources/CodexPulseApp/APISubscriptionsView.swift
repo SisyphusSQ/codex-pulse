@@ -5,6 +5,12 @@ import SwiftUI
 
 struct APISubscriptionsView: View {
     @ObservedObject var model: AppModel
+    @ObservedObject private var apiSubscriptionsStore: APISubscriptionsFeatureStore
+
+    init(model: AppModel) {
+        self.model = model
+        self.apiSubscriptionsStore = model.apiSubscriptionsStore
+    }
     @State private var selectedBalancePeriod: BalancePeriodSelection = .month
     @State private var selectedBalanceTrendDate: Date?
 

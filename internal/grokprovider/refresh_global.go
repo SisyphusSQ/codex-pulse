@@ -47,7 +47,7 @@ func (service *QueryService) RefreshForGlobal(ctx context.Context, interactive b
 	}
 	if (report.Local.Attempted && report.Local.Err == nil) ||
 		(report.Billing.Attempted && report.Billing.Err == nil) {
-		service.invalidateSnapshot()
+		service.cache.Invalidate()
 	}
 	return report
 }

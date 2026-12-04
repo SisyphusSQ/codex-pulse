@@ -26,6 +26,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     private let statusItem: NSStatusItem
     private let statusBarView = StatusBarQuotaContentView()
     private let popover = NSPopover()
+    private var makePopoverContent: (() -> NSViewController)?
     private let model: AppModel
     private let displayPreferences = StatusBarDisplayPreferences()
     private let captureSource = PopoverCaptureSource()
@@ -87,45 +88,49 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
                 ?? NSScreen.main?.visibleFrame.height
                 ?? 720
         )
-        let popoverView = MenuBarPopoverView(
-            model: model,
-            preferences: displayPreferences,
-            captureSource: captureSource,
-            contentSize: popoverContentSize,
-            capturePopoverPNG: { [weak self] in
-                guard let self else { return nil }
-                return await self.captureCurrentPopoverPNG()
-            },
-            openProjectURL: { [weak self] url in
-                guard let self else { return false }
-                if self.nativeAcceptanceEnabled {
-                    self.smokeOpenedProjectURL = url
-                    return true
-                }
-                return NSWorkspace.shared.open(url)
-            },
-            onQuickActionResult: { [weak self] action, result in
-                guard self?.nativeAcceptanceEnabled == true else { return }
-                self?.smokeActionResults[action] = result
-            },
-            onPopoverFocusChanged: { [weak self] control in
-                guard self?.nativeAcceptanceEnabled == true else { return }
-                self?.smokeFocusedControl = control
-            },
-            onOpenOverview: { [weak self] in
-                self?.closePopover()
-                onOpenOverview()
-            },
-            onOpenSettings: { [weak self] in
-                self?.closePopover()
-                onOpenSettings()
-            },
-            onQuit: onQuit
-        )
-        popover.contentViewController = NSHostingController(rootView: popoverView)
+        makePopoverContent = { [weak self] in
+            guard let self else { return NSViewController() }
+            return NSHostingController(rootView: MenuBarPopoverView(
+                model: model,
+                statusStore: model.statusStore,
+                accountStore: model.codexCardAccountStore,
+                preferences: displayPreferences,
+                captureSource: captureSource,
+                contentSize: popoverContentSize,
+                capturePopoverPNG: { [weak self] in
+                    guard let self else { return nil }
+                    return await self.captureCurrentPopoverPNG()
+                },
+                openProjectURL: { [weak self] url in
+                    guard let self else { return false }
+                    if self.nativeAcceptanceEnabled {
+                        self.smokeOpenedProjectURL = url
+                        return true
+                    }
+                    return NSWorkspace.shared.open(url)
+                },
+                onQuickActionResult: { [weak self] action, result in
+                    guard self?.nativeAcceptanceEnabled == true else { return }
+                    self?.smokeActionResults[action] = result
+                },
+                onPopoverFocusChanged: { [weak self] control in
+                    guard self?.nativeAcceptanceEnabled == true else { return }
+                    self?.smokeFocusedControl = control
+                },
+                onOpenOverview: { [weak self] in
+                    self?.closePopover()
+                    onOpenOverview()
+                },
+                onOpenSettings: { [weak self] in
+                    self?.closePopover()
+                    onOpenSettings()
+                },
+                onQuit: onQuit
+            ))
+        }
         popover.contentSize = popoverContentSize
 
-        model.$state
+        model.statusStore.$fallbackPhase
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
                 self?.updateStatusBarView()
@@ -154,8 +159,8 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     }
 
     private func updateStatusBarView() {
-        let title = model.statusItemTitle
-		let summary = model.statusPresentation.flatMap(StatusBarQuotaPresentation.init)
+        let summary = model.statusPresentation.flatMap(StatusBarQuotaPresentation.init)
+        let title = model.statusItemTitle(summary: summary)
         statusBarView.update(
             summary: summary,
             fallbackText: title,
@@ -187,6 +192,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         withMainWindowReopenSuppressed {
             guard !popover.isShown else { return }
             guard let button = statusItem.button else { return }
+            popover.contentViewController = makePopoverContent?()
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
             model.ensureStatusAccountCard()
             if NSApp.isActive {
@@ -230,6 +236,8 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     }
 
     func popoverDidClose(_ notification: Notification) {
+        guard !popover.isShown else { return }
+        popover.contentViewController = nil
         removeDismissMonitors()
     }
 
@@ -568,7 +576,6 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
 		}
         updateStatusBarView()
         guard let button = statusItem.button,
-              popover.contentViewController != nil,
               statusBarView.superview === button,
               statusBarView.preferredWidth > 0
         else { return (false, "unavailable step=native_surface") }
@@ -585,7 +592,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         showPopover()
         defer { closePopover() }
 
-        guard await waitForNativeSmoke({ self.popover.isShown }) else {
+        guard await ensurePopoverForNativeSmoke() else {
             return (false, "unavailable step=popover_focus")
         }
         guard await moveNativeSmokeFocus(to: .openProject),
@@ -655,7 +662,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
 				+ "keyboard=tab+shift-tab+return+space "
 				+ "focus_escape=open-overview+refresh+reset-credits+settings+quit "
 				+ "clipboard=single_item_string+png"
-		if cursorProviderSmokeEnabled, model.statusProvider == .codex,
+		if requireSummary, model.statusProvider == .codex,
 			model.statusPresentation?.codexAccountContextKey != nil {
 			_ = await waitForNativeSmoke({
 				self.model.statusAccountCardSummary?.availability == .available
@@ -725,12 +732,11 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
 			statusItem.button?.accessibilityLabel()
 				== "Codex Pulse · \(summary.accessibilityLabel)",
 			statusBarView.hasSummary,
-			statusItem.button != nil,
-			popover.contentViewController != nil
+			statusItem.button != nil
 		else { return false }
 		guard await waitForNativeSmoke({ !self.popover.isShown }) else { return false }
 		showPopover()
-		guard await waitForNativeSmoke({ self.popover.isShown }),
+		guard await ensurePopoverForNativeSmoke(),
 			let rootView = popover.contentViewController?.view
 		else { return false }
 		rootView.layoutSubtreeIfNeeded()
@@ -917,6 +923,8 @@ private struct PopoverPrivacyRenderProbe: NSViewRepresentable {
 
 private struct MenuBarPopoverView: View {
     @ObservedObject var model: AppModel
+    @ObservedObject var statusStore: StatusOverviewStore
+    @ObservedObject var accountStore: CodexAccountCardStore
     @ObservedObject var preferences: StatusBarDisplayPreferences
     @ObservedObject var captureSource: PopoverCaptureSource
     let contentSize: NSSize
@@ -1083,7 +1091,7 @@ private struct MenuBarPopoverView: View {
 
     private func agyQuotaSection(_ overview: OverviewPresentation) -> some View {
         let localization = model.localization
-        let pools = AGYQuotaPoolResolver.groupPools(overview.quotaWindows)
+        let pools = AGYQuotaPoolResolver.groupPools(overview.quotaWindows, displayPools: overview.quotaDisplayPools)
         return VStack(alignment: .leading, spacing: 12) {
             PopoverSectionTitle(
                 title: "多池配额",
@@ -1161,7 +1169,7 @@ private struct MenuBarPopoverView: View {
             resetRemainingMS: window.resetRemainingMS
         )
         let progress = QuotaProgressPresentation(
-            remainingPercent: window.remainingPercent,
+            remainingPercent: window.isExpired ? nil : window.displayRemainingPercent,
             localization: localization
         )
         return VStack(alignment: .leading, spacing: 5) {
@@ -1328,11 +1336,10 @@ private struct MenuBarPopoverView: View {
 	}
 
 	private func cursorStatusDateText(_ milliseconds: Int64) -> String {
-		let formatter = DateFormatter()
-		formatter.locale = model.localization.locale
-		formatter.timeZone = .current
-		formatter.dateFormat = "M-d HH:mm"
-		return formatter.string(from: Date(timeIntervalSince1970: Double(milliseconds) / 1_000))
+        FormatterPool.shared.formatDate(
+            Date(timeIntervalSince1970: Double(milliseconds) / 1_000),
+            format: "M-d HH:mm", locale: model.localization.locale
+        )
 	}
 
     private func openProject() {
@@ -1399,7 +1406,7 @@ private struct MenuBarPopoverView: View {
                         resetRemainingMS: window.resetRemainingMS
                     )
                     let progress = QuotaProgressPresentation(
-                        remainingPercent: window.remainingPercent,
+                        remainingPercent: window.isExpired ? nil : window.displayRemainingPercent,
                         localization: localization
                     )
                     VStack(alignment: .leading, spacing: 8) {

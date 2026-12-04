@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"sync/atomic"
 	"time"
 
 	storesqlite "github.com/SisyphusSQ/codex-pulse/internal/store/sqlite"
@@ -9,6 +10,7 @@ import (
 
 // Repository 通过应用唯一 SQLite Store 持久化和查询结构化事实。
 type Repository struct {
+	sessionPrices                  atomic.Pointer[lightSessionPriceCache]
 	database                       *storesqlite.Store
 	schedulerQueueSnapshotHook     func(SchedulerLane) error
 	quotaProjectionHook            func(string) error

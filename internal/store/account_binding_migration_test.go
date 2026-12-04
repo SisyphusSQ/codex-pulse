@@ -14,8 +14,8 @@ import (
 func TestAccountBindingMigrationPreservesLegacyDefaultAndSealsOldClaims(t *testing.T) {
 	t.Parallel()
 
-	if applicationSchemaVersion != applicationSchemaV40Version {
-		t.Fatalf("applicationSchemaVersion = %d, want 34", applicationSchemaVersion)
+	if applicationSchemaVersion != applicationSchemaV41Version {
+		t.Fatalf("applicationSchemaVersion = %d, want %d", applicationSchemaVersion, applicationSchemaV41Version)
 	}
 	database := openTestDatabase(t)
 	seedApplicationSchemaV31(t, database)
@@ -35,7 +35,7 @@ func TestAccountBindingMigrationPreservesLegacyDefaultAndSealsOldClaims(t *testi
 		t.Fatalf("run(v31->v32) error = %v", err)
 	}
 	if report.FromVersion != 31 || report.TargetVersion != applicationSchemaVersion ||
-		!equalInts(report.AppliedVersions, []int{32, 33, 34, 35, 36, 37, 38, 39, 40}) || backupVersions != [2]int{31, applicationSchemaVersion} {
+		!equalInts(report.AppliedVersions, []int{32, 33, 34, 35, 36, 37, 38, 39, 40, 41}) || backupVersions != [2]int{31, applicationSchemaVersion} {
 		t.Fatalf("migration report = %#v backup=%v", report, backupVersions)
 	}
 	assertMigrationVersionAndHistory(t, database, applicationSchemaVersion, applicationSchemaVersion)
@@ -114,8 +114,8 @@ func TestAccountBindingMigrationReopenKeepsCurrentSchemaVersion(t *testing.T) {
 func TestApplicationSchemaV32ChecksumIsFrozen(t *testing.T) {
 	t.Parallel()
 	const want = "0aedee7a707f37b27a1249886b260cad7cbe1da35ea4ad302b45f27c4d430f52"
-	if got := applicationSchemaV32Checksum(); got != want {
-		t.Fatalf("applicationSchemaV32Checksum() = %q, want frozen %q", got, want)
+	if got := applicationSchemaChecksum(32); got != want {
+		t.Fatalf("applicationSchemaChecksum(32) = %q, want frozen %q", got, want)
 	}
 }
 

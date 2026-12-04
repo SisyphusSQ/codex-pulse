@@ -1098,3 +1098,127 @@ func currentQueryWindowMinutes(kind store.QuotaWindowKind) int64 {
 	}
 	return 300
 }
+
+func TestCurrentQueryBoundsCurrentWindowExplanationsWhilePreservingPaceHistory(t *testing.T) {
+	t.Parallel()
+
+	const baseMS = int64(1_784_000_000_000)
+	const stepMS = int64(6 * 60 * 60 * 1_000)
+	const totalCycles = 30
+	wham := store.QuotaSourceWham
+	local := store.QuotaSourceLocalJSONL
+	limitID := "codex"
+	windowMinutes := int64(300)
+
+	observations := make([]store.QuotaObservation, 0, totalCycles)
+	evidence := make([]store.QuotaArbitrationEvidence, 0, totalCycles)
+	for cycle := 1; cycle <= totalCycles; cycle++ {
+		obsAtMS := baseMS + int64(cycle)*stepMS
+		resetAtMS := obsAtMS + 5*60*60*1_000
+		obsID := "obs-cycle-" + string(rune('a'+(cycle/26))) + string(rune('a'+(cycle%26)))
+		src := wham
+		if cycle%2 == 0 {
+			src = local
+		}
+		observations = append(observations, store.QuotaObservation{
+			ObservationID:     obsID,
+			AccountScope:      store.QuotaAccountScopeDefault,
+			Source:            src,
+			LimitID:           &limitID,
+			WindowKind:        store.QuotaWindowPrimary,
+			UsedPercent:       float64(cycle % 90),
+			WindowMinutes:     windowMinutes,
+			ResetsAtMS:        resetAtMS,
+			Validity:          store.QuotaValidityAccepted,
+			FirstObservedAtMS: obsAtMS,
+			LastObservedAtMS:  obsAtMS,
+			SampleCount:       1,
+		})
+		disposition := store.QuotaEvidenceSuperseded
+		if cycle == totalCycles {
+			disposition = store.QuotaEvidenceSelected
+		}
+		gen := resetAtMS
+		evidence = append(evidence, store.QuotaArbitrationEvidence{
+			AccountScope:     store.QuotaAccountScopeDefault,
+			WindowKind:       store.QuotaWindowPrimary,
+			LimitID:          limitID,
+			ObservationID:    obsID,
+			WindowGeneration: &gen,
+			Disposition:      disposition,
+			ExplanationCode:  store.QuotaExplanationTrusted,
+		})
+	}
+	lastObs := observations[len(observations)-1]
+	used := lastObs.UsedPercent
+	selectedReset := lastObs.ResetsAtMS
+	selectedSource := lastObs.Source
+	lastSuccess := lastObs.LastObservedAtMS
+	nowMS := lastObs.LastObservedAtMS + 1_000
+
+	zeroCount := int64(0)
+	reader := currentSnapshotReaderFunc(func(context.Context, string, int64) (store.QuotaCurrentSnapshot, error) {
+		return store.QuotaCurrentSnapshot{
+			AccountScope:  store.QuotaAccountScopeDefault,
+			EvaluatedAtMS: nowMS,
+			ResetCredits: store.ResetCreditsSummary{
+				AccountScope:          store.QuotaAccountScopeDefault,
+				SnapshotID:            stringPointer("opaque-reset"),
+				AvailableCount:        &zeroCount,
+				CumulativeRemainingMS: &zeroCount,
+				LastSuccessAtMS:       &lastSuccess,
+				LastAttemptAtMS:       &lastSuccess,
+				FreshnessState:        store.SourceFreshnessCurrent,
+				EvaluationAtMS:        nowMS,
+			},
+			Windows: []store.QuotaCurrentWindowSnapshot{{
+				Current: store.QuotaCurrent{
+					AccountScope:         store.QuotaAccountScopeDefault,
+					WindowKind:           store.QuotaWindowPrimary,
+					LimitID:              limitID,
+					ObservationID:        &lastObs.ObservationID,
+					EffectiveUsedPercent: &used,
+					WindowMinutes:        &windowMinutes,
+					ResetsAtMS:           &selectedReset,
+					WindowGeneration:     &selectedReset,
+					SelectedSource:       &selectedSource,
+					FreshnessState:       store.QuotaCurrentFresh,
+					ConflictState:        store.QuotaConflictNone,
+					LastSuccessAtMS:      &lastSuccess,
+					LastAttemptAtMS:      &lastSuccess,
+					RuleVersion:          "quota-arbiter-v1",
+					ExplanationCode:      store.QuotaExplanationTrusted,
+					EvaluatedAtMS:        nowMS,
+				},
+				Observations: observations,
+				Evidence:     evidence,
+			}},
+		}, nil
+	})
+
+	service, err := NewCurrentQueryService(reader)
+	if err != nil {
+		t.Fatalf("NewCurrentQueryService() error = %v", err)
+	}
+	response, err := service.Query(context.Background(), nowMS)
+	if err != nil {
+		t.Fatalf("Query() error = %v", err)
+	}
+	if len(response.Windows) != 1 {
+		t.Fatalf("windows = %d, want 1", len(response.Windows))
+	}
+	explanations := response.Windows[0].Explanations
+	if len(explanations) == 0 || len(explanations) > maxCurrentWindowExplanations {
+		t.Fatalf("len(Explanations) = %d, want 1..%d (bounded instead of all %d historical cycles)", len(explanations), maxCurrentWindowExplanations, totalCycles)
+	}
+	foundSelected := false
+	for _, item := range explanations {
+		if item.Disposition == store.QuotaEvidenceSelected && item.ResetsAtMS != nil && *item.ResetsAtMS == selectedReset {
+			foundSelected = true
+			break
+		}
+	}
+	if !foundSelected {
+		t.Fatalf("bounded explanations missing selected current cycle: %#v", explanations)
+	}
+}

@@ -21,6 +21,7 @@ const (
 	defaultRefreshClaimLease        = 2 * time.Minute
 	defaultRefreshCompletionTimeout = 5 * time.Second
 	defaultRefreshDueLimit          = 10
+	defaultMaxWakeInterval          = 60 * time.Second
 )
 
 var ErrInvalidQuotaRefreshCoordinator = errors.New("invalid quota refresh coordinator")
@@ -102,7 +103,9 @@ type QuotaRefreshCoordinator struct {
 	dueLimit            int
 	refreshCommitted    func(context.Context, quotaonline.RefreshSource)
 
-	cycleMu sync.Mutex
+	cycleMu      sync.Mutex
+	planRevision uint64
+	wakeCh       chan struct{}
 }
 
 type quotaRefreshCycleErrors struct {
@@ -193,31 +196,98 @@ func NewQuotaRefreshCoordinator(config QuotaRefreshCoordinatorConfig) (*QuotaRef
 		policy: *policy, clock: config.Clock, newRequestID: config.NewRequestID,
 		claimLeaseMS: config.ClaimLease.Milliseconds(), completionTimeout: config.CompletionTimeout,
 		dueLimit: config.DueLimit, refreshCommitted: config.RefreshCommitted,
+		wakeCh: make(chan struct{}, 1),
 	}, nil
+}
+
+// WakeChannel 返回调度状态变更时的非阻塞唤醒信号通道。
+func (coordinator *QuotaRefreshCoordinator) WakeChannel() <-chan struct{} {
+	if coordinator == nil {
+		return nil
+	}
+	return coordinator.wakeCh
+}
+
+func (coordinator *QuotaRefreshCoordinator) signalWake() {
+	if coordinator == nil || coordinator.wakeCh == nil {
+		return
+	}
+	select {
+	case coordinator.wakeCh <- struct{}{}:
+	default:
+	}
+}
+
+// NextWakeDelay 基于 SQLite 中的 min(nextDueAtMS, activeClaimExpiresAtMS) 计算下一次精确唤醒间隔，
+// 消除固定 1Hz 空转轮询。
+func (coordinator *QuotaRefreshCoordinator) NextWakeDelay(ctx context.Context, maxDelay time.Duration) (time.Duration, error) {
+	if coordinator == nil || coordinator.repository == nil {
+		return maxDelay, ErrInvalidQuotaRefreshCoordinator
+	}
+	if maxDelay <= 0 {
+		maxDelay = defaultMaxWakeInterval
+	}
+	schedules, err := coordinator.repository.ListSourceRefreshSchedules(ctx)
+	if err != nil {
+		return maxDelay, err
+	}
+	nowMS := coordinator.clock().UnixMilli()
+	var earliestMS int64
+	hasTarget := false
+	for _, schedule := range schedules {
+		var candidate int64
+		switch {
+		case schedule.ActiveClaimID != nil && schedule.ClaimExpiresAtMS != nil:
+			candidate = *schedule.ClaimExpiresAtMS
+		case schedule.ActiveClaimID == nil && schedule.NextDueAtMS != nil:
+			candidate = *schedule.NextDueAtMS
+		default:
+			continue
+		}
+		if !hasTarget || candidate < earliestMS {
+			earliestMS = candidate
+			hasTarget = true
+		}
+	}
+	if !hasTarget {
+		return maxDelay, nil
+	}
+	diffMS := earliestMS - nowMS
+	if diffMS <= 0 {
+		return 0, nil
+	}
+	delay := time.Duration(diffMS) * time.Millisecond
+	if delay > maxDelay {
+		return maxDelay, nil
+	}
+	return delay, nil
 }
 
 // Initialize recovers expired durable claims, revalidates both source plans
 // against the current wall clock and preferences, then performs one immediate
-// due cycle before cron starts.
+// due cycle before timer scheduling starts.
 func (coordinator *QuotaRefreshCoordinator) Initialize(ctx context.Context) error {
 	if coordinator == nil || ctx == nil {
 		return ErrInvalidQuotaRefreshCoordinator
 	}
 	coordinator.cycleMu.Lock()
-	defer coordinator.cycleMu.Unlock()
 	nowMS := coordinator.clock().UnixMilli()
 	snapshot, err := coordinator.preferences.LoadPreferences(ctx)
 	if err != nil {
+		coordinator.cycleMu.Unlock()
 		return err
 	}
 	cycleErrors := &quotaRefreshCycleErrors{}
-	recoveredIDs, err := coordinator.recoverExpiredClaimsLocked(ctx, snapshot, nowMS)
+	descriptors, err := coordinator.descriptors(ctx, snapshot)
 	if err != nil {
+		coordinator.cycleMu.Unlock()
 		cycleErrors.add(err, isPermanentQuotaRefreshCycleError(err))
 		return cycleErrors.result()
 	}
-	descriptors, err := coordinator.descriptors(ctx, snapshot)
+	byInstance := indexDescriptorsByInstance(descriptors)
+	recoveredIDs, err := coordinator.recoverExpiredClaimsLocked(ctx, snapshot, byInstance, nowMS)
 	if err != nil {
+		coordinator.cycleMu.Unlock()
 		cycleErrors.add(err, isPermanentQuotaRefreshCycleError(err))
 		return cycleErrors.result()
 	}
@@ -231,9 +301,15 @@ func (coordinator *QuotaRefreshCoordinator) Initialize(ctx context.Context) erro
 		}
 	}
 	if cycleErrors.result() != nil {
+		coordinator.cycleMu.Unlock()
 		return cycleErrors.result()
 	}
-	return coordinator.runDueCycleLocked(ctx, snapshot, nowMS)
+	coordinator.planRevision++
+	planRev := coordinator.planRevision
+	due, prepErr := coordinator.prepareDueListLocked(ctx, snapshot, descriptors, nowMS)
+	coordinator.cycleMu.Unlock()
+	defer coordinator.signalWake()
+	return coordinator.executeDueList(ctx, snapshot, descriptors, due, planRev, nowMS, prepErr)
 }
 
 func (coordinator *QuotaRefreshCoordinator) RunDueCycle(ctx context.Context) error {
@@ -241,12 +317,23 @@ func (coordinator *QuotaRefreshCoordinator) RunDueCycle(ctx context.Context) err
 		return ErrInvalidQuotaRefreshCoordinator
 	}
 	coordinator.cycleMu.Lock()
-	defer coordinator.cycleMu.Unlock()
 	snapshot, err := coordinator.preferences.LoadPreferences(ctx)
 	if err != nil {
+		coordinator.cycleMu.Unlock()
 		return err
 	}
-	return coordinator.runDueCycleLocked(ctx, snapshot, coordinator.clock().UnixMilli())
+	nowMS := coordinator.clock().UnixMilli()
+	descriptors, err := coordinator.descriptors(ctx, snapshot)
+	if err != nil {
+		coordinator.cycleMu.Unlock()
+		cycleErrors := &quotaRefreshCycleErrors{}
+		cycleErrors.add(err, isPermanentQuotaRefreshCycleError(err))
+		return cycleErrors.result()
+	}
+	planRev := coordinator.planRevision
+	due, prepErr := coordinator.prepareDueListLocked(ctx, snapshot, descriptors, nowMS)
+	coordinator.cycleMu.Unlock()
+	return coordinator.executeDueList(ctx, snapshot, descriptors, due, planRev, nowMS, prepErr)
 }
 
 // ReconcilePreferences is the settings-commit hook. It persists disabled
@@ -257,22 +344,29 @@ func (coordinator *QuotaRefreshCoordinator) ReconcilePreferences(ctx context.Con
 		return ErrInvalidQuotaRefreshCoordinator
 	}
 	coordinator.cycleMu.Lock()
-	defer coordinator.cycleMu.Unlock()
 	snapshot, err := coordinator.preferences.LoadPreferences(ctx)
 	if err != nil {
+		coordinator.cycleMu.Unlock()
 		return err
 	}
 	nowMS := coordinator.clock().UnixMilli()
 	descriptors, err := coordinator.descriptors(ctx, snapshot)
 	if err != nil {
+		coordinator.cycleMu.Unlock()
 		return err
 	}
 	for _, descriptor := range descriptors {
 		if _, err := coordinator.replanSource(ctx, descriptor, store.RefreshTriggerStartup, nowMS); err != nil {
+			coordinator.cycleMu.Unlock()
 			return err
 		}
 	}
-	return coordinator.runDueCycleLocked(ctx, snapshot, nowMS)
+	coordinator.planRevision++
+	planRev := coordinator.planRevision
+	due, prepErr := coordinator.prepareDueListLocked(ctx, snapshot, descriptors, nowMS)
+	coordinator.cycleMu.Unlock()
+	defer coordinator.signalWake()
+	return coordinator.executeDueList(ctx, snapshot, descriptors, due, planRev, nowMS, prepErr)
 }
 
 // RearmAfterHomeChange clears durable automatic-refresh pauses that belong to
@@ -283,22 +377,25 @@ func (coordinator *QuotaRefreshCoordinator) RearmAfterHomeChange(ctx context.Con
 		return ErrInvalidQuotaRefreshCoordinator
 	}
 	coordinator.cycleMu.Lock()
-	defer coordinator.cycleMu.Unlock()
 	snapshot, err := coordinator.preferences.LoadPreferences(ctx)
 	if err != nil {
+		coordinator.cycleMu.Unlock()
 		return err
 	}
 	nowMS := coordinator.clock().UnixMilli()
 	if err := coordinator.repository.ClearSourceRefreshGlobalFence(ctx); err != nil {
+		coordinator.cycleMu.Unlock()
 		return err
 	}
 	descriptors, err := coordinator.descriptors(ctx, snapshot)
 	if err != nil {
+		coordinator.cycleMu.Unlock()
 		return err
 	}
 	for _, descriptor := range descriptors {
 		schedule, err := coordinator.loadSchedule(ctx, descriptor.sourceInstanceID)
 		if err != nil {
+			coordinator.cycleMu.Unlock()
 			return err
 		}
 		if schedule != nil && schedule.ActiveClaimID != nil {
@@ -314,10 +411,16 @@ func (coordinator *QuotaRefreshCoordinator) RearmAfterHomeChange(ctx context.Con
 			}
 		}
 		if _, err := coordinator.persistDecision(ctx, descriptor, schedule, decision, nowMS); err != nil {
+			coordinator.cycleMu.Unlock()
 			return err
 		}
 	}
-	return coordinator.runDueCycleLocked(ctx, snapshot, nowMS)
+	coordinator.planRevision++
+	planRev := coordinator.planRevision
+	due, prepErr := coordinator.prepareDueListLocked(ctx, snapshot, descriptors, nowMS)
+	coordinator.cycleMu.Unlock()
+	defer coordinator.signalWake()
+	return coordinator.executeDueList(ctx, snapshot, descriptors, due, planRev, nowMS, prepErr)
 }
 
 func (coordinator *QuotaRefreshCoordinator) RequestRefresh(
@@ -341,32 +444,39 @@ func (coordinator *QuotaRefreshCoordinator) RequestRefreshResult(
 		return store.SourceRefreshSchedule{}, false, ErrInvalidQuotaRefreshCoordinator
 	}
 	coordinator.cycleMu.Lock()
-	defer coordinator.cycleMu.Unlock()
 	snapshot, err := coordinator.preferences.LoadPreferences(ctx)
 	if err != nil {
+		coordinator.cycleMu.Unlock()
 		return store.SourceRefreshSchedule{}, false, err
 	}
 	descriptor, found, err := coordinator.descriptor(ctx, snapshot, source)
 	if err != nil {
+		coordinator.cycleMu.Unlock()
 		return store.SourceRefreshSchedule{}, false, err
 	}
 	if !found {
+		coordinator.cycleMu.Unlock()
 		return store.SourceRefreshSchedule{}, false, ErrInvalidQuotaRefreshCoordinator
 	}
 	nowMS := coordinator.clock().UnixMilli()
 	schedule, decision, err := coordinator.planSource(ctx, descriptor, trigger, nowMS)
 	if err != nil {
+		coordinator.cycleMu.Unlock()
 		return store.SourceRefreshSchedule{}, false, err
 	}
 	if !decision.ShouldFetch {
 		if schedule == nil {
 			persisted, persistErr := coordinator.persistDecision(ctx, descriptor, nil, decision, nowMS)
+			coordinator.cycleMu.Unlock()
+			coordinator.signalWake()
 			return persisted, false, persistErr
 		}
+		coordinator.cycleMu.Unlock()
 		return *schedule, false, nil
 	}
 	persisted, err := coordinator.persistDecision(ctx, descriptor, schedule, decision, nowMS)
 	if err != nil {
+		coordinator.cycleMu.Unlock()
 		return store.SourceRefreshSchedule{}, false, err
 	}
 	requestID, err := coordinator.newRequestID(source)
@@ -374,16 +484,20 @@ func (coordinator *QuotaRefreshCoordinator) RequestRefreshResult(
 		if err == nil {
 			err = ErrInvalidQuotaRefreshCoordinator
 		}
+		coordinator.cycleMu.Unlock()
 		return persisted, false, err
 	}
 	claimed, ok, err := coordinator.repository.ClaimSourceRefresh(
 		ctx, descriptor.sourceInstanceID, persisted.Revision, requestID, trigger, nowMS, coordinator.claimLeaseMS,
 		descriptor.bindingGeneration,
 	)
+	coordinator.cycleMu.Unlock()
 	if err != nil || !ok {
 		return claimed, false, err
 	}
+	// 在锁外执行网络拉取，避免慢外网请求阻塞 ReconcilePreferences 或另一来源的手动刷新。
 	completed, execErr := coordinator.executeClaim(ctx, snapshot, descriptor, claimed, requestID)
+	coordinator.signalWake()
 	if execErr == nil && trigger == store.RefreshTriggerManual {
 		readCtx, cancelRead := context.WithTimeout(context.WithoutCancel(ctx), coordinator.completionTimeout)
 		defer cancelRead()
@@ -398,26 +512,26 @@ func (coordinator *QuotaRefreshCoordinator) RequestRefreshResult(
 	return completed, true, execErr
 }
 
-func (coordinator *QuotaRefreshCoordinator) runDueCycleLocked(
+func (coordinator *QuotaRefreshCoordinator) prepareDueListLocked(
 	ctx context.Context,
 	snapshot preferences.Snapshot,
+	descriptors []refreshSourceDescriptor,
 	nowMS int64,
-) error {
+) ([]store.SourceRefreshSchedule, error) {
 	cycleErrors := &quotaRefreshCycleErrors{}
-	if err := coordinator.rearmResetCreditsAfterQuotaRecovery(ctx, snapshot, nowMS); err != nil {
+	byInstance := indexDescriptorsByInstance(descriptors)
+	bySource := indexDescriptorsBySource(descriptors)
+
+	if err := coordinator.rearmResetCreditsAfterQuotaRecovery(ctx, bySource, nowMS); err != nil {
 		cycleErrors.add(err, isPermanentQuotaRefreshCycleError(err))
 	}
-	recoveredIDs, err := coordinator.recoverExpiredClaimsLocked(ctx, snapshot, nowMS)
+	recoveredIDs, err := coordinator.recoverExpiredClaimsLocked(ctx, snapshot, byInstance, nowMS)
 	if err != nil {
 		cycleErrors.add(err, isPermanentQuotaRefreshCycleError(err))
-		return cycleErrors.result()
+		return nil, cycleErrors.result()
 	}
 	for sourceInstanceID := range recoveredIDs {
-		descriptor, found, err := coordinator.descriptorByInstance(ctx, snapshot, sourceInstanceID)
-		if err != nil {
-			cycleErrors.add(err, isPermanentQuotaRefreshCycleError(err))
-			continue
-		}
+		descriptor, found := byInstance[sourceInstanceID]
 		if !found {
 			cycleErrors.add(ErrInvalidQuotaRefreshCoordinator, true)
 			continue
@@ -427,43 +541,106 @@ func (coordinator *QuotaRefreshCoordinator) runDueCycleLocked(
 		}
 	}
 	if cycleErrors.result() != nil {
-		return cycleErrors.result()
+		return nil, cycleErrors.result()
 	}
 	due, err := coordinator.repository.ListDueSourceRefreshSchedules(ctx, nowMS, coordinator.dueLimit)
 	if err != nil {
 		cycleErrors.add(err, isPermanentQuotaRefreshCycleError(err))
+		return nil, cycleErrors.result()
+	}
+	return due, cycleErrors.result()
+}
+
+func (coordinator *QuotaRefreshCoordinator) executeDueList(
+	ctx context.Context,
+	snapshot preferences.Snapshot,
+	descriptors []refreshSourceDescriptor,
+	due []store.SourceRefreshSchedule,
+	planRev uint64,
+	nowMS int64,
+	prepErr error,
+) error {
+	cycleErrors := &quotaRefreshCycleErrors{}
+	if prepErr != nil {
+		var existing *quotaRefreshCycleErrors
+		if errors.As(prepErr, &existing) {
+			if existing.fatal != nil {
+				cycleErrors.add(existing.fatal, true)
+			}
+			if existing.recoverable != nil {
+				cycleErrors.add(existing.recoverable, false)
+			}
+		} else {
+			cycleErrors.add(prepErr, isPermanentQuotaRefreshCycleError(prepErr))
+		}
 		return cycleErrors.result()
 	}
+	byInstance := indexDescriptorsByInstance(descriptors)
+	executedAny := false
 	for _, schedule := range due {
-		descriptor, found, err := coordinator.descriptorByInstance(ctx, snapshot, schedule.SourceInstanceID)
-		if err != nil {
+		if err := ctx.Err(); err != nil {
 			cycleErrors.add(err, isPermanentQuotaRefreshCycleError(err))
-			continue
+			break
 		}
+		coordinator.cycleMu.Lock()
+		// 若并发 ReconcilePreferences / RearmAfterHomeChange 已更新计划，重新加载最新偏好与描述符，
+		// 防止旧循环持有的过时 enabled=false 覆盖新启用的来源。
+		if coordinator.planRevision != planRev {
+			refreshedSnap, snapErr := coordinator.preferences.LoadPreferences(ctx)
+			if snapErr != nil {
+				coordinator.cycleMu.Unlock()
+				cycleErrors.add(snapErr, isPermanentQuotaRefreshCycleError(snapErr))
+				break
+			}
+			refreshedDescs, descErr := coordinator.descriptors(ctx, refreshedSnap)
+			if descErr != nil {
+				coordinator.cycleMu.Unlock()
+				cycleErrors.add(descErr, isPermanentQuotaRefreshCycleError(descErr))
+				break
+			}
+			snapshot = refreshedSnap
+			byInstance = indexDescriptorsByInstance(refreshedDescs)
+			planRev = coordinator.planRevision
+		}
+		descriptor, found := byInstance[schedule.SourceInstanceID]
 		if !found {
+			coordinator.cycleMu.Unlock()
 			cycleErrors.add(ErrInvalidQuotaRefreshCoordinator, true)
 			continue
 		}
+		current, loadErr := coordinator.loadSchedule(ctx, descriptor.sourceInstanceID)
+		if loadErr != nil {
+			coordinator.cycleMu.Unlock()
+			cycleErrors.add(loadErr, isPermanentQuotaRefreshCycleError(loadErr))
+			continue
+		}
+		if current == nil || current.ActiveClaimID != nil || current.NextDueAtMS == nil || *current.NextDueAtMS > nowMS {
+			coordinator.cycleMu.Unlock()
+			continue
+		}
 		if !descriptor.enabled {
-			_, err := coordinator.persistDecision(ctx, descriptor, &schedule, quotaonline.RefreshDecision{
+			_, err := coordinator.persistDecision(ctx, descriptor, current, quotaonline.RefreshDecision{
 				Reason: store.RefreshReasonDisabled,
 			}, nowMS)
+			coordinator.cycleMu.Unlock()
 			cycleErrors.add(err, isPermanentQuotaRefreshCycleError(err))
 			continue
 		}
 		requestID, err := coordinator.newRequestID(descriptor.source)
 		if err != nil || requestID == "" {
+			coordinator.cycleMu.Unlock()
 			if err == nil {
 				err = ErrInvalidQuotaRefreshCoordinator
 			}
 			cycleErrors.add(err, true)
 			continue
 		}
-		trigger := triggerForRefreshReason(schedule.Reason)
+		trigger := triggerForRefreshReason(current.Reason)
 		claimed, ok, err := coordinator.repository.ClaimSourceRefresh(
-			ctx, descriptor.sourceInstanceID, schedule.Revision, requestID, trigger, nowMS, coordinator.claimLeaseMS,
+			ctx, descriptor.sourceInstanceID, current.Revision, requestID, trigger, nowMS, coordinator.claimLeaseMS,
 			descriptor.bindingGeneration,
 		)
+		coordinator.cycleMu.Unlock()
 		if err != nil {
 			cycleErrors.add(err, isPermanentQuotaRefreshCycleError(err))
 			continue
@@ -471,9 +648,13 @@ func (coordinator *QuotaRefreshCoordinator) runDueCycleLocked(
 		if !ok {
 			continue
 		}
+		executedAny = true
 		if _, err := coordinator.executeClaim(ctx, snapshot, descriptor, claimed, requestID); err != nil {
 			cycleErrors.add(err, isPermanentQuotaRefreshCycleError(err))
 		}
+	}
+	if executedAny {
+		coordinator.signalWake()
 	}
 	return cycleErrors.result()
 }
@@ -481,6 +662,7 @@ func (coordinator *QuotaRefreshCoordinator) runDueCycleLocked(
 func (coordinator *QuotaRefreshCoordinator) recoverExpiredClaimsLocked(
 	ctx context.Context,
 	snapshot preferences.Snapshot,
+	byInstance map[string]refreshSourceDescriptor,
 	nowMS int64,
 ) (map[string]struct{}, error) {
 	expired, err := coordinator.repository.ListExpiredSourceRefreshClaims(ctx, nowMS, 100)
@@ -489,10 +671,7 @@ func (coordinator *QuotaRefreshCoordinator) recoverExpiredClaimsLocked(
 	}
 	unrecorded := make(map[string]struct{}, len(expired))
 	for _, claimed := range expired {
-		descriptor, found, err := coordinator.descriptorByInstance(ctx, snapshot, claimed.SourceInstanceID)
-		if err != nil {
-			return nil, err
-		}
+		descriptor, found := byInstance[claimed.SourceInstanceID]
 		if !found || claimed.ActiveClaimID == nil {
 			return nil, ErrInvalidQuotaRefreshCoordinator
 		}
@@ -562,10 +741,12 @@ func (coordinator *QuotaRefreshCoordinator) executeClaim(
 	}); err != nil {
 		diagnostics.Emit(ctx, diagnostics.FromError(err, "persist_attempt", quotaonline.DiagnosticReason(err)))
 		if errors.Is(err, store.ErrCodexAccountBindingChanged) {
+			coordinator.cycleMu.Lock()
 			abandoned, abandonErr := coordinator.repository.AbandonSourceRefreshClaim(ctx, store.SourceRefreshClaimRecovery{
 				SourceInstanceID: descriptor.sourceInstanceID, ClaimID: requestID,
 				ExpectedRevision: claimed.Revision, AtMS: coordinator.clock().UnixMilli(),
 			})
+			coordinator.cycleMu.Unlock()
 			return abandoned, errors.Join(err, abandonErr)
 		}
 		// A recorder/storage error makes durability unknown. Keep the claim until
@@ -573,7 +754,9 @@ func (coordinator *QuotaRefreshCoordinator) executeClaim(
 		// decides the next request.
 		return claimed, err
 	}
+	coordinator.cycleMu.Lock()
 	completed, err := coordinator.completeRecordedClaim(ctx, snapshot, descriptor, claimed, requestID)
+	coordinator.cycleMu.Unlock()
 	if err != nil {
 		err = diagnostics.Wrap(err, "complete_claim", quotaonline.DiagnosticReason(err))
 		diagnostics.Emit(ctx, diagnostics.FromError(err, "complete_claim", quotaonline.DiagnosticReason(err)))
@@ -657,17 +840,11 @@ func (coordinator *QuotaRefreshCoordinator) completeRecordedClaim(
 
 func (coordinator *QuotaRefreshCoordinator) rearmResetCreditsAfterQuotaRecovery(
 	ctx context.Context,
-	snapshot preferences.Snapshot,
+	bySource map[quotaonline.RefreshSource]refreshSourceDescriptor,
 	nowMS int64,
 ) error {
-	quotaDescriptor, quotaFound, err := coordinator.descriptor(ctx, snapshot, quotaonline.RefreshSourceQuota)
-	if err != nil {
-		return err
-	}
-	resetDescriptor, resetFound, err := coordinator.descriptor(ctx, snapshot, quotaonline.RefreshSourceResetCredits)
-	if err != nil {
-		return err
-	}
+	quotaDescriptor, quotaFound := bySource[quotaonline.RefreshSourceQuota]
+	resetDescriptor, resetFound := bySource[quotaonline.RefreshSourceResetCredits]
 	if !quotaFound || !resetFound || !quotaDescriptor.enabled || !resetDescriptor.enabled {
 		return nil
 	}
@@ -921,6 +1098,22 @@ func accountScopedRefreshSchedule(schedule store.SourceRefreshSchedule) bool {
 		schedule.SourceType == store.ResetCreditsSourceTypeAppServer
 }
 
+func indexDescriptorsByInstance(descriptors []refreshSourceDescriptor) map[string]refreshSourceDescriptor {
+	result := make(map[string]refreshSourceDescriptor, len(descriptors))
+	for _, descriptor := range descriptors {
+		result[descriptor.sourceInstanceID] = descriptor
+	}
+	return result
+}
+
+func indexDescriptorsBySource(descriptors []refreshSourceDescriptor) map[quotaonline.RefreshSource]refreshSourceDescriptor {
+	result := make(map[quotaonline.RefreshSource]refreshSourceDescriptor, len(descriptors))
+	for _, descriptor := range descriptors {
+		result[descriptor.source] = descriptor
+	}
+	return result
+}
+
 func (coordinator *QuotaRefreshCoordinator) descriptor(
 	ctx context.Context,
 	snapshot preferences.Snapshot,
@@ -932,23 +1125,6 @@ func (coordinator *QuotaRefreshCoordinator) descriptor(
 	}
 	for _, descriptor := range descriptors {
 		if descriptor.source == source {
-			return descriptor, true, nil
-		}
-	}
-	return refreshSourceDescriptor{}, false, nil
-}
-
-func (coordinator *QuotaRefreshCoordinator) descriptorByInstance(
-	ctx context.Context,
-	snapshot preferences.Snapshot,
-	sourceInstanceID string,
-) (refreshSourceDescriptor, bool, error) {
-	descriptors, err := coordinator.descriptors(ctx, snapshot)
-	if err != nil {
-		return refreshSourceDescriptor{}, false, err
-	}
-	for _, descriptor := range descriptors {
-		if descriptor.sourceInstanceID == sourceInstanceID {
 			return descriptor, true, nil
 		}
 	}

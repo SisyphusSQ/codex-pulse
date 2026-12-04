@@ -72,9 +72,11 @@ func (service *QueryService) QuotaCurrent(
 	if cursorQuotaIsPartial(snapshot) {
 		meta = partialMeta(nil)
 	}
-	return runtimeinfo.QuotaCurrentResponse{
+	response := runtimeinfo.QuotaCurrentResponse{
 		Meta: meta, Current: current, ProviderContext: contextFor(snapshot),
-	}, nil
+	}
+	runtimeinfo.NormalizeQuotaCurrentResponse(&response)
+	return response, nil
 }
 
 func (service *QueryService) QuotaPace(
@@ -128,6 +130,7 @@ func mapCursorCurrentWindow(
 			reason := quotaquery.CurrentUnknownNotApplicable
 			window.UnknownReason = &reason
 		}
+		quotaquery.NormalizeCurrentWindow(&window, evaluatedAtMS)
 		return window
 	}
 	used := *current.EffectiveUsedPercent
@@ -139,6 +142,7 @@ func mapCursorCurrentWindow(
 		resetRemaining := *current.ResetsAtMS - evaluatedAtMS
 		window.ResetRemainingMS = &resetRemaining
 	}
+	quotaquery.NormalizeCurrentWindow(&window, evaluatedAtMS)
 	return window
 }
 

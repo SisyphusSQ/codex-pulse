@@ -10,8 +10,8 @@ import (
 // 测试 application schema v7 checksum 在scheduler contract冻结后保持不变。
 func TestApplicationSchemaV7ChecksumIsFrozen(t *testing.T) {
 	const want = "73a236152fbbd6c7421df81c1001cb029ebc868ba45f02f960ddadc8e81316ab"
-	if got := applicationSchemaV7Checksum(); got != want {
-		t.Fatalf("applicationSchemaV7Checksum() = %q, want frozen %q", got, want)
+	if got := applicationSchemaChecksum(7); got != want {
+		t.Fatalf("applicationSchemaChecksum(7) = %q, want frozen %q", got, want)
 	}
 }
 
@@ -19,8 +19,8 @@ func TestApplicationSchemaV7ChecksumIsFrozen(t *testing.T) {
 func TestApplicationSchemaV7CreatesSchedulerAndLiveJobTables(t *testing.T) {
 	t.Parallel()
 
-	if applicationSchemaVersion != applicationSchemaV40Version {
-		t.Fatalf("applicationSchemaVersion = %d, want 34", applicationSchemaVersion)
+	if applicationSchemaVersion != applicationSchemaV41Version {
+		t.Fatalf("applicationSchemaVersion = %d, want %d", applicationSchemaVersion, applicationSchemaV41Version)
 	}
 	database := openTestDatabase(t)
 	repository := NewRepository(database)

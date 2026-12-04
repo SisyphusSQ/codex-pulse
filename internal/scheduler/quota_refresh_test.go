@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -974,6 +975,190 @@ func (reader staticRefreshPreferences) LoadPreferences(ctx context.Context) (pre
 		return preferences.Snapshot{}, err
 	}
 	return reader.snapshot, reader.err
+}
+
+type countingRefreshPreferences struct {
+	mu       sync.Mutex
+	snapshot preferences.Snapshot
+	loads    atomic.Int64
+}
+
+func (reader *countingRefreshPreferences) LoadPreferences(ctx context.Context) (preferences.Snapshot, error) {
+	if err := ctx.Err(); err != nil {
+		return preferences.Snapshot{}, err
+	}
+	reader.loads.Add(1)
+	reader.mu.Lock()
+	defer reader.mu.Unlock()
+	return reader.snapshot, nil
+}
+
+func (reader *countingRefreshPreferences) setOnline(online preferences.OnlinePreferences) {
+	reader.mu.Lock()
+	reader.snapshot.Online = online
+	reader.mu.Unlock()
+}
+
+func TestQuotaRefreshCoordinatorReconcileDoesNotBlockDuringSlowFetch(t *testing.T) {
+	t.Parallel()
+
+	const baseMS = int64(1_784_090_000_000)
+	repository := newQuotaRefreshTestRepository(t)
+	policy, err := quotaonline.NewRefreshPolicy(func() float64 { return 0 })
+	if err != nil {
+		t.Fatalf("NewRefreshPolicy() error = %v", err)
+	}
+	fetchStarted := make(chan struct{})
+	releaseFetch := make(chan struct{})
+	prefs := &countingRefreshPreferences{snapshot: preferences.Snapshot{
+		Online: preferences.OnlinePreferences{QuotaEnabled: false, ResetCreditsEnabled: true},
+		Refresh: preferences.RefreshPreferences{
+			QuotaIntervalSeconds: 300, ResetCreditsIntervalSeconds: 1_800,
+		},
+	}}
+	coordinator, err := NewQuotaRefreshCoordinator(QuotaRefreshCoordinatorConfig{
+		Repository:   repository,
+		Preferences:  prefs,
+		Policy:       &policy,
+		QuotaFetcher: SourceRefreshFunc(func(context.Context, quotaonline.BoundRefreshRequest) error { return nil }),
+		ResetCreditsFetcher: SourceRefreshFunc(func(ctx context.Context, request quotaonline.BoundRefreshRequest) error {
+			close(fetchStarted)
+			<-releaseFetch
+			status := int64(200)
+			scope := quotaRefreshScope(repository)
+			return repository.RecordResetCreditsFetch(ctx, store.ResetCreditsFetchRecord{
+				SourceInstanceID: store.ResetCreditsSourceInstanceAppServer(scope),
+				SourceType:       store.ResetCreditsSourceTypeAppServer, ScopeKey: scope, BindingGeneration: 1,
+				Attempt: store.SourceAttempt{
+					RequestID: request.RequestID, SourceInstanceID: store.ResetCreditsSourceInstanceAppServer(scope),
+					StartedAtMS: baseMS, FinishedAtMS: baseMS, Outcome: store.SourceAttemptSucceeded,
+					HTTPStatus: &status, AttemptCount: 1,
+				},
+				Snapshot: &store.ResetCreditsSnapshot{
+					SnapshotID: "slow-" + request.RequestID, RequestID: request.RequestID,
+					AccountScope: scope, ObservedAtMS: baseMS,
+				},
+			})
+		}),
+		Clock: func() time.Time { return time.UnixMilli(baseMS) },
+	})
+	if err != nil {
+		t.Fatalf("NewQuotaRefreshCoordinator() error = %v", err)
+	}
+
+	initDone := make(chan error, 1)
+	go func() { initDone <- coordinator.Initialize(context.Background()) }()
+	<-fetchStarted
+
+	// QuotaFetcher 正在慢外网请求期间，ReconcilePreferences 不得被 cycleMu 阻塞
+	reconcileDone := make(chan error, 1)
+	go func() { reconcileDone <- coordinator.ReconcilePreferences(context.Background()) }()
+	select {
+	case err := <-reconcileDone:
+		if err != nil {
+			close(releaseFetch)
+			t.Fatalf("ReconcilePreferences() error = %v", err)
+		}
+	case <-time.After(time.Second):
+		close(releaseFetch)
+		t.Fatal("ReconcilePreferences() blocked while QuotaFetcher.Fetch was in flight")
+	}
+
+	close(releaseFetch)
+	if err := <-initDone; err != nil {
+		t.Fatalf("Initialize() error = %v", err)
+	}
+}
+
+func TestQuotaRefreshRunnerAdaptiveTimerAvoidsPollingAndWakesImmediately(t *testing.T) {
+	t.Parallel()
+
+	const baseMS = int64(1_784_095_000_000)
+	repository := newQuotaRefreshTestRepository(t)
+	policy, err := quotaonline.NewRefreshPolicy(func() float64 { return 0 })
+	if err != nil {
+		t.Fatalf("NewRefreshPolicy() error = %v", err)
+	}
+	prefs := &countingRefreshPreferences{snapshot: preferences.Snapshot{
+		Online: preferences.OnlinePreferences{QuotaEnabled: false, ResetCreditsEnabled: false},
+		Refresh: preferences.RefreshPreferences{
+			QuotaIntervalSeconds: 300, ResetCreditsIntervalSeconds: 1_800,
+		},
+	}}
+	resetFetched := make(chan struct{}, 1)
+	coordinator, err := NewQuotaRefreshCoordinator(QuotaRefreshCoordinatorConfig{
+		Repository:   repository,
+		Preferences:  prefs,
+		Policy:       &policy,
+		QuotaFetcher: SourceRefreshFunc(func(context.Context, quotaonline.BoundRefreshRequest) error { return nil }),
+		ResetCreditsFetcher: SourceRefreshFunc(func(ctx context.Context, request quotaonline.BoundRefreshRequest) error {
+			status := int64(200)
+			err := repository.RecordResetCreditsFetch(ctx, store.ResetCreditsFetchRecord{
+				SourceInstanceID: store.ResetCreditsSourceInstanceAppServer(quotaRefreshScope(repository)),
+				SourceType:       store.ResetCreditsSourceTypeAppServer, ScopeKey: quotaRefreshScope(repository), BindingGeneration: 1,
+				Attempt: store.SourceAttempt{
+					RequestID: request.RequestID, SourceInstanceID: store.ResetCreditsSourceInstanceAppServer(quotaRefreshScope(repository)),
+					StartedAtMS: baseMS, FinishedAtMS: baseMS, Outcome: store.SourceAttemptSucceeded,
+					HTTPStatus: &status, AttemptCount: 1,
+				},
+				Snapshot: &store.ResetCreditsSnapshot{
+					SnapshotID: "wake-" + request.RequestID, RequestID: request.RequestID,
+					AccountScope: quotaRefreshScope(repository), ObservedAtMS: baseMS,
+				},
+			})
+			select {
+			case resetFetched <- struct{}{}:
+			default:
+			}
+			return err
+		}),
+		Clock: func() time.Time { return time.UnixMilli(baseMS) },
+	})
+	if err != nil {
+		t.Fatalf("NewQuotaRefreshCoordinator() error = %v", err)
+	}
+	runner, err := NewQuotaRefreshRunner(coordinator)
+	if err != nil {
+		t.Fatalf("NewQuotaRefreshRunner() error = %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- runner.Run(ctx) }()
+
+	// 等初始化完成；空闲态等待 250ms 不得出现高频 LoadPreferences 轮询
+	initDeadline := time.Now().Add(5 * time.Second)
+	for prefs.loads.Load() == 0 && time.Now().Before(initDeadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(250 * time.Millisecond)
+	loadsWhileIdle := prefs.loads.Load()
+	if loadsWhileIdle > 2 {
+		cancel()
+		t.Fatalf("idle LoadPreferences calls = %d, want <= 2 (no 1Hz polling)", loadsWhileIdle)
+	}
+
+	// 开启开关并触发 ReconcilePreferences，立即唤醒采集
+	prefs.setOnline(preferences.OnlinePreferences{ResetCreditsEnabled: true})
+	if err := coordinator.ReconcilePreferences(context.Background()); err != nil {
+		cancel()
+		t.Fatalf("ReconcilePreferences() error = %v", err)
+	}
+	select {
+	case <-resetFetched:
+	case <-time.After(5 * time.Second):
+		cancel()
+		t.Fatal("ReconcilePreferences did not wake and fetch newly enabled source")
+	}
+
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Run() error = %v, want context.Canceled", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("adaptive runner did not stop on cancel")
+	}
 }
 
 func newQuotaRefreshTestRepository(t *testing.T) *store.Repository {

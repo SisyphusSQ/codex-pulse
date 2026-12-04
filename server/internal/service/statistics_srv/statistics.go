@@ -13,7 +13,6 @@ import (
 	access_do "github.com/SisyphusSQ/codex-pulse/server/internal/models/do/mysql/access_do"
 	reporting_do "github.com/SisyphusSQ/codex-pulse/server/internal/models/do/mysql/reporting_do"
 	access_dto "github.com/SisyphusSQ/codex-pulse/server/internal/models/dto/access_dto"
-	reporting_dto "github.com/SisyphusSQ/codex-pulse/server/internal/models/dto/reporting_dto"
 	statistics_dto "github.com/SisyphusSQ/codex-pulse/server/internal/models/dto/statistics_dto"
 	statistics_vo "github.com/SisyphusSQ/codex-pulse/server/internal/models/vo/statistics_vo"
 	statistics_repo "github.com/SisyphusSQ/codex-pulse/server/internal/repository/mysql/statistics_repo"
@@ -121,48 +120,9 @@ func (s *Statistics) readProjection(ctx context.Context, q statistics_dto.Statis
 			}
 		}
 	}
-	// 来源按 session 顺序流式读取，限定单个会话的仲裁内存；不在 Rows 活跃时再次查询数据库。
+	// 机器过滤路径先读 pulse_machine_usage_sources 轻量索引，仅按时间范围交集打开对应来源正文，覆盖全部 Provider。
 	sourceRows := 0
 	factRows := 0
-	var own []reporting_dto.SourceSnapshot
-	size := 0
-	key := ""
-	flush := func() error {
-		if len(own) == 0 {
-			return nil
-		}
-		decision := sessionmerge.DecideSnapshot(own, nil)
-		own = nil
-		size = 0
-		if decision.Deleted {
-			delete(out.metadata, key)
-			return nil
-		}
-		chosen := decision.Source.Snapshot
-		m := reporting_do.Session{ID: key, Provider: chosen.Provider, SessionID: chosen.SessionID, Title: chosen.Title, ProjectID: reportingv1.Key(q.ClientID, chosen.Provider, chosen.ProjectID), SessionKind: chosen.SessionKind, SourceKind: chosen.SourceKind, HistoryStartAtMS: chosen.HistoryStartAtMS, CollectedAtMS: chosen.CollectedAtMS, CreatedAtMS: chosen.CreatedAtMS, LastActiveAtMS: chosen.LastActiveAtMS, Complete: chosen.Complete, Conflict: decision.Conflict, CanonicalSourceID: decision.Source.ID}
-		out.metadata[key] = m
-		if m.CollectedAtMS > 0 {
-			out.providerSeen[m.Provider] = true
-			if out.collected == nil || m.CollectedAtMS > *out.collected {
-				out.collected = new(m.CollectedAtMS)
-			}
-		}
-		if !out.matches(m) {
-			delete(out.metadata, key)
-			return nil
-		}
-		for _, c := range chosen.Contributions {
-			factRows++
-			if factRows > statistics_dto.MaximumStatisticsFacts {
-				return utils.ErrRequestBudget
-			}
-			out.usage(usageFromContribution(key, c))
-			if out.modelTrendExceeded && projection != "overview" {
-				return utils.ErrRequestBudget
-			}
-		}
-		return nil
-	}
 	if q.ClientID == "" {
 		if !heatmapOnly && !include && projection != "projects" && projection != "sessions" && projection != "project" {
 			err = s.repository.StreamSourceMetadata(ctx, q, func(row statistics_dto.SourceMetadata) error {
@@ -175,42 +135,100 @@ func (s *Statistics) readProjection(ctx context.Context, q statistics_dto.Statis
 			})
 		}
 	} else {
-		err = s.repository.StreamSources(ctx, q, func(row reporting_do.SessionSource) error {
-			sourceRows++
-			if sourceRows > statistics_dto.MaximumStatisticsSources {
-				return utils.ErrRequestBudget
-			}
-			if q.ClientID != "" && key != row.SessionKey {
-				if err := flush(); err != nil {
-					return err
+		baseMeta := out.metadata
+		out.metadata = make(map[string]reporting_do.Session, len(baseMeta))
+		var machineSources []reporting_do.MachineUsageSource
+		machineSources, err = s.repository.MachineUsageSources(ctx, q)
+		if err == nil {
+			for _, src := range machineSources {
+				m := baseMeta[src.SessionKey]
+				m.ID = src.SessionKey
+				m.Provider = src.Provider
+				m.SessionID = src.SessionID
+				m.Title = src.Title
+				m.ProjectID = src.ProjectID
+				m.CollectedAtMS = src.CollectedAtMS
+				m.Complete = src.Complete
+				m.Conflict = src.Conflict
+				m.CanonicalSourceID = src.SourceID
+				if m.CollectedAtMS > 0 {
+					out.providerSeen[m.Provider] = true
+					if out.collected == nil || m.CollectedAtMS > *out.collected {
+						out.collected = new(m.CollectedAtMS)
+					}
 				}
-				key = row.SessionKey
+				if !out.matches(m) {
+					continue
+				}
+				out.metadata[m.ID] = m
+				if src.UntimedModels != nil {
+					var untimed map[string]int64
+					if e := json.Unmarshal([]byte(*src.UntimedModels), &untimed); e != nil {
+						return nil, e
+					}
+					if q.Model != "" {
+						out.total.untimed += untimed[q.Model]
+					} else {
+						for _, count := range untimed {
+							out.total.untimed += count
+						}
+					}
+				}
 			}
-			var snapshot reportingv1.SessionSnapshot
-			if err := json.UnmarshalRead(strings.NewReader(row.Payload), &snapshot, json.RejectUnknownMembers(true)); err != nil {
-				return err
-			}
-			snapshot.Invocations = nil
-			out.sources[row.SessionKey] = append(out.sources[row.SessionKey], statistics_vo.StatisticsSource{ID: row.ID, ClientID: row.ClientID, ClientName: out.clients[row.ClientID].Name, CollectedAtMS: row.CollectedAtMS, Revision: row.Revision, SourceKind: row.SourceKind, Complete: snapshot.Complete, Deleted: snapshot.Deleted})
-			if q.ClientID != "" {
-				size += len(row.Payload)
-				if size > 64<<20 || len(own) >= 128 {
+		}
+		if err == nil {
+			err = s.repository.StreamMachineUsageSources(ctx, q, func(row reporting_do.SessionSource) error {
+				sourceRows++
+				if sourceRows > statistics_dto.MaximumStatisticsSources {
 					return utils.ErrRequestBudget
 				}
-				own = append(own, reporting_dto.SourceSnapshot{ID: row.ID, ClientID: row.ClientID, Snapshot: snapshot})
-			}
-			return nil
-		})
-
+				m, ok := out.metadata[row.SessionKey]
+				if !ok {
+					return nil
+				}
+				source, e := sessionmerge.DecodeSource(row)
+				if e != nil {
+					return e
+				}
+				chosen := source.Snapshot
+				m.SessionKind = chosen.SessionKind
+				m.SourceKind = chosen.SourceKind
+				m.HistoryStartAtMS = chosen.HistoryStartAtMS
+				m.CreatedAtMS = chosen.CreatedAtMS
+				m.LastActiveAtMS = chosen.LastActiveAtMS
+				out.metadata[row.SessionKey] = m
+				for _, c := range chosen.Contributions {
+					if c.ObservedAtMS == nil || *c.ObservedAtMS < q.StartAtMS || *c.ObservedAtMS >= q.EndAtMS {
+						continue
+					}
+					factRows++
+					if factRows > statistics_dto.MaximumStatisticsFacts {
+						return utils.ErrRequestBudget
+					}
+					out.usage(usageFromContribution(row.SessionKey, c))
+					if out.modelTrendExceeded && projection != "overview" {
+						return utils.ErrRequestBudget
+					}
+				}
+				return nil
+			})
+		}
+		if err == nil && !heatmapOnly && !include && projection != "projects" && projection != "sessions" && projection != "project" {
+			metaRows := 0
+			err = s.repository.StreamSourceMetadata(ctx, q, func(row statistics_dto.SourceMetadata) error {
+				metaRows++
+				if metaRows > statistics_dto.MaximumStatisticsSources {
+					return utils.ErrRequestBudget
+				}
+				out.sources[row.SessionKey] = append(out.sources[row.SessionKey], statistics_vo.StatisticsSource{ID: row.ID, ClientID: row.ClientID, ClientName: out.clients[row.ClientID].Name, CollectedAtMS: row.CollectedAtMS, Revision: row.Revision, SourceKind: row.SourceKind, Complete: row.Complete, Deleted: row.Deleted})
+				return nil
+			})
+		}
 	}
 	if err != nil {
 		return nil, err
 	}
-	if q.ClientID != "" {
-		if err := flush(); err != nil {
-			return nil, err
-		}
-	} else {
+	if q.ClientID == "" {
 		for key, m := range out.metadata {
 			if !out.matches(m) {
 				delete(out.metadata, key)
@@ -228,6 +246,9 @@ func (s *Statistics) readProjection(ctx context.Context, q statistics_dto.Statis
 			stream = s.repository.StreamHeatmapUsage
 		}
 		if err := stream(ctx, q, func(row reporting_do.Usage) error {
+			if row.ObservedAtMS != nil && (*row.ObservedAtMS < q.StartAtMS || *row.ObservedAtMS >= q.EndAtMS) {
+				return nil
+			}
 			factRows++
 			if factRows > statistics_dto.MaximumStatisticsFacts {
 				return utils.ErrRequestBudget

@@ -36,157 +36,152 @@ type ProviderQuotaService interface {
 	RefreshQuota(context.Context) error
 }
 
+var defaultQuotaContexts = map[string]func() agentprovider.Context{
+	agentprovider.Grok: agentprovider.GrokContext,
+	agentprovider.AGY:  agentprovider.AGYContext,
+}
+
 type QuotaRouter struct {
-	codex  QuotaService
-	cursor ProviderQuotaService
-	grok   ProviderQuotaService
-	dsh    QuotaService
-	agy    ProviderQuotaService
-	states providercontrol.StateReader
+	quotas      map[string]QuotaService
+	refreshable map[string]ProviderQuotaService
+	states      providercontrol.StateReader
 }
 
 func NewQuota(codex QuotaService, cursor ProviderQuotaService, grok ProviderQuotaService) (*QuotaRouter, error) {
 	if codex == nil || cursor == nil || grok == nil {
 		return nil, ErrInvalidService
 	}
-	return &QuotaRouter{codex: codex, cursor: cursor, grok: grok}, nil
+	return &QuotaRouter{
+		quotas: map[string]QuotaService{
+			agentprovider.Codex:  codex,
+			agentprovider.Cursor: cursor,
+			agentprovider.Grok:   grok,
+		},
+		refreshable: map[string]ProviderQuotaService{
+			agentprovider.Cursor: cursor,
+			agentprovider.Grok:   grok,
+		},
+	}, nil
 }
 
-func (service *QuotaRouter) RefreshQuota(
+func (router *QuotaRouter) BindDSH(quota QuotaService) {
+	if router == nil {
+		return
+	}
+	if quota == nil {
+		delete(router.quotas, agentprovider.DSH)
+		return
+	}
+	router.quotas[agentprovider.DSH] = quota
+}
+
+func (router *QuotaRouter) BindAGY(quota ProviderQuotaService) {
+	if router == nil {
+		return
+	}
+	if quota == nil {
+		delete(router.quotas, agentprovider.AGY)
+		delete(router.refreshable, agentprovider.AGY)
+		return
+	}
+	router.quotas[agentprovider.AGY] = quota
+	router.refreshable[agentprovider.AGY] = quota
+}
+
+func (router *QuotaRouter) BindStates(reader providercontrol.StateReader) {
+	if router == nil {
+		return
+	}
+	router.states = reader
+}
+
+func (router *QuotaRouter) RefreshQuota(
 	ctx context.Context,
 	scope agentprovider.Scope,
 ) (agentprovider.Context, error) {
-	provider, err := normalized(scope)
-	if err != nil {
-		return agentprovider.Context{}, err
-	}
-	operationContext, finish, err := beginProviderOperation(ctx, service.states, provider)
+	provider, opCtx, finish, err := prepareProvider(ctx, router.states, scope)
 	if err != nil {
 		return agentprovider.Context{}, err
 	}
 	defer finish()
-	var backend ProviderQuotaService
-	switch provider {
-	case agentprovider.Cursor:
-		backend = service.cursor
-	case agentprovider.Grok:
-		backend = service.grok
-	case agentprovider.AGY:
-		if service.agy == nil {
-			return agentprovider.Context{}, basequery.NewUnavailableFailure(nil)
-		}
-		backend = service.agy
-	default:
+	if spec, _ := agentprovider.Lookup(provider); !spec.CanRefreshQuota {
 		return agentprovider.Context{}, basequery.NewValidationFailure("provider", agentprovider.ErrInvalidProvider)
 	}
-	if err := backend.RefreshQuota(operationContext); err != nil {
+	backend := router.refreshable[provider]
+	if backend == nil {
+		return agentprovider.Context{}, basequery.NewUnavailableFailure(nil)
+	}
+	if err := backend.RefreshQuota(opCtx); err != nil {
 		return agentprovider.Context{}, err
 	}
 	return quotaProviderContext(provider, agentprovider.Context{}), nil
 }
 
-func (service *QuotaRouter) QuotaCurrent(
+func (router *QuotaRouter) QuotaCurrent(
 	ctx context.Context,
 	scope agentprovider.Scope,
 	evaluatedAtMS int64,
 ) (runtimeinfo.QuotaCurrentResponse, error) {
-	provider, err := normalized(scope)
-	if err != nil {
-		return runtimeinfo.QuotaCurrentResponse{}, err
-	}
-	operationContext, finish, err := beginProviderOperation(ctx, service.states, provider)
+	provider, opCtx, finish, err := prepareProvider(ctx, router.states, scope)
 	if err != nil {
 		return runtimeinfo.QuotaCurrentResponse{}, err
 	}
 	defer finish()
-	backend, err := service.quotaBackend(provider)
+	backend, err := router.quotaBackend(provider)
 	if err != nil {
 		return runtimeinfo.QuotaCurrentResponse{}, err
 	}
-	response, err := backend.QuotaCurrent(operationContext, evaluatedAtMS)
+	response, err := backend.QuotaCurrent(opCtx, evaluatedAtMS)
 	response.ProviderContext = quotaProviderContext(provider, response.ProviderContext)
 	return response, err
 }
 
-func (service *QuotaRouter) QuotaPace(
+func (router *QuotaRouter) QuotaPace(
 	ctx context.Context,
 	scope agentprovider.Scope,
 	evaluatedAtMS int64,
 ) (runtimeinfo.QuotaPaceResponse, error) {
-	provider, err := normalized(scope)
-	if err != nil {
-		return runtimeinfo.QuotaPaceResponse{}, err
-	}
-	operationContext, finish, err := beginProviderOperation(ctx, service.states, provider)
+	provider, opCtx, finish, err := prepareProvider(ctx, router.states, scope)
 	if err != nil {
 		return runtimeinfo.QuotaPaceResponse{}, err
 	}
 	defer finish()
-	backend, err := service.quotaBackend(provider)
+	backend, err := router.quotaBackend(provider)
 	if err != nil {
 		return runtimeinfo.QuotaPaceResponse{}, err
 	}
-	response, err := backend.QuotaPace(operationContext, evaluatedAtMS)
+	response, err := backend.QuotaPace(opCtx, evaluatedAtMS)
 	response.ProviderContext = quotaProviderContext(provider, response.ProviderContext)
 	return response, err
 }
 
-func (service *QuotaRouter) quotaBackend(provider string) (QuotaService, error) {
-	switch provider {
-	case agentprovider.Cursor:
-		return service.cursor, nil
-	case agentprovider.DSH:
-		if service.dsh != nil {
-			return service.dsh, nil
-		}
+func (router *QuotaRouter) quotaBackend(provider string) (QuotaService, error) {
+	if router == nil {
 		return nil, basequery.NewUnavailableFailure(nil)
-	case agentprovider.AGY:
-		if service.agy != nil {
-			return service.agy, nil
-		}
-		return nil, basequery.NewUnavailableFailure(nil)
-	case agentprovider.Grok:
-		return service.grok, nil
-	case agentprovider.Codex:
-		return service.codex, nil
-	default:
-		return nil, basequery.NewValidationFailure("provider", agentprovider.ErrInvalidProvider)
 	}
+	if backend := router.quotas[provider]; backend != nil {
+		return backend, nil
+	}
+	return nil, basequery.NewUnavailableFailure(nil)
 }
 
 func quotaProviderContext(provider string, responseContext agentprovider.Context) agentprovider.Context {
-	switch provider {
-	case agentprovider.Codex:
+	if provider == agentprovider.Codex {
 		return agentprovider.CodexContext()
-	case agentprovider.Grok:
-		if responseContext.EffectiveProvider == "" {
-			return agentprovider.GrokContext()
-		}
-		responseContext.EffectiveProvider = provider
-		return responseContext
-	case agentprovider.AGY:
-		if responseContext.EffectiveProvider == "" {
-			return agentprovider.AGYContext()
-		}
-		responseContext.EffectiveProvider = provider
-		return responseContext
-	default:
-		responseContext.EffectiveProvider = provider
-		return responseContext
 	}
+	if responseContext.EffectiveProvider == "" {
+		if fallback, ok := defaultQuotaContexts[provider]; ok {
+			return fallback()
+		}
+	}
+	responseContext.EffectiveProvider = provider
+	return responseContext
 }
 
 type Service struct {
-	codexUsage       UsageService
-	codexInvocation  InvocationService
-	cursorUsage      UsageService
-	cursorInvocation InvocationService
-	grokUsage        UsageService
-	dshUsage         UsageService
-	dshInvocation    InvocationService
-	agyUsage         UsageService
-	grokInvocation   InvocationService
-	states           providercontrol.StateReader
+	usage       map[string]UsageService
+	invocations map[string]InvocationService
+	states      providercontrol.StateReader
 }
 
 func New(
@@ -202,21 +197,45 @@ func New(
 		return nil, ErrInvalidService
 	}
 	return &Service{
-		codexUsage: codexUsage, codexInvocation: codexInvocation,
-		cursorUsage: cursorUsage, cursorInvocation: cursorInvocation,
-		grokUsage: grokUsage, grokInvocation: grokInvocation,
+		usage: map[string]UsageService{
+			agentprovider.Codex:  codexUsage,
+			agentprovider.Cursor: cursorUsage,
+			agentprovider.Grok:   grokUsage,
+		},
+		invocations: map[string]InvocationService{
+			agentprovider.Codex:  codexInvocation,
+			agentprovider.Cursor: cursorInvocation,
+			agentprovider.Grok:   grokInvocation,
+		},
 	}, nil
 }
 
 func (service *Service) BindDSH(usage UsageService, invocation InvocationService) {
-	service.dshUsage = usage
-	service.dshInvocation = invocation
+	if service == nil {
+		return
+	}
+	if usage == nil {
+		delete(service.usage, agentprovider.DSH)
+	} else {
+		service.usage[agentprovider.DSH] = usage
+	}
+	if invocation == nil {
+		delete(service.invocations, agentprovider.DSH)
+	} else {
+		service.invocations[agentprovider.DSH] = invocation
+	}
 }
+
 func (service *Service) BindAGY(usage UsageService) {
-	service.agyUsage = usage
+	if service == nil {
+		return
+	}
+	if usage == nil {
+		delete(service.usage, agentprovider.AGY)
+		return
+	}
+	service.usage[agentprovider.AGY] = usage
 }
-func (router *QuotaRouter) BindDSH(quota QuotaService)         { router.dsh = quota }
-func (router *QuotaRouter) BindAGY(quota ProviderQuotaService) { router.agy = quota }
 
 func (service *Service) BindStates(reader providercontrol.StateReader) {
 	if service == nil {
@@ -225,11 +244,148 @@ func (service *Service) BindStates(reader providercontrol.StateReader) {
 	service.states = reader
 }
 
-func (router *QuotaRouter) BindStates(reader providercontrol.StateReader) {
-	if router == nil {
-		return
+func (service *Service) UsageCost(ctx context.Context, request usagecost.UsageCostRequest) (usagecost.UsageCostResponse, error) {
+	provider, opCtx, finish, err := prepareProvider(ctx, service.states, request.Provider)
+	if err != nil {
+		return usagecost.UsageCostResponse{}, err
 	}
-	router.states = reader
+	defer finish()
+	request.Provider.Provider = provider
+	backend, err := service.usageBackend(provider)
+	if err != nil {
+		return usagecost.UsageCostResponse{}, err
+	}
+	response, err := backend.UsageCost(opCtx, request)
+	if provider == agentprovider.Codex {
+		response.ProviderContext = agentprovider.CodexContext()
+	}
+	return response, err
+}
+
+func (service *Service) ListSessions(ctx context.Context, request basequery.Request) (usagecost.SessionListResponse, error) {
+	provider, opCtx, finish, err := prepareProvider(ctx, service.states, request.Provider)
+	if err != nil {
+		return usagecost.SessionListResponse{}, err
+	}
+	defer finish()
+	request.Provider.Provider = provider
+	backend, err := service.usageBackend(provider)
+	if err != nil {
+		return usagecost.SessionListResponse{}, err
+	}
+	response, err := backend.ListSessions(opCtx, request)
+	if provider == agentprovider.Codex {
+		response.ProviderContext = agentprovider.CodexContext()
+	}
+	return response, err
+}
+
+func (service *Service) SessionDetail(ctx context.Context, request usagecost.SessionDetailRequest) (usagecost.SessionDetailResponse, error) {
+	provider, opCtx, finish, err := prepareProvider(ctx, service.states, request.Provider)
+	if err != nil {
+		return usagecost.SessionDetailResponse{}, err
+	}
+	defer finish()
+	request.Provider.Provider = provider
+	backend, err := service.usageBackend(provider)
+	if err != nil {
+		return usagecost.SessionDetailResponse{}, err
+	}
+	response, err := backend.SessionDetail(opCtx, request)
+	if provider == agentprovider.Codex {
+		response.ProviderContext = agentprovider.CodexContext()
+	}
+	return response, err
+}
+
+func (service *Service) ListProjects(ctx context.Context, request basequery.Request) (usagecost.ProjectListResponse, error) {
+	provider, opCtx, finish, err := prepareProvider(ctx, service.states, request.Provider)
+	if err != nil {
+		return usagecost.ProjectListResponse{}, err
+	}
+	defer finish()
+	request.Provider.Provider = provider
+	backend, err := service.usageBackend(provider)
+	if err != nil {
+		return usagecost.ProjectListResponse{}, err
+	}
+	response, err := backend.ListProjects(opCtx, request)
+	if provider == agentprovider.Codex {
+		response.ProviderContext = agentprovider.CodexContext()
+	}
+	return response, err
+}
+
+func (service *Service) ProjectDetail(ctx context.Context, request usagecost.ProjectDetailRequest) (usagecost.ProjectDetailResponse, error) {
+	provider, opCtx, finish, err := prepareProvider(ctx, service.states, request.Provider)
+	if err != nil {
+		return usagecost.ProjectDetailResponse{}, err
+	}
+	defer finish()
+	request.Provider.Provider = provider
+	backend, err := service.usageBackend(provider)
+	if err != nil {
+		return usagecost.ProjectDetailResponse{}, err
+	}
+	response, err := backend.ProjectDetail(opCtx, request)
+	if provider == agentprovider.Codex {
+		response.ProviderContext = agentprovider.CodexContext()
+	}
+	return response, err
+}
+
+func (service *Service) InvocationUsage(ctx context.Context, request invocationusage.InvocationUsageRequest) (invocationusage.InvocationUsageResponse, error) {
+	provider, opCtx, finish, err := prepareProvider(ctx, service.states, request.Provider)
+	if err != nil {
+		return invocationusage.InvocationUsageResponse{}, err
+	}
+	defer finish()
+	request.Provider.Provider = provider
+	backend, err := service.invocationBackend(provider)
+	if err != nil {
+		return invocationusage.InvocationUsageResponse{}, err
+	}
+	response, err := backend.InvocationUsage(opCtx, request)
+	if provider == agentprovider.Codex {
+		response.ProviderContext = agentprovider.CodexContext()
+	}
+	return response, err
+}
+
+func (service *Service) usageBackend(provider string) (UsageService, error) {
+	if service == nil {
+		return nil, basequery.NewUnavailableFailure(nil)
+	}
+	if backend := service.usage[provider]; backend != nil {
+		return backend, nil
+	}
+	return nil, basequery.NewUnavailableFailure(nil)
+}
+
+func (service *Service) invocationBackend(provider string) (InvocationService, error) {
+	if service == nil {
+		return nil, basequery.NewUnavailableFailure(nil)
+	}
+	if backend := service.invocations[provider]; backend != nil {
+		return backend, nil
+	}
+	return nil, basequery.NewUnavailableFailure(nil)
+}
+
+func prepareProvider(
+	ctx context.Context,
+	states providercontrol.StateReader,
+	scope agentprovider.Scope,
+) (string, context.Context, func(), error) {
+	provider, err := normalized(scope)
+	if err != nil {
+		return "", nil, nil, err
+	}
+	opCtx, finish, err := beginProviderOperation(ctx, states, provider)
+	if err != nil {
+		return "", nil, nil, err
+	}
+	return provider, opCtx, finish, nil
 }
 
 func admitProvider(reader providercontrol.StateReader, provider string) error {
@@ -281,181 +437,6 @@ func providerOperationFailure(err error) error {
 		return basequery.NewUnavailableFailure(err)
 	default:
 		return err
-	}
-}
-
-func (service *Service) UsageCost(ctx context.Context, request usagecost.UsageCostRequest) (usagecost.UsageCostResponse, error) {
-	provider, err := normalized(request.Provider)
-	if err != nil {
-		return usagecost.UsageCostResponse{}, err
-	}
-	request.Provider.Provider = provider
-	operationContext, finish, err := beginProviderOperation(ctx, service.states, provider)
-	if err != nil {
-		return usagecost.UsageCostResponse{}, err
-	}
-	defer finish()
-	backend, err := service.usageBackend(provider)
-	if err != nil {
-		return usagecost.UsageCostResponse{}, err
-	}
-	response, err := backend.UsageCost(operationContext, request)
-	if provider == agentprovider.Codex {
-		response.ProviderContext = agentprovider.CodexContext()
-	}
-	return response, err
-}
-
-func (service *Service) ListSessions(ctx context.Context, request basequery.Request) (usagecost.SessionListResponse, error) {
-	provider, err := normalized(request.Provider)
-	if err != nil {
-		return usagecost.SessionListResponse{}, err
-	}
-	request.Provider.Provider = provider
-	operationContext, finish, err := beginProviderOperation(ctx, service.states, provider)
-	if err != nil {
-		return usagecost.SessionListResponse{}, err
-	}
-	defer finish()
-	backend, err := service.usageBackend(provider)
-	if err != nil {
-		return usagecost.SessionListResponse{}, err
-	}
-	response, err := backend.ListSessions(operationContext, request)
-	if provider == agentprovider.Codex {
-		response.ProviderContext = agentprovider.CodexContext()
-	}
-	return response, err
-}
-
-func (service *Service) SessionDetail(ctx context.Context, request usagecost.SessionDetailRequest) (usagecost.SessionDetailResponse, error) {
-	provider, err := normalized(request.Provider)
-	if err != nil {
-		return usagecost.SessionDetailResponse{}, err
-	}
-	request.Provider.Provider = provider
-	operationContext, finish, err := beginProviderOperation(ctx, service.states, provider)
-	if err != nil {
-		return usagecost.SessionDetailResponse{}, err
-	}
-	defer finish()
-	backend, err := service.usageBackend(provider)
-	if err != nil {
-		return usagecost.SessionDetailResponse{}, err
-	}
-	response, err := backend.SessionDetail(operationContext, request)
-	if provider == agentprovider.Codex {
-		response.ProviderContext = agentprovider.CodexContext()
-	}
-	return response, err
-}
-
-func (service *Service) ListProjects(ctx context.Context, request basequery.Request) (usagecost.ProjectListResponse, error) {
-	provider, err := normalized(request.Provider)
-	if err != nil {
-		return usagecost.ProjectListResponse{}, err
-	}
-	request.Provider.Provider = provider
-	operationContext, finish, err := beginProviderOperation(ctx, service.states, provider)
-	if err != nil {
-		return usagecost.ProjectListResponse{}, err
-	}
-	defer finish()
-	backend, err := service.usageBackend(provider)
-	if err != nil {
-		return usagecost.ProjectListResponse{}, err
-	}
-	response, err := backend.ListProjects(operationContext, request)
-	if provider == agentprovider.Codex {
-		response.ProviderContext = agentprovider.CodexContext()
-	}
-	return response, err
-}
-
-func (service *Service) ProjectDetail(ctx context.Context, request usagecost.ProjectDetailRequest) (usagecost.ProjectDetailResponse, error) {
-	provider, err := normalized(request.Provider)
-	if err != nil {
-		return usagecost.ProjectDetailResponse{}, err
-	}
-	request.Provider.Provider = provider
-	operationContext, finish, err := beginProviderOperation(ctx, service.states, provider)
-	if err != nil {
-		return usagecost.ProjectDetailResponse{}, err
-	}
-	defer finish()
-	backend, err := service.usageBackend(provider)
-	if err != nil {
-		return usagecost.ProjectDetailResponse{}, err
-	}
-	response, err := backend.ProjectDetail(operationContext, request)
-	if provider == agentprovider.Codex {
-		response.ProviderContext = agentprovider.CodexContext()
-	}
-	return response, err
-}
-
-func (service *Service) InvocationUsage(ctx context.Context, request invocationusage.InvocationUsageRequest) (invocationusage.InvocationUsageResponse, error) {
-	provider, err := normalized(request.Provider)
-	if err != nil {
-		return invocationusage.InvocationUsageResponse{}, err
-	}
-	request.Provider.Provider = provider
-	operationContext, finish, err := beginProviderOperation(ctx, service.states, provider)
-	if err != nil {
-		return invocationusage.InvocationUsageResponse{}, err
-	}
-	defer finish()
-	backend, err := service.invocationBackend(provider)
-	if err != nil {
-		return invocationusage.InvocationUsageResponse{}, err
-	}
-	response, err := backend.InvocationUsage(operationContext, request)
-	if provider == agentprovider.Codex {
-		response.ProviderContext = agentprovider.CodexContext()
-	}
-	return response, err
-}
-
-func (service *Service) usageBackend(provider string) (UsageService, error) {
-	switch provider {
-	case agentprovider.Cursor:
-		return service.cursorUsage, nil
-	case agentprovider.DSH:
-		if service.dshUsage != nil {
-			return service.dshUsage, nil
-		}
-		return nil, basequery.NewUnavailableFailure(nil)
-	case agentprovider.AGY:
-		if service.agyUsage != nil {
-			return service.agyUsage, nil
-		}
-		return nil, basequery.NewUnavailableFailure(nil)
-	case agentprovider.Grok:
-		return service.grokUsage, nil
-	case agentprovider.Codex:
-		return service.codexUsage, nil
-	default:
-		return nil, basequery.NewValidationFailure("provider", agentprovider.ErrInvalidProvider)
-	}
-}
-
-func (service *Service) invocationBackend(provider string) (InvocationService, error) {
-	switch provider {
-	case agentprovider.Cursor:
-		return service.cursorInvocation, nil
-	case agentprovider.DSH:
-		if service.dshInvocation != nil {
-			return service.dshInvocation, nil
-		}
-		return nil, basequery.NewUnavailableFailure(nil)
-	case agentprovider.AGY:
-		return nil, basequery.NewUnavailableFailure(nil)
-	case agentprovider.Grok:
-		return service.grokInvocation, nil
-	case agentprovider.Codex:
-		return service.codexInvocation, nil
-	default:
-		return nil, basequery.NewValidationFailure("provider", agentprovider.ErrInvalidProvider)
 	}
 }
 

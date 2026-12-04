@@ -247,6 +247,55 @@ type lightInvocationModel struct {
 
 func (lightInvocationModel) TableName() string { return "light_invocation_events" }
 
+type lightTokenAppendTargetModel struct {
+	SessionID         string `gorm:"column:session_id;primaryKey"`
+	Generation        int64  `gorm:"column:generation;primaryKey"`
+	FileSizeBytes     int64  `gorm:"column:file_size_bytes"`
+	FileMTimeNS       int64  `gorm:"column:file_mtime_ns"`
+	PrefixBytes       int64  `gorm:"column:prefix_bytes"`
+	PrefixSHA256      string `gorm:"column:prefix_sha256"`
+	FingerprintSHA256 string `gorm:"column:fingerprint_sha256"`
+	UpdatedAtMS       int64  `gorm:"column:updated_at_ms"`
+}
+
+func (lightTokenAppendTargetModel) TableName() string { return "light_token_append_targets" }
+
+const lightTokenInsertBatchSize = 200
+
+func loadLightTokenAppendTarget(
+	ctx context.Context,
+	db *gorm.DB,
+	sessionID string,
+	generation int64,
+) (*lightTokenAppendTargetModel, error) {
+	var target lightTokenAppendTargetModel
+	err := db.WithContext(ctx).
+		Where("session_id = ? AND generation = ?", sessionID, generation).
+		Take(&target).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &target, nil
+}
+
+func applyAppendTargetToScan(scan lightTokenScanModel, target *lightTokenAppendTargetModel) lightTokenScanModel {
+	if target == nil {
+		return scan
+	}
+	scan.FileSizeBytes = target.FileSizeBytes
+	scan.FileMTimeNS = target.FileMTimeNS
+	scan.PrefixBytes = target.PrefixBytes
+	scan.PrefixSHA256 = target.PrefixSHA256
+	scan.FingerprintSHA256 = target.FingerprintSHA256
+	scan.Complete = false
+	scan.State = "building"
+	scan.UpdatedAtMS = target.UpdatedAtMS
+	return scan
+}
+
 func (repository *Repository) StartLightTokenRebuild(
 	ctx context.Context,
 	sessionID string,
@@ -360,15 +409,17 @@ func (repository *Repository) StartLightTokenAppend(
 			scan.PrefixSHA256 != proofSHA256 {
 			return ErrLightTokenConflict
 		}
-		scan.FileSizeBytes = identity.SizeBytes
-		scan.FileMTimeNS = identity.MTimeNS
-		scan.PrefixBytes = identity.PrefixBytes
-		scan.PrefixSHA256 = identity.PrefixSHA256
-		scan.FingerprintSHA256 = identity.FingerprintSHA256
-		scan.Complete = false
-		scan.State = "building"
-		scan.UpdatedAtMS = startedAtMS
-		if err := transaction.WithContext(ctx).Save(&scan).Error; err != nil {
+		target := lightTokenAppendTargetModel{
+			SessionID:         sessionID,
+			Generation:        generation,
+			FileSizeBytes:     identity.SizeBytes,
+			FileMTimeNS:       identity.MTimeNS,
+			PrefixBytes:       identity.PrefixBytes,
+			PrefixSHA256:      identity.PrefixSHA256,
+			FingerprintSHA256: identity.FingerprintSHA256,
+			UpdatedAtMS:       startedAtMS,
+		}
+		if err := transaction.WithContext(ctx).Create(&target).Error; err != nil {
 			return err
 		}
 		session.PendingGeneration = &generation
@@ -424,13 +475,18 @@ func (repository *Repository) UpdateLightTokenPendingIdentity(
 			Where("session_id = ? AND generation = ?", sessionID, *session.PendingGeneration).Take(&scan).Error; err != nil {
 			return err
 		}
-		if scan.State != "building" || scan.ParserVersion != parserVersion ||
-			!sameStoredLightIdentity(scan, expected) {
+		target, err := loadLightTokenAppendTarget(ctx, transaction, sessionID, *session.PendingGeneration)
+		if err != nil {
+			return err
+		}
+		effective := applyAppendTargetToScan(scan, target)
+		if effective.State != "building" || effective.ParserVersion != parserVersion ||
+			!sameStoredLightIdentity(effective, expected) {
 			return ErrLightTokenConflict
 		}
 		if next.Path != expected.Path || next.SourceFileID != expected.SourceFileID ||
 			next.DeviceID != expected.DeviceID || next.Inode != expected.Inode ||
-			next.SizeBytes < scan.FileSizeBytes || next.MTimeNS < scan.FileMTimeNS {
+			next.SizeBytes < effective.FileSizeBytes || next.MTimeNS < effective.FileMTimeNS {
 			return ErrLightTokenConflict
 		}
 		proofBytes := next.PrefixBytes
@@ -439,18 +495,30 @@ func (repository *Repository) UpdateLightTokenPendingIdentity(
 			proofBytes = next.Comparison.PrefixBytes
 			proofSHA256 = next.Comparison.PrefixSHA256
 		}
-		if scan.PrefixBytes != proofBytes || scan.PrefixSHA256 != proofSHA256 {
+		if effective.PrefixBytes != proofBytes || effective.PrefixSHA256 != proofSHA256 {
 			return ErrLightTokenConflict
 		}
-		scan.FileSizeBytes = next.SizeBytes
-		scan.FileMTimeNS = next.MTimeNS
-		scan.PrefixBytes = next.PrefixBytes
-		scan.PrefixSHA256 = next.PrefixSHA256
-		scan.FingerprintSHA256 = next.FingerprintSHA256
-		scan.Complete = false
-		scan.UpdatedAtMS = updatedAtMS
-		if err := transaction.WithContext(ctx).Save(&scan).Error; err != nil {
-			return err
+		if target != nil {
+			target.FileSizeBytes = next.SizeBytes
+			target.FileMTimeNS = next.MTimeNS
+			target.PrefixBytes = next.PrefixBytes
+			target.PrefixSHA256 = next.PrefixSHA256
+			target.FingerprintSHA256 = next.FingerprintSHA256
+			target.UpdatedAtMS = updatedAtMS
+			if err := transaction.WithContext(ctx).Save(target).Error; err != nil {
+				return err
+			}
+		} else {
+			scan.FileSizeBytes = next.SizeBytes
+			scan.FileMTimeNS = next.MTimeNS
+			scan.PrefixBytes = next.PrefixBytes
+			scan.PrefixSHA256 = next.PrefixSHA256
+			scan.FingerprintSHA256 = next.FingerprintSHA256
+			scan.Complete = false
+			scan.UpdatedAtMS = updatedAtMS
+			if err := transaction.WithContext(ctx).Save(&scan).Error; err != nil {
+				return err
+			}
 		}
 		session.RowUpdatedAtMS = updatedAtMS
 		return transaction.WithContext(ctx).Save(&session).Error
@@ -496,7 +564,12 @@ func (repository *Repository) RestartLightTokenPendingRebuild(
 			Where("session_id = ? AND generation = ?", sessionID, pendingGeneration).Take(&scan).Error; err != nil {
 			return err
 		}
-		if scan.State != "building" || !sameStoredLightIdentity(scan, expected) {
+		target, err := loadLightTokenAppendTarget(ctx, transaction, sessionID, pendingGeneration)
+		if err != nil {
+			return err
+		}
+		effective := applyAppendTargetToScan(scan, target)
+		if effective.State != "building" || !sameStoredLightIdentity(effective, expected) {
 			return ErrLightTokenConflict
 		}
 		if pendingGeneration != session.ActiveTokenGeneration {
@@ -505,8 +578,16 @@ func (repository *Repository) RestartLightTokenPendingRebuild(
 				Delete(&lightTokenScanModel{}).Error; err != nil {
 				return err
 			}
+		} else if target != nil {
+			// 原位追加暂存表承载目标元数据，删除暂存行即可让 active 行保持原 Complete/元信息。
+			if err := transaction.WithContext(ctx).
+				Where("session_id = ? AND generation = ?", sessionID, pendingGeneration).
+				Delete(&lightTokenAppendTargetModel{}).Error; err != nil {
+				return err
+			}
 		} else {
 			scan.State = "active"
+			scan.Complete = scan.DurableOffset == scan.FileSizeBytes
 			scan.UpdatedAtMS = startedAtMS
 			if err := transaction.WithContext(ctx).Save(&scan).Error; err != nil {
 				return err
@@ -573,17 +654,25 @@ func (repository *Repository) CommitLightTokenBatch(ctx context.Context, batch L
 			Where("session_id = ? AND generation = ?", batch.SessionID, batch.Generation).Take(&scan).Error; err != nil {
 			return err
 		}
-		if err := validateLightCheckpointAdvance(scan, batch.Checkpoint); err != nil {
+		target, err := loadLightTokenAppendTarget(ctx, transaction, batch.SessionID, batch.Generation)
+		if err != nil {
+			return err
+		}
+		effective := applyAppendTargetToScan(scan, target)
+		if err := validateLightCheckpointAdvance(effective, batch.Checkpoint); err != nil {
 			return err
 		}
 		if err := reconcileLightTokenBatchDelta(scan, batch); err != nil {
 			return err
 		}
-		for _, delta := range batch.DailyDeltas {
-			model := lightTokenDailyModel{
-				SessionID: batch.SessionID, Generation: batch.Generation, DayStartMS: delta.DayStartMS,
-				InputTokens: delta.InputTokens, CachedInputTokens: delta.CachedInputTokens,
-				OutputTokens: delta.OutputTokens, ReasoningTokens: delta.ReasoningTokens,
+		if len(batch.DailyDeltas) > 0 {
+			dailyModels := make([]lightTokenDailyModel, 0, len(batch.DailyDeltas))
+			for _, delta := range batch.DailyDeltas {
+				dailyModels = append(dailyModels, lightTokenDailyModel{
+					SessionID: batch.SessionID, Generation: batch.Generation, DayStartMS: delta.DayStartMS,
+					InputTokens: delta.InputTokens, CachedInputTokens: delta.CachedInputTokens,
+					OutputTokens: delta.OutputTokens, ReasoningTokens: delta.ReasoningTokens,
+				})
 			}
 			if err := transaction.WithContext(ctx).Clauses(clause.OnConflict{
 				Columns: []clause.Column{{Name: "session_id"}, {Name: "generation"}, {Name: "day_start_ms"}},
@@ -593,62 +682,74 @@ func (repository *Repository) CommitLightTokenBatch(ctx context.Context, batch L
 					"output_tokens":       gorm.Expr("light_token_daily.output_tokens + excluded.output_tokens"),
 					"reasoning_tokens":    gorm.Expr("light_token_daily.reasoning_tokens + excluded.reasoning_tokens"),
 				}),
-			}).Create(&model).Error; err != nil {
+			}).CreateInBatches(&dailyModels, lightTokenInsertBatchSize).Error; err != nil {
 				return err
 			}
 		}
-		for _, delta := range batch.TimedDeltas {
-			model := lightTokenTimedModel{
-				SessionID: batch.SessionID, Generation: batch.Generation,
-				SourceOffset: delta.SourceOffset, ObservedAtMS: delta.ObservedAtMS,
-				ModelKey: cloneLightString(delta.ModelKey), ModelSource: string(lightModelSource(delta.ModelSource)),
-				InputTokens: delta.InputTokens, CachedInputTokens: delta.CachedInputTokens,
-				OutputTokens: delta.OutputTokens, ReasoningTokens: delta.ReasoningTokens,
+		if len(batch.TimedDeltas) > 0 {
+			timedModels := make([]lightTokenTimedModel, 0, len(batch.TimedDeltas))
+			for _, delta := range batch.TimedDeltas {
+				timedModels = append(timedModels, lightTokenTimedModel{
+					SessionID: batch.SessionID, Generation: batch.Generation,
+					SourceOffset: delta.SourceOffset, ObservedAtMS: delta.ObservedAtMS,
+					ModelKey: clonePtr(delta.ModelKey), ModelSource: string(lightModelSource(delta.ModelSource)),
+					InputTokens: delta.InputTokens, CachedInputTokens: delta.CachedInputTokens,
+					OutputTokens: delta.OutputTokens, ReasoningTokens: delta.ReasoningTokens,
+				})
 			}
 			result := transaction.WithContext(ctx).
 				Clauses(clause.OnConflict{DoNothing: true}).
-				Create(&model)
+				CreateInBatches(&timedModels, lightTokenInsertBatchSize)
 			if result.Error != nil {
 				return result.Error
 			}
-			if result.RowsAffected != 1 {
+			if result.RowsAffected != int64(len(timedModels)) {
 				return ErrLightTokenConflict
 			}
 		}
-		for _, delta := range batch.InvocationDeltas {
-			model := lightInvocationModel{
-				SessionID: batch.SessionID, Generation: batch.Generation,
-				SourceOffset: delta.SourceOffset, EventOrdinal: delta.Ordinal,
-				ObservedAtMS: delta.ObservedAtMS, Kind: delta.Kind, Name: delta.Name,
-				Source: delta.Source, Outcome: delta.Outcome, DurationMS: cloneLightInt64(delta.DurationMS),
+		if len(batch.InvocationDeltas) > 0 {
+			invocationModels := make([]lightInvocationModel, 0, len(batch.InvocationDeltas))
+			for _, delta := range batch.InvocationDeltas {
+				invocationModels = append(invocationModels, lightInvocationModel{
+					SessionID: batch.SessionID, Generation: batch.Generation,
+					SourceOffset: delta.SourceOffset, EventOrdinal: delta.Ordinal,
+					ObservedAtMS: delta.ObservedAtMS, Kind: delta.Kind, Name: delta.Name,
+					Source: delta.Source, Outcome: delta.Outcome, DurationMS: clonePtr(delta.DurationMS),
+				})
 			}
 			result := transaction.WithContext(ctx).
 				Clauses(clause.OnConflict{DoNothing: true}).
-				Create(&model)
+				CreateInBatches(&invocationModels, lightTokenInsertBatchSize)
 			if result.Error != nil {
 				return result.Error
 			}
-			if result.RowsAffected != 1 {
+			if result.RowsAffected != int64(len(invocationModels)) {
 				return ErrLightTokenConflict
 			}
 		}
 		if err := commitTurnEvents(transaction.WithContext(ctx), batch); err != nil {
 			return err
 		}
-		if err := reconcileStoredLightTimedTotals(
-			ctx,
-			transaction,
-			batch.SessionID,
-			batch.Generation,
-			batch.Checkpoint,
-		); err != nil {
-			return err
-		}
-		applyLightCheckpoint(&scan, batch.Checkpoint, batch.UpdatedAtMS)
 		if batch.Activate {
-			if !batch.Checkpoint.Complete || batch.Checkpoint.DurableOffset != scan.FileSizeBytes {
+			if err := reconcileStoredLightTimedTotals(
+				ctx,
+				transaction,
+				batch.SessionID,
+				batch.Generation,
+				batch.Checkpoint,
+			); err != nil {
+				return err
+			}
+			if !batch.Checkpoint.Complete || batch.Checkpoint.DurableOffset != effective.FileSizeBytes {
 				return invalidRecord("active light token generation must be complete")
 			}
+		}
+		// Publishing any append batch advances the visible counters and offset.
+		// Keep the matching target fingerprint and report partial until its EOF.
+		effective.State = scan.State
+		scan = effective
+		applyLightCheckpoint(&scan, batch.Checkpoint, batch.UpdatedAtMS)
+		if batch.Activate {
 			scan.State = "active"
 		}
 		if err := transaction.WithContext(ctx).Save(&scan).Error; err != nil {
@@ -658,6 +759,13 @@ func (repository *Repository) CommitLightTokenBatch(ctx context.Context, batch L
 			session.ScanState = "partial"
 			session.RowUpdatedAtMS = batch.UpdatedAtMS
 			return transaction.WithContext(ctx).Save(&session).Error
+		}
+		if target != nil {
+			if err := transaction.WithContext(ctx).
+				Where("session_id = ? AND generation = ?", batch.SessionID, batch.Generation).
+				Delete(&lightTokenAppendTargetModel{}).Error; err != nil {
+				return err
+			}
 		}
 		session.ActiveTokenGeneration = batch.Generation
 		session.PendingGeneration = nil
@@ -780,7 +888,8 @@ func (repository *Repository) PendingLightTokenScan(ctx context.Context, session
 		return LightTokenScan{}, ErrInvalidRepository
 	}
 	var scan lightTokenScanModel
-	err := repository.database.View(ctx, func(ctx context.Context, connection *gorm.DB) error {
+	var target *lightTokenAppendTargetModel
+	err := repository.database.ViewSnapshot(ctx, func(ctx context.Context, connection *gorm.DB) error {
 		result := connection.WithContext(ctx).Table("light_token_scans AS scans").
 			Select("scans.*").
 			Joins("JOIN light_sessions AS sessions ON sessions.session_id = scans.session_id AND sessions.pending_token_generation = scans.generation").
@@ -788,9 +897,14 @@ func (repository *Repository) PendingLightTokenScan(ctx context.Context, session
 		if errors.Is(result.Error, gorm.ErrRecordNotFound) {
 			return ErrNotFound
 		}
-		return result.Error
+		if result.Error != nil {
+			return result.Error
+		}
+		var err error
+		target, err = loadLightTokenAppendTarget(ctx, connection, scan.SessionID, scan.Generation)
+		return err
 	})
-	return lightTokenScanFromModel(scan), err
+	return lightTokenScanFromModel(applyAppendTargetToScan(scan, target)), err
 }
 
 func (repository *Repository) ActiveLightTokenScan(ctx context.Context, sessionID string) (LightTokenScan, error) {
@@ -885,7 +999,7 @@ func (repository *Repository) LightSessionTokenTimed(
 	for _, model := range models {
 		output = append(output, LightSessionTokenTimed{
 			SessionID: model.SessionID, Generation: model.Generation, SourceOffset: model.SourceOffset,
-			ObservedAtMS: model.ObservedAtMS, ModelKey: cloneLightString(model.ModelKey),
+			ObservedAtMS: model.ObservedAtMS, ModelKey: clonePtr(model.ModelKey),
 			ModelSource: attribution.Source(model.ModelSource), InputTokens: model.InputTokens,
 			CachedInputTokens: model.CachedInputTokens, OutputTokens: model.OutputTokens,
 			ReasoningTokens: model.ReasoningTokens,
@@ -920,7 +1034,7 @@ func (repository *Repository) ListLightInvocations(
 			SessionID: model.SessionID, Generation: model.Generation,
 			SourceOffset: model.SourceOffset, Ordinal: model.EventOrdinal,
 			ObservedAtMS: model.ObservedAtMS, Kind: model.Kind, Name: model.Name,
-			Source: model.Source, Outcome: model.Outcome, DurationMS: cloneLightInt64(model.DurationMS),
+			Source: model.Source, Outcome: model.Outcome, DurationMS: clonePtr(model.DurationMS),
 		})
 	}
 	return output, nil
@@ -1012,16 +1126,16 @@ func applyLightCheckpoint(model *lightTokenScanModel, checkpoint LightTokenCheck
 	model.CachedInputTokens = checkpoint.CachedInputTokens
 	model.OutputTokens = checkpoint.OutputTokens
 	model.ReasoningTokens = checkpoint.ReasoningTokens
-	model.LastRawInputTokens = cloneLightInt64(checkpoint.LastRawInputTokens)
+	model.LastRawInputTokens = clonePtr(checkpoint.LastRawInputTokens)
 	model.LastRawInputPresent = checkpoint.LastRawInputPresent
-	model.LastRawCachedInputTokens = cloneLightInt64(checkpoint.LastRawCachedInputTokens)
+	model.LastRawCachedInputTokens = clonePtr(checkpoint.LastRawCachedInputTokens)
 	model.LastRawCachedInputPresent = checkpoint.LastRawCachedInputPresent
-	model.LastRawOutputTokens = cloneLightInt64(checkpoint.LastRawOutputTokens)
+	model.LastRawOutputTokens = clonePtr(checkpoint.LastRawOutputTokens)
 	model.LastRawOutputPresent = checkpoint.LastRawOutputPresent
-	model.LastRawReasoningTokens = cloneLightInt64(checkpoint.LastRawReasoningTokens)
+	model.LastRawReasoningTokens = clonePtr(checkpoint.LastRawReasoningTokens)
 	model.LastRawReasoningPresent = checkpoint.LastRawReasoningPresent
 	model.CounterEpoch = checkpoint.CounterEpoch
-	model.CurrentModelKey = cloneLightString(checkpoint.CurrentModelKey)
+	model.CurrentModelKey = clonePtr(checkpoint.CurrentModelKey)
 	model.CurrentModelSource = string(lightModelSource(checkpoint.CurrentModelSource))
 	model.LatestEventAtMS = checkpoint.LatestEventAtMS
 	model.PhysicalBytesRead = checkpoint.PhysicalBytesRead
@@ -1046,13 +1160,13 @@ func lightTokenScanFromModel(model lightTokenScanModel) LightTokenScan {
 			DurableOffset: model.DurableOffset, Complete: model.Complete,
 			InputTokens: model.InputTokens, CachedInputTokens: model.CachedInputTokens,
 			OutputTokens: model.OutputTokens, ReasoningTokens: model.ReasoningTokens,
-			LastRawInputTokens: cloneLightInt64(model.LastRawInputTokens), LastRawInputPresent: model.LastRawInputPresent,
-			LastRawCachedInputTokens:  cloneLightInt64(model.LastRawCachedInputTokens),
+			LastRawInputTokens: clonePtr(model.LastRawInputTokens), LastRawInputPresent: model.LastRawInputPresent,
+			LastRawCachedInputTokens:  clonePtr(model.LastRawCachedInputTokens),
 			LastRawCachedInputPresent: model.LastRawCachedInputPresent,
-			LastRawOutputTokens:       cloneLightInt64(model.LastRawOutputTokens), LastRawOutputPresent: model.LastRawOutputPresent,
-			LastRawReasoningTokens:  cloneLightInt64(model.LastRawReasoningTokens),
+			LastRawOutputTokens:       clonePtr(model.LastRawOutputTokens), LastRawOutputPresent: model.LastRawOutputPresent,
+			LastRawReasoningTokens:  clonePtr(model.LastRawReasoningTokens),
 			LastRawReasoningPresent: model.LastRawReasoningPresent, CounterEpoch: model.CounterEpoch,
-			CurrentModelKey:    cloneLightString(model.CurrentModelKey),
+			CurrentModelKey:    clonePtr(model.CurrentModelKey),
 			CurrentModelSource: attribution.Source(model.CurrentModelSource),
 			LatestEventAtMS:    model.LatestEventAtMS, PhysicalBytesRead: model.PhysicalBytesRead,
 			LinesSeen: model.LinesSeen, CandidateLines: model.CandidateLines, JSONDecoded: model.JSONDecoded,
@@ -1087,15 +1201,7 @@ func validLightModelAttribution(modelKey *string, source attribution.Source) boo
 	}
 }
 
-func cloneLightString(value *string) *string {
-	if value == nil {
-		return nil
-	}
-	cloned := *value
-	return &cloned
-}
-
-func cloneLightInt64(value *int64) *int64 {
+func clonePtr[T any](value *T) *T {
 	if value == nil {
 		return nil
 	}

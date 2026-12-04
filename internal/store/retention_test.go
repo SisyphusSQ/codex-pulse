@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"testing"
 	"time"
@@ -425,4 +426,104 @@ func retentionInt64Values(t *testing.T, repository *Repository, model any, colum
 		t.Fatalf("read %s values: %v", column, err)
 	}
 	return values
+}
+
+func TestCleanupRetentionPrunesExpiredQuotaCyclesWhileProtectingActiveAndCurrent(t *testing.T) {
+	t.Parallel()
+
+	repository := openRuntimeRepository(t)
+	ctx := context.Background()
+	const baseMS = int64(1_784_000_000_000)
+	const cycleStepMS = int64(6 * 60 * 60 * 1_000) // 6 hours apart (> 5h primary window)
+	_, scope, generation := confirmSyntheticCodexAccount(t, repository, "acct-retention-quota", baseMS)
+
+	// Seed 8 distinct primary & secondary cycles; cycles 1..7 have expired resets, cycle 8 is active.
+	for cycle := 1; cycle <= 8; cycle++ {
+		observedAtMS := baseMS + int64(cycle)*cycleStepMS
+		record := appServerQuotaFetchRecordWithUsage(
+			fmt.Sprintf("retention-cycle-%02d", cycle),
+			scope,
+			generation,
+			observedAtMS,
+			float64(cycle*10),
+			float64(cycle*5),
+		)
+		// Ensure secondary window also advances to distinct resets across all 8 cycles.
+		for index := range record.Observations {
+			record.Observations[index].ResetsAtMS = observedAtMS + 5*60*60*1_000
+		}
+		repository.quotaNow = func() time.Time { return time.UnixMilli(observedAtMS) }
+		if err := repository.RecordQuotaFetch(ctx, record); err != nil {
+			t.Fatalf("RecordQuotaFetch(cycle %d) error = %v", cycle, err)
+		}
+	}
+
+	// A second observation one second later is reset jitter within cycle 8.
+	// It must not evict another historical cycle.
+	jitterAt := baseMS + 8*cycleStepMS + 1000
+	jitter := appServerQuotaFetchRecordWithUsage("retention-jitter", scope, generation, jitterAt, 81, 41)
+	for i := range jitter.Observations {
+		jitter.Observations[i].ResetsAtMS = jitterAt + 5*60*60*1000
+	}
+	repository.quotaNow = func() time.Time { return time.UnixMilli(jitterAt) }
+	if err := repository.RecordQuotaFetch(ctx, jitter); err != nil {
+		t.Fatal(err)
+	}
+
+	// Evaluate nowMS inside cycle 8 (cycles 1..7 expired, cycle 8 unexpired & active).
+	nowMS := baseMS + 8*cycleStepMS + 60_000
+	repository.quotaNow = func() time.Time { return time.UnixMilli(nowMS) }
+
+	report, err := storeretention.NewRepository(repository.database).CleanupRetention(ctx, storeretention.RetentionCleanupOptions{
+		Now:       time.UnixMilli(nowMS).UTC(),
+		BatchSize: 2,
+	})
+	if err != nil {
+		t.Fatalf("CleanupRetention() error = %v", err)
+	}
+	// 8 cycles x 2 window kinds = 16 observations; latest 6 cycles retained per window kind => 2 cycles x 2 = 4 pruned.
+	if report.Deleted.QuotaArbitrationEvidence != 4 || report.Deleted.QuotaObservations != 4 {
+		t.Fatalf(
+			"deleted quota rows = evidence:%d observations:%d, want 4/4 (report=%#v)",
+			report.Deleted.QuotaArbitrationEvidence, report.Deleted.QuotaObservations, report,
+		)
+	}
+	remainingObs := retentionIDs(t, repository, &quotaObservationModel{}, "observation_id")
+	remainingEvidence := retentionIDs(t, repository, &quotaArbitrationEvidenceModel{}, "observation_id")
+	if len(remainingObs) != 14 || len(remainingEvidence) != 14 {
+		t.Fatalf("remaining quota rows = obs:%d evidence:%d, want 14/14", len(remainingObs), len(remainingEvidence))
+	}
+	if !reflect.DeepEqual(remainingObs, remainingEvidence) {
+		t.Fatalf("remaining observation and evidence IDs diverged: %v vs %v", remainingObs, remainingEvidence)
+	}
+
+	// Verify QuotaCurrentSnapshot and full VerifyQuotaProjection still succeed cleanly after pruning.
+	snapshot, err := repository.QuotaCurrentSnapshot(ctx, QuotaAccountScopeDefault, nowMS)
+	if err != nil {
+		t.Fatalf("QuotaCurrentSnapshot() after pruning error = %v", err)
+	}
+	if len(snapshot.Windows) != 2 {
+		t.Fatalf("snapshot windows after pruning = %d, want 2", len(snapshot.Windows))
+	}
+	for _, window := range snapshot.Windows {
+		if len(window.Observations) != 7 || len(window.Evidence) != 7 {
+			t.Fatalf("window %s retained obs/evidence = %d/%d, want 7/7", window.Current.WindowKind, len(window.Observations), len(window.Evidence))
+		}
+		if err := repository.VerifyQuotaProjection(ctx, scope, window.Current.WindowKind, window.Current.LimitID); err != nil {
+			t.Fatalf("VerifyQuotaProjection(%s) error = %v", window.Current.WindowKind, err)
+		}
+	}
+
+	// Even when cycle 8 later expires, quota_current still references it and must NEVER be deleted.
+	farFuture := time.UnixMilli(nowMS + 30*24*60*60*1_000).UTC()
+	second, err := storeretention.NewRepository(repository.database).CleanupRetention(ctx, storeretention.RetentionCleanupOptions{
+		Now:       farFuture,
+		BatchSize: 10,
+	})
+	if err != nil {
+		t.Fatalf("CleanupRetention(farFuture) error = %v", err)
+	}
+	if second.Deleted.QuotaObservations != 0 || second.Deleted.QuotaArbitrationEvidence != 0 {
+		t.Fatalf("second cleanup pruned retained/active cycles: %#v", second.Deleted)
+	}
 }

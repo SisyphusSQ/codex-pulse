@@ -849,6 +849,70 @@ func TestFileStoreSwitchExecutionLeaseRejectsUnsafeLockFile(t *testing.T) {
 	}
 }
 
+func TestFileStoreLoadPreferencesCachesByStatAndDetectsCrossProcessEdit(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "private", "preferences.json")
+	storeA, err := NewFileStore(path)
+	if err != nil {
+		t.Fatalf("NewFileStore(A) error = %v", err)
+	}
+	storeB, err := NewFileStore(path)
+	if err != nil {
+		t.Fatalf("NewFileStore(B) error = %v", err)
+	}
+	if err := storeA.Confirm(context.Background(), validSnapshot(filepath.Join(t.TempDir(), "home"))); err != nil {
+		t.Fatalf("Confirm() error = %v", err)
+	}
+	first, err := storeA.LoadPreferences(context.Background())
+	if err != nil {
+		t.Fatalf("LoadPreferences(1) error = %v", err)
+	}
+	if storeA.readCount.Load() != 1 {
+		t.Fatalf("readCount after first load = %d, want 1", storeA.readCount.Load())
+	}
+	// Mutating returned snapshot must not corrupt cached snapshot.
+	first.Online.QuotaEnabled = !first.Online.QuotaEnabled
+
+	second, err := storeA.LoadPreferences(context.Background())
+	if err != nil {
+		t.Fatalf("LoadPreferences(2) error = %v", err)
+	}
+	if storeA.readCount.Load() != 1 {
+		t.Fatalf("readCount after cached load = %d, want 1", storeA.readCount.Load())
+	}
+	if !second.Online.QuotaEnabled {
+		t.Fatal("cached snapshot was mutated by caller")
+	}
+
+	// Cross-instance CompareAndSwap replaces the file atomically (new inode/mtime).
+	next := cloneSnapshot(second)
+	next.Revision++
+	next.Online.QuotaEnabled = false
+	if err := storeB.CompareAndSwap(context.Background(), second.Revision, next); err != nil {
+		t.Fatalf("storeB.CompareAndSwap() error = %v", err)
+	}
+
+	third, err := storeA.LoadPreferences(context.Background())
+	if err != nil {
+		t.Fatalf("LoadPreferences(3) error = %v", err)
+	}
+	if third.Revision != next.Revision || third.Online.QuotaEnabled {
+		t.Fatalf("storeA did not observe cross-process update: %#v", third)
+	}
+	if storeA.readCount.Load() != 2 {
+		t.Fatalf("readCount after cross-process edit = %d, want 2", storeA.readCount.Load())
+	}
+
+	// Permission regression must still be caught on cached path.
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatalf("os.Chmod() error = %v", err)
+	}
+	if _, err := storeA.LoadPreferences(context.Background()); !errors.Is(err, ErrUnsafePath) {
+		t.Fatalf("LoadPreferences(broad mode) error = %v, want ErrUnsafePath", err)
+	}
+}
+
 func validSnapshot(home string) OnboardingSnapshot {
 	return OnboardingSnapshot{
 		SchemaVersion:       CurrentSchemaVersion,

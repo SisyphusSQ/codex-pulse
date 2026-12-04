@@ -106,7 +106,7 @@ func arbitrateQuotaWindowWithSourceStates(
 	for _, state := range sourceStates {
 		if state.LastAttemptAtMS != nil &&
 			(current.LastAttemptAtMS == nil || *state.LastAttemptAtMS > *current.LastAttemptAtMS) {
-			current.LastAttemptAtMS = cloneQuotaInt64Pointer(state.LastAttemptAtMS)
+			current.LastAttemptAtMS = clonePtr(state.LastAttemptAtMS)
 		}
 	}
 	if current.SelectedSource != nil {
@@ -785,7 +785,7 @@ func quotaEvidenceFromCandidates(
 		evidence = append(evidence, QuotaArbitrationEvidence{
 			AccountScope: first.AccountScope, WindowKind: first.WindowKind, LimitID: limitID,
 			ObservationID: candidate.observation.ObservationID, WindowGeneration: &generation,
-			Disposition: candidate.disposition, Reason: cloneQuotaReason(candidate.reason),
+			Disposition: candidate.disposition, Reason: clonePtr(candidate.reason),
 			ExplanationCode: explanation,
 		})
 	}
@@ -822,13 +822,5 @@ func setQuotaCandidateFinding(
 	reason *QuotaRejectionReason,
 ) {
 	candidate.disposition = disposition
-	candidate.reason = cloneQuotaReason(reason)
-}
-
-func cloneQuotaReason(reason *QuotaRejectionReason) *QuotaRejectionReason {
-	if reason == nil {
-		return nil
-	}
-	cloned := *reason
-	return &cloned
+	candidate.reason = clonePtr(reason)
 }

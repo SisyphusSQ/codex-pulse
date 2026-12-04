@@ -9,22 +9,43 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
+	"time"
 )
 
 var ErrAccountProtocol = errors.New("grok account protocol is unavailable")
 
-const maxAccountResponseBytes = 1 << 20
+const (
+	maxAccountResponseBytes = 1 << 20
+	defaultAccountCacheTTL  = 60 * time.Second
+)
 
 type AccountClientConfig struct {
 	BaseURL     string
 	HTTPClient  *http.Client
 	TokenSource TokenSource
+	CacheTTL    time.Duration
+	Now         func() time.Time
+}
+
+type accountFlight struct {
+	done     chan struct{}
+	snapshot AccountSnapshot
+	err      error
 }
 
 type AccountClient struct {
 	baseURL     *url.URL
 	httpClient  *http.Client
 	tokenSource TokenSource
+	cacheTTL    time.Duration
+	now         func() time.Time
+
+	mu          sync.Mutex
+	cachedKey   string
+	cachedValue AccountSnapshot
+	cachedUntil time.Time
+	flights     map[string]*accountFlight
 }
 
 func NewAccountClient(config AccountClientConfig) (*AccountClient, error) {
@@ -36,8 +57,21 @@ func NewAccountClient(config AccountClientConfig) (*AccountClient, error) {
 	parsed.Path = strings.TrimRight(parsed.Path, "/")
 	httpClient := *config.HTTPClient
 	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	cacheTTL := config.CacheTTL
+	if cacheTTL == 0 {
+		cacheTTL = defaultAccountCacheTTL
+	}
+	now := config.Now
+	if now == nil {
+		now = time.Now
+	}
 	return &AccountClient{
-		baseURL: parsed, httpClient: &httpClient, tokenSource: config.TokenSource,
+		baseURL:     parsed,
+		httpClient:  &httpClient,
+		tokenSource: config.TokenSource,
+		cacheTTL:    cacheTTL,
+		now:         now,
+		flights:     make(map[string]*accountFlight),
 	}, nil
 }
 
@@ -45,10 +79,66 @@ func (client *AccountClient) GetAccount(ctx context.Context) (AccountSnapshot, e
 	if client == nil || ctx == nil {
 		return AccountSnapshot{}, ErrAccountProtocol
 	}
+	if err := ctx.Err(); err != nil {
+		return AccountSnapshot{}, err
+	}
 	credential, err := accessTokenFromSource(ctx, client.tokenSource)
 	if err != nil {
 		return AccountSnapshot{}, err
 	}
+	cacheKey := credential.UserID + "\x00" + credential.Token
+
+	client.mu.Lock()
+	now := client.now()
+	if client.cacheTTL > 0 && client.cachedKey == cacheKey && now.Before(client.cachedUntil) {
+		cached := client.cachedValue
+		client.mu.Unlock()
+		return cached, nil
+	}
+	if flight, ok := client.flights[cacheKey]; ok {
+		client.mu.Unlock()
+		select {
+		case <-flight.done:
+			return flight.snapshot, flight.err
+		case <-ctx.Done():
+			return AccountSnapshot{}, ctx.Err()
+		}
+	}
+	flight := &accountFlight{done: make(chan struct{})}
+	client.flights[cacheKey] = flight
+	client.mu.Unlock()
+
+	timeout := client.httpClient.Timeout
+	if timeout <= 0 || timeout > 30*time.Second {
+		timeout = 15 * time.Second
+	}
+	go func() {
+		reqCtx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		snapshot, fetchErr := client.fetchWithRefresh(reqCtx, credential)
+
+		client.mu.Lock()
+		flight.snapshot = snapshot
+		flight.err = fetchErr
+		if fetchErr == nil && client.cacheTTL > 0 {
+			client.cachedKey = cacheKey
+			client.cachedValue = snapshot
+			client.cachedUntil = client.now().Add(client.cacheTTL)
+		}
+		delete(client.flights, cacheKey)
+		close(flight.done)
+		client.mu.Unlock()
+	}()
+
+	select {
+	case <-flight.done:
+		return flight.snapshot, flight.err
+	case <-ctx.Done():
+		return AccountSnapshot{}, ctx.Err()
+	}
+}
+
+func (client *AccountClient) fetchWithRefresh(ctx context.Context, credential AccessToken) (AccountSnapshot, error) {
 	account, err := client.getAccount(ctx, credential)
 	if !errors.Is(err, ErrAuthExpired) {
 		return account, err

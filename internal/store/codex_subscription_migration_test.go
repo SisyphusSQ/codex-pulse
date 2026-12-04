@@ -14,8 +14,8 @@ import (
 
 func TestCurrentSchemaIncludesCodexSubscriptionMigrationV33(t *testing.T) {
 	t.Parallel()
-	if applicationSchemaVersion != applicationSchemaV40Version {
-		t.Fatalf("applicationSchemaVersion = %d, want 34", applicationSchemaVersion)
+	if applicationSchemaVersion != applicationSchemaV41Version {
+		t.Fatalf("applicationSchemaVersion = %d, want %d", applicationSchemaVersion, applicationSchemaV41Version)
 	}
 	database := openTestDatabase(t)
 	if err := NewRepository(database).EnsureApplicationSchema(t.Context()); err != nil {
@@ -61,7 +61,7 @@ func TestCodexSubscriptionMigrationUpgradesV32AndBackfillsScopes(t *testing.T) {
 		t.Fatalf("run(v32->v34) error = %v", err)
 	}
 	if report.FromVersion != 32 || report.TargetVersion != applicationSchemaVersion ||
-		!equalInts(report.AppliedVersions, []int{33, 34, 35, 36, 37, 38, 39, 40}) || backupVersions != [2]int{32, applicationSchemaVersion} {
+		!equalInts(report.AppliedVersions, []int{33, 34, 35, 36, 37, 38, 39, 40, 41}) || backupVersions != [2]int{32, applicationSchemaVersion} {
 		t.Fatalf("migration report = %#v backup=%v", report, backupVersions)
 	}
 	assertMigrationVersionAndHistory(t, database, applicationSchemaVersion, applicationSchemaVersion)
@@ -138,16 +138,16 @@ func TestCodexSubscriptionMigrationReopenKeepsCurrentSchemaVersion(t *testing.T)
 func TestApplicationSchemaV32ChecksumRemainsFrozenAfterV33(t *testing.T) {
 	t.Parallel()
 	const want = "0aedee7a707f37b27a1249886b260cad7cbe1da35ea4ad302b45f27c4d430f52"
-	if got := applicationSchemaV32Checksum(); got != want {
-		t.Fatalf("applicationSchemaV32Checksum() = %q, want frozen %q", got, want)
+	if got := applicationSchemaChecksum(32); got != want {
+		t.Fatalf("applicationSchemaChecksum(32) = %q, want frozen %q", got, want)
 	}
 }
 
 func TestApplicationSchemaV33ChecksumIsFrozen(t *testing.T) {
 	t.Parallel()
 	const want = "2cb5ad03c0a51a480712df402bb962cbc0990c2826501f8abfcf6f47b8409518"
-	if got := applicationSchemaV33Checksum(); got != want {
-		t.Fatalf("applicationSchemaV33Checksum() = %q, want frozen %q", got, want)
+	if got := applicationSchemaChecksum(33); got != want {
+		t.Fatalf("applicationSchemaChecksum(33) = %q, want frozen %q", got, want)
 	}
 }
 

@@ -26,3 +26,16 @@ func mapCacheHitRate(totals UsageTotals) (basequery.NumericValue, error) {
 	}
 	return basequery.KnownNumeric(*cachehitrate.BasisPoints(*input.Value, *cached.Value), basequery.NumericBasisPoints)
 }
+
+// ComputeCacheHitRatePercent returns the normalized cache hit rate percentage in [0, 100]
+// (cached_input_tokens / input_tokens * 100, rounded to 0.01% via BasisPoints) for providers
+// whose cached_input_tokens is a subset of input_tokens; returns nil when unknown, zero input,
+// or inconsistent.
+func ComputeCacheHitRatePercent(totals UsageTotals) *float64 {
+	rate, err := mapCacheHitRate(totals)
+	if err != nil || rate.Value == nil || rate.Unit != basequery.NumericBasisPoints {
+		return nil
+	}
+	percent := float64(*rate.Value) / 100.0
+	return &percent
+}

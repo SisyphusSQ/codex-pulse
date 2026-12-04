@@ -21,21 +21,44 @@ type Scope struct {
 	Provider string `json:"provider"`
 }
 
-func Normalize(value string) (string, error) {
-	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "", Codex:
-		return Codex, nil
-	case Cursor:
-		return Cursor, nil
-	case Grok:
-		return Grok, nil
-	case DSH:
-		return DSH, nil
-	case AGY:
-		return AGY, nil
-	default:
-		return "", ErrInvalidProvider
+// Descriptor contains the local runtime capabilities shared by control and query paths.
+type Descriptor struct {
+	ID              string
+	CanRefreshQuota bool
+}
+
+var descriptors = [...]Descriptor{
+	{ID: Codex}, {ID: Cursor, CanRefreshQuota: true}, {ID: Grok, CanRefreshQuota: true},
+	{ID: DSH}, {ID: AGY, CanRefreshQuota: true},
+}
+
+// IDs returns the stable provider order used by discovery and global refresh.
+func IDs() []string {
+	ids := make([]string, len(descriptors))
+	for i, spec := range descriptors {
+		ids[i] = spec.ID
 	}
+	return ids
+}
+
+func Lookup(id string) (Descriptor, bool) {
+	for _, spec := range descriptors {
+		if spec.ID == id {
+			return spec, true
+		}
+	}
+	return Descriptor{}, false
+}
+
+func Normalize(value string) (string, error) {
+	id := strings.ToLower(strings.TrimSpace(value))
+	if id == "" {
+		return Codex, nil
+	}
+	if _, ok := Lookup(id); ok {
+		return id, nil
+	}
+	return "", ErrInvalidProvider
 }
 
 type Coverage struct {

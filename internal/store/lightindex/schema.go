@@ -234,10 +234,59 @@ func SchemaObjectsThroughV19() []storeschema.Object {
 	return objects
 }
 
+var lightV41SchemaObjects = []storeschema.Object{
+	{
+		ObjectType: "table",
+		Name:       "light_token_append_targets",
+		Statement: `CREATE TABLE IF NOT EXISTS light_token_append_targets (
+			session_id TEXT NOT NULL,
+			generation INTEGER NOT NULL CHECK (generation > 0),
+			file_size_bytes INTEGER NOT NULL CHECK (file_size_bytes >= 0),
+			file_mtime_ns INTEGER NOT NULL,
+			prefix_bytes INTEGER NOT NULL CHECK (prefix_bytes >= 0 AND prefix_bytes <= file_size_bytes),
+			prefix_sha256 TEXT NOT NULL CHECK (length(prefix_sha256) = 64 AND prefix_sha256 NOT GLOB '*[^0-9a-f]*'),
+			fingerprint_sha256 TEXT NOT NULL CHECK (length(fingerprint_sha256) = 64 AND fingerprint_sha256 NOT GLOB '*[^0-9a-f]*'),
+			updated_at_ms INTEGER NOT NULL CHECK (updated_at_ms >= 0),
+			PRIMARY KEY (session_id, generation),
+			FOREIGN KEY (session_id, generation)
+				REFERENCES light_token_scans(session_id, generation) ON DELETE CASCADE
+		) STRICT`,
+	},
+	{
+		ObjectType: "index",
+		Name:       "idx_light_token_timed_usage_summary",
+		Statement: `CREATE INDEX IF NOT EXISTS idx_light_token_timed_usage_summary
+			ON light_token_timed(
+				observed_at_ms,
+				session_id,
+				generation,
+				model_key,
+				model_source,
+				input_tokens,
+				cached_input_tokens,
+				output_tokens,
+				reasoning_tokens
+			)`,
+	},
+}
+
+// V41SchemaObjects 返回 v41 升级的轻量索引对象：覆盖 model 的汇总索引与原位追加暂存表。
+func V41SchemaObjects() []storeschema.Object {
+	return append([]storeschema.Object(nil), lightV41SchemaObjects...)
+}
+
 // CurrentSchemaObjects 返回应用当前版本所需的轻量索引 schema 描述。
 func CurrentSchemaObjects() []storeschema.Object {
-	objects := append(SchemaObjectsThroughV19(), InvocationSchemaObjects()...)
-	objects = append(objects, UsageSummarySchemaObjects()...)
+	base := SchemaObjectsThroughV19()
+	objects := make([]storeschema.Object, 0, len(base)+len(lightInvocationSchemaObjects)+len(lightV41SchemaObjects)+len(throughputSchemaObjects))
+	for _, object := range base {
+		if object.Name == "idx_light_token_timed_observed" {
+			continue
+		}
+		objects = append(objects, object)
+	}
+	objects = append(objects, InvocationSchemaObjects()...)
+	objects = append(objects, V41SchemaObjects()...)
 	return append(SchemaObjectsThroughV31(objects), ThroughputSchemaObjects()...)
 }
 

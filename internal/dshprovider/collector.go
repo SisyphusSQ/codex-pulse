@@ -26,6 +26,7 @@ import (
 	"github.com/SisyphusSQ/codex-pulse/internal/jsonshape"
 	"github.com/SisyphusSQ/codex-pulse/internal/platformfs"
 	"github.com/SisyphusSQ/codex-pulse/internal/providercontrol"
+	"github.com/SisyphusSQ/codex-pulse/internal/providerquery"
 	"github.com/SisyphusSQ/codex-pulse/internal/store"
 	"github.com/SisyphusSQ/codex-pulse/internal/throughput"
 )
@@ -49,11 +50,14 @@ type fileSnapshot struct {
 	digest  string
 }
 type Collector struct {
-	writer SnapshotWriter
-	config Config
-	mu     sync.Mutex
-	last   time.Time
-	files  map[string]fileSnapshot
+	writer          SnapshotWriter
+	config          Config
+	mu              sync.Mutex
+	last            time.Time
+	hasCommitted    bool
+	lastClean       bool
+	lastFingerprint string
+	files           map[string]fileSnapshot
 }
 
 func NewCollector(writer SnapshotWriter, config Config) (*Collector, error) {
@@ -76,28 +80,43 @@ func (c *Collector) RefreshIfDue(ctx context.Context) (bool, error) {
 	if !c.last.IsZero() && now.Sub(c.last) < c.config.MinimumRefresh {
 		return false, nil
 	}
-	snapshot, next := c.collect(ctx, now.UnixMilli())
+	snapshot, next, fingerprint, clean := c.collect(ctx, now.UnixMilli())
 	if err := ctx.Err(); err != nil {
+		c.lastClean = false
 		return true, err
 	}
+	if c.hasCommitted && c.lastClean && clean && fingerprint == c.lastFingerprint {
+		c.last = now
+		return false, nil
+	}
 	if err := providercontrol.WriteWithCommit(ctx, func() error { return c.writer.ReplaceDSHSnapshot(ctx, snapshot) }); err != nil {
+		c.lastClean = false
 		return true, err
 	}
 	c.files = next
 	c.last = now
+	c.hasCommitted = true
+	c.lastClean = clean
+	c.lastFingerprint = fingerprint
 	return true, nil
 }
-func (c *Collector) collect(ctx context.Context, at int64) (store.DSHSnapshot, map[string]fileSnapshot) {
+func (c *Collector) collect(ctx context.Context, at int64) (store.DSHSnapshot, map[string]fileSnapshot, string, bool) {
 	result := store.DSHSnapshot{Generation: at, CollectedAtMS: at}
 	status := store.CursorSourceStatus{Provider: "dsh", SourceKey: SourceUpdates, SourceType: "jsonl", State: "unavailable", CoverageState: "unknown", CheckpointKind: "filesystem_scan", LastAttemptAtMS: at, UpdatedAtMS: at}
 	next := map[string]fileSnapshot{}
-	finish := func() (store.DSHSnapshot, map[string]fileSnapshot) {
+	fpHasher := sha256.New()
+	finish := func(clean bool) (store.DSHSnapshot, map[string]fileSnapshot, string, bool) {
 		result.Sources = []store.CursorSourceStatus{status}
 		header := status
 		header.SourceKey = SourceSummary
 		header.SourceType = "session_header"
 		result.Sources = append(result.Sources, header)
-		return result, next
+		failure := ""
+		if status.FailureCode != nil {
+			failure = *status.FailureCode
+		}
+		_, _ = io.WriteString(fpHasher, status.State+"|"+status.CoverageState+"|"+failure+"\n")
+		return result, next, hex.EncodeToString(fpHasher.Sum(nil)), clean
 	}
 	root, err := platformfs.OpenSourceRoot(c.config.SessionsRoot)
 	if err != nil {
@@ -108,7 +127,7 @@ func (c *Collector) collect(ctx context.Context, at int64) (store.DSHSnapshot, m
 			code = "invalid_path"
 		}
 		status.FailureCode = &code
-		return finish()
+		return finish(errors.Is(err, os.ErrNotExist))
 	}
 	defer root.Close()
 	selected := map[string]string{}
@@ -227,6 +246,7 @@ func (c *Collector) collect(ctx context.Context, at int64) (store.DSHSnapshot, m
 				cached.info = info
 			}
 		}
+		_, _ = io.WriteString(fpHasher, path+":"+strconv.FormatInt(info.Size(), 10)+":"+strconv.FormatInt(info.ModTime().UnixNano(), 10)+":"+cached.digest+"\n")
 		if index, duplicate := ids[cached.session.ExternalSessionID]; duplicate {
 			next[path] = cached
 			if result.Lineage[index].ContentDigest != cached.digest {
@@ -249,7 +269,7 @@ func (c *Collector) collect(ctx context.Context, at int64) (store.DSHSnapshot, m
 		result.Lineage = append(result.Lineage, store.DSHSessionLineage{ExternalSessionID: cached.session.ExternalSessionID, SourceKey: SourceUpdates, LineageKey: digest(dir), ContentDigest: cached.digest, ObservedAtMS: at})
 	}
 	status.RowCount = int64(len(result.Sessions))
-	return finish()
+	return finish(status.FailureCode == nil)
 }
 func digest(value string) string {
 	sum := sha256.Sum256([]byte(value))
@@ -428,7 +448,7 @@ func parseSession(ctx context.Context, r io.Reader, version int, at int64) (file
 		if version == 3 && *row.Seq < h.SeedLength {
 			continue
 		}
-		out.session.LastActivityAtMS = maxInt64(out.session.LastActivityAtMS, row.Time)
+		out.session.LastActivityAtMS = providerquery.MaxInt64(out.session.LastActivityAtMS, row.Time)
 		key := strconv.FormatInt(data.Turn, 10) + ":" + strconv.FormatInt(data.Step, 10)
 		turnKey := strconv.FormatInt(data.Turn, 10)
 		switch row.Type {

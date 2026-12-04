@@ -16,8 +16,8 @@ func TestQuotaHistoryAssociationMigrationCreatesReversibleLinkOnly(t *testing.T)
 	if err := NewRepository(database).EnsureApplicationSchema(context.Background()); err != nil {
 		t.Fatalf("EnsureApplicationSchema() error = %v", err)
 	}
-	if applicationSchemaVersion != applicationSchemaV40Version {
-		t.Fatalf("applicationSchemaVersion = %d, want 34", applicationSchemaVersion)
+	if applicationSchemaVersion != applicationSchemaV41Version {
+		t.Fatalf("applicationSchemaVersion = %d, want %d", applicationSchemaVersion, applicationSchemaV41Version)
 	}
 	assertMigrationVersionAndHistory(t, database, applicationSchemaVersion, int64(applicationSchemaVersion))
 	var observationCount int64
@@ -62,7 +62,7 @@ func TestQuotaHistoryAssociationMigrationCreatesReversibleLinkOnly(t *testing.T)
 func TestApplicationSchemaV34ChecksumIsFrozen(t *testing.T) {
 	t.Parallel()
 	const want = "74e453f11f46fb98dc052c1d7ac77ce80b4b103a5963ea7fd8f8a032c3c9784e"
-	if got := applicationSchemaV34Checksum(); got != want {
-		t.Fatalf("applicationSchemaV34Checksum() = %q, want frozen %q", got, want)
+	if got := applicationSchemaChecksum(34); got != want {
+		t.Fatalf("applicationSchemaChecksum(34) = %q, want frozen %q", got, want)
 	}
 }

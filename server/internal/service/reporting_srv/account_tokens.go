@@ -14,26 +14,25 @@ import (
 
 func (s *Reporting) acceptAccountTokens(ctx context.Context, p access_dto.Principal, batch reportingv1.Batch, received int64) error {
 	rows := map[string]reporting_do.AccountTokenFact{}
-	accounts := map[string]string{}
+	bindingIDs := make([]string, 0, len(batch.AccountUsage))
+	for _, usage := range batch.AccountUsage {
+		bindingIDs = append(bindingIDs, reportingv1.Key(p.ID, usage.Provider, usage.LocalScope))
+	}
+	bindings, err := s.repository.BindingsByIDs(ctx, bindingIDs)
+	if err != nil {
+		return err
+	}
 	periods := map[string]reporting_do.AccountTokenPeriod{}
 	for _, u := range batch.AccountUsage {
 		// 允许离线旧周期补传以保持原队列幂等，但查询永远只读当前窗口。
 		if u.CollectedAtMS > received+5*60*1000 {
 			return utils.ErrBadParamInput
 		}
-		bindingKey := reportingv1.Key(u.Provider, u.LocalScope, u.AccountID)
-		accountKey, ok := accounts[bindingKey]
-		if !ok {
-			account, err := s.resolveAccount(ctx, p, u.Provider, u.LocalScope, &u.AccountID, "confirmed")
-			if err != nil {
-				return err
-			}
-			if account == nil {
-				return utils.ErrBadParamInput
-			}
-			accountKey = *account
-			accounts[bindingKey] = accountKey
+		account, err := resolveAccountFromMap(bindings, p, u.Provider, u.LocalScope, &u.AccountID, "confirmed")
+		if err != nil {
+			return err
 		}
+		accountKey := *account
 		for _, f := range u.Facts {
 			row := reporting_do.AccountTokenFact{ID: f.ID, AccountKey: accountKey, Provider: u.Provider, ObservedAtMS: f.ObservedAtMS, TotalTokens: f.TotalTokens}
 			if previous, ok := rows[row.ID]; ok && previous != row {

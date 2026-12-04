@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	reportingv1 "github.com/SisyphusSQ/codex-pulse/api/codexpulse/reporting/v1"
 	storesqlite "github.com/SisyphusSQ/codex-pulse/internal/store/sqlite"
@@ -340,6 +341,9 @@ func (s *State) removed(ctx context.Context, partition, provider, homeID, sweep 
 // clearPending is an explicit local queue discard, not a deletion of center history.
 func (s *State) clearPending(ctx context.Context, partition string) error {
 	return s.db.Write(ctx, func(_ context.Context, tx *gorm.DB) error {
+		if err := tx.Exec("DELETE FROM reporting_batch_retries WHERE batch_id IN (SELECT batch_id FROM reporting_outbox WHERE partition = ?)", partition).Error; err != nil {
+			return err
+		}
 		if err := tx.Where("partition = ?", partition).Delete(&queued{}).Error; err != nil {
 			return err
 		}
@@ -348,6 +352,12 @@ func (s *State) clearPending(ctx context.Context, partition string) error {
 		}
 		// Keep revision monotonic, but force fresh export after the explicit discard.
 		return tx.Model(&checkpoint{}).Where("partition = ?", partition).Update("digest", "").Error
+	})
+}
+
+func (s *State) resetRetries(ctx context.Context, partition string) error {
+	return s.db.Write(ctx, func(_ context.Context, tx *gorm.DB) error {
+		return tx.Exec("UPDATE reporting_batch_retries SET next_attempt_at_ms = 0 WHERE batch_id IN (SELECT batch_id FROM reporting_outbox WHERE partition = ?)", partition).Error
 	})
 }
 
@@ -480,8 +490,149 @@ func (s *State) EnqueueCheckedFacts(ctx context.Context, partition, key string, 
 	return
 }
 
-// EnqueueFactGroups 将有变化的事实装成有界批次。正文与所有 checkpoint 一次提交，
-// 避免历史补传逐条上报的生产速度超过上传速度，也避免半页成功推进游标。
+type preparedFactGroup struct {
+	key         string
+	digest      string
+	batch       reportingv1.Batch
+	approxBytes int
+}
+
+type factBatchBuilder struct {
+	batch           reportingv1.Batch
+	accountIndex    map[string]int
+	bindingIndex    map[string]int
+	quotaKeys       map[string]struct{}
+	creditKeys      map[string]struct{}
+	paidCreditIDs   map[string]struct{}
+	statusProviders map[string]struct{}
+	usageFacts      int
+	approxBytes     int
+}
+
+func newFactBatchBuilder() *factBatchBuilder {
+	return &factBatchBuilder{
+		batch:           reportingv1.Batch{Version: reportingv1.Version, ID: "00000000-0000-0000-0000-000000000000"},
+		accountIndex:    make(map[string]int),
+		bindingIndex:    make(map[string]int),
+		quotaKeys:       make(map[string]struct{}),
+		creditKeys:      make(map[string]struct{}),
+		paidCreditIDs:   make(map[string]struct{}),
+		statusProviders: make(map[string]struct{}),
+	}
+}
+
+func (b *factBatchBuilder) empty() bool {
+	return len(b.batch.Accounts)+len(b.batch.Bindings)+len(b.batch.Quotas)+len(b.batch.Credits)+len(b.batch.Status)+len(b.batch.AccountUsage)+len(b.batch.PaidCredits) == 0
+}
+
+func (b *factBatchBuilder) canMergeStructural(g reportingv1.Batch) bool {
+	if len(b.batch.Quotas)+len(g.Quotas) > 1000 ||
+		len(b.batch.Credits)+len(g.Credits) > 100 ||
+		len(b.batch.PaidCredits)+len(g.PaidCredits) > 100 ||
+		len(b.batch.Status)+len(g.Status) > len(reportingv1.Providers) ||
+		len(b.batch.AccountUsage)+len(g.AccountUsage) > 32 {
+		return false
+	}
+	newUsageFacts := 0
+	for _, u := range g.AccountUsage {
+		newUsageFacts += len(u.Facts)
+	}
+	if b.usageFacts+newUsageFacts > reportingv1.MaxContributions {
+		return false
+	}
+	newAccounts := 0
+	for _, account := range g.Accounts {
+		if _, ok := b.accountIndex[account.Provider+"\x00"+account.ID]; !ok {
+			newAccounts++
+		}
+	}
+	if len(b.batch.Accounts)+newAccounts > 32 {
+		return false
+	}
+	newBindings := 0
+	for _, binding := range g.Bindings {
+		if idx, ok := b.bindingIndex[binding.Provider+"\x00"+binding.LocalScope]; ok {
+			if b.batch.Bindings[idx].AccountID != binding.AccountID {
+				return false
+			}
+		} else {
+			newBindings++
+		}
+	}
+	if len(b.batch.Bindings)+newBindings > 32 {
+		return false
+	}
+	for _, q := range g.Quotas {
+		if _, dup := b.quotaKeys[q.Provider+"\x00"+q.ID]; dup {
+			return false
+		}
+	}
+	for _, c := range g.Credits {
+		if _, dup := b.creditKeys[c.Provider+"\x00"+c.ID]; dup {
+			return false
+		}
+	}
+	for _, c := range g.PaidCredits {
+		if _, dup := b.paidCreditIDs[c.ID]; dup {
+			return false
+		}
+	}
+	for _, st := range g.Status {
+		if _, dup := b.statusProviders[st.Provider]; dup {
+			return false
+		}
+	}
+	return true
+}
+
+func (b *factBatchBuilder) add(g preparedFactGroup) {
+	for _, account := range g.batch.Accounts {
+		key := account.Provider + "\x00" + account.ID
+		if idx, ok := b.accountIndex[key]; ok {
+			if b.batch.Accounts[idx].CollectedAtMS <= account.CollectedAtMS {
+				b.batch.Accounts[idx] = account
+			}
+		} else {
+			b.accountIndex[key] = len(b.batch.Accounts)
+			b.batch.Accounts = append(b.batch.Accounts, account)
+		}
+	}
+	for _, binding := range g.batch.Bindings {
+		key := binding.Provider + "\x00" + binding.LocalScope
+		if idx, ok := b.bindingIndex[key]; ok {
+			if b.batch.Bindings[idx].ConfirmedAtMS <= binding.ConfirmedAtMS {
+				b.batch.Bindings[idx] = binding
+			}
+		} else {
+			b.bindingIndex[key] = len(b.batch.Bindings)
+			b.batch.Bindings = append(b.batch.Bindings, binding)
+		}
+	}
+	for _, q := range g.batch.Quotas {
+		b.quotaKeys[q.Provider+"\x00"+q.ID] = struct{}{}
+	}
+	b.batch.Quotas = append(b.batch.Quotas, g.batch.Quotas...)
+	for _, c := range g.batch.Credits {
+		b.creditKeys[c.Provider+"\x00"+c.ID] = struct{}{}
+	}
+	b.batch.Credits = append(b.batch.Credits, g.batch.Credits...)
+	for _, c := range g.batch.PaidCredits {
+		b.paidCreditIDs[c.ID] = struct{}{}
+	}
+	b.batch.PaidCredits = append(b.batch.PaidCredits, g.batch.PaidCredits...)
+	for _, st := range g.batch.Status {
+		b.statusProviders[st.Provider] = struct{}{}
+	}
+	b.batch.Status = append(b.batch.Status, g.batch.Status...)
+	for _, u := range g.batch.AccountUsage {
+		b.usageFacts += len(u.Facts)
+	}
+	b.batch.AccountUsage = append(b.batch.AccountUsage, g.batch.AccountUsage...)
+	b.approxBytes += g.approxBytes
+}
+
+// EnqueueFactGroups 将有变化的事实装成有界批次。批量预读 checkpoints 并按估算字节线性封批，
+// 消除逐条查库与 O(N^2) 重复 Marshal/Validate；正文与 checkpoint 在单写事务内原子提交。
 func (s *State) EnqueueFactGroups(ctx context.Context, partition string, groups []FactsGroup, priorities ...int) (changed bool, err error) {
 	priority := 1
 	if len(priorities) > 0 {
@@ -490,68 +641,103 @@ func (s *State) EnqueueFactGroups(ctx context.Context, partition string, groups 
 	if len(groups) > 1000 {
 		return false, ErrQueueFull
 	}
+	if len(groups) == 0 {
+		return false, nil
+	}
+	prepared := make([]preparedFactGroup, 0, len(groups))
+	keys := make([]string, 0, len(groups))
+	seen := make(map[string]string, len(groups))
+	for _, group := range groups {
+		if !boundedFactsKey(group.Key) || len(group.Batch.Sessions) != 0 {
+			return false, ErrProtocol
+		}
+		batch := group.Batch
+		batch.Version = reportingv1.Version
+		batch.ID = "00000000-0000-0000-0000-000000000000"
+		if batch.Validate() != nil {
+			return false, ErrProtocol
+		}
+		body, err := json.Marshal(batch)
+		if err != nil {
+			return false, ErrProtocol
+		}
+		if len(body) > reportingv1.MaxBodyBytes {
+			return false, ErrQueueFull
+		}
+		sum := sha256.Sum256(body)
+		digest := hex.EncodeToString(sum[:])
+		if earlier, ok := seen[group.Key]; ok {
+			if earlier != digest {
+				return false, ErrProtocol
+			}
+			continue
+		}
+		seen[group.Key] = digest
+		prepared = append(prepared, preparedFactGroup{
+			key:         group.Key,
+			digest:      digest,
+			batch:       batch,
+			approxBytes: len(body),
+		})
+		keys = append(keys, group.Key)
+	}
 	err = s.db.Write(ctx, func(_ context.Context, db *gorm.DB) error {
-		checkpoints := []factsCheckpoint{}
-		batches := []reportingv1.Batch{}
-		current := reportingv1.Batch{Version: 1, ID: "00000000-0000-0000-0000-000000000000"}
-		seen := map[string]string{}
-		for _, group := range groups {
-			if !boundedFactsKey(group.Key) || len(group.Batch.Sessions) != 0 {
-				return ErrProtocol
+		existing := make(map[string]string, len(keys))
+		for start := 0; start < len(keys); start += 500 {
+			var rows []factsCheckpoint
+			if err := db.Where("partition = ? AND source_key IN ?", partition, keys[start:min(start+500, len(keys))]).Find(&rows).Error; err != nil {
+				return err
 			}
-			batch := group.Batch
-			batch.Version = 1
-			batch.ID = "00000000-0000-0000-0000-000000000000"
-			if batch.Validate() != nil {
-				return ErrProtocol
+			for _, row := range rows {
+				existing[row.SourceKey] = row.Digest
 			}
-			body, err := json.Marshal(batch)
-			if err != nil {
-				return ErrProtocol
-			}
-			sum := sha256.Sum256(body)
-			digest := hex.EncodeToString(sum[:])
-			if earlier, ok := seen[group.Key]; ok {
-				if earlier != digest {
-					return ErrProtocol
-				}
+		}
+		checkpoints := make([]factsCheckpoint, 0, len(prepared))
+		batches := make([]reportingv1.Batch, 0, 4)
+		builder := newFactBatchBuilder()
+		for _, g := range prepared {
+			if existing[g.key] == g.digest {
 				continue
 			}
-			seen[group.Key] = digest
-			var previous factsCheckpoint
-			result := db.Where("partition = ? AND source_key = ?", partition, group.Key).Take(&previous)
-			if result.Error != nil && !errors.Is(result.Error, gorm.ErrRecordNotFound) {
-				return result.Error
-			}
-			if previous.Digest == digest {
-				continue
-			}
-			candidate := mergeFactBatch(current, batch)
-			encoded, err := json.Marshal(candidate)
-			if err != nil {
-				return ErrProtocol
-			}
-			if candidate.Validate() != nil || len(encoded) > reportingv1.MaxBodyBytes {
-				if len(current.Accounts)+len(current.Bindings)+len(current.Quotas)+len(current.Credits)+len(current.Status)+len(current.AccountUsage)+len(current.PaidCredits) == 0 {
-					return ErrQueueFull
+			checkpoints = append(checkpoints, factsCheckpoint{Partition: partition, SourceKey: g.key, Digest: g.digest})
+			if !builder.empty() {
+				fits := builder.canMergeStructural(g.batch)
+				if fits && builder.approxBytes+g.approxBytes > reportingv1.MaxBodyBytes {
+					// 接近 MaxBodyBytes 上限时才实际编码一次核对真实大小。
+					candidate := newFactBatchBuilder()
+					candidate.add(preparedFactGroup{batch: builder.batch})
+					candidate.add(g)
+					encoded, err := json.Marshal(candidate.batch)
+					if err != nil {
+						return ErrProtocol
+					}
+					if len(encoded) <= reportingv1.MaxBodyBytes {
+						candidate.approxBytes = len(encoded)
+						builder = candidate
+						continue
+					}
+					fits = false
 				}
-				batches = append(batches, current)
-				current = batch
-			} else {
-				current = candidate
+				if !fits {
+					batches = append(batches, builder.batch)
+					builder = newFactBatchBuilder()
+				}
 			}
-			checkpoints = append(checkpoints, factsCheckpoint{Partition: partition, SourceKey: group.Key, Digest: digest})
+			builder.add(g)
 		}
 		if len(checkpoints) == 0 {
 			return nil
 		}
-		if len(current.Accounts)+len(current.Bindings)+len(current.Quotas)+len(current.Credits)+len(current.Status)+len(current.AccountUsage)+len(current.PaidCredits) > 0 {
-			batches = append(batches, current)
+		if !builder.empty() {
+			batches = append(batches, builder.batch)
 		}
 		rows := make([]queued, 0, len(batches))
 		totalBytes := int64(0)
 		for _, batch := range batches {
 			batch.ID = uuid.NewString()
+			if batch.Validate() != nil {
+				return ErrProtocol
+			}
 			body, err := json.Marshal(batch)
 			if err != nil {
 				return ErrProtocol
@@ -580,7 +766,7 @@ func (s *State) EnqueueFactGroups(ctx context.Context, partition string, groups 
 		if err := db.CreateInBatches(rows, 32).Error; err != nil {
 			return err
 		}
-		if err := db.Save(&checkpoints).Error; err != nil {
+		if err := db.Clauses(clause.OnConflict{UpdateAll: true}).CreateInBatches(checkpoints, 250).Error; err != nil {
 			return err
 		}
 		changed = true
@@ -588,53 +774,30 @@ func (s *State) EnqueueFactGroups(ctx context.Context, partition string, groups 
 	})
 	return
 }
-func mergeFactBatch(a, b reportingv1.Batch) reportingv1.Batch {
-	a.PaidCredits = append(append([]reportingv1.PaidCredit(nil), a.PaidCredits...), b.PaidCredits...)
-	a.AccountUsage = append(append([]reportingv1.AccountTokenUsage(nil), a.AccountUsage...), b.AccountUsage...)
-	a.Accounts = append([]reportingv1.Account(nil), a.Accounts...)
-	a.Bindings = append([]reportingv1.AccountBinding(nil), a.Bindings...)
-	a.Quotas = append(append([]reportingv1.QuotaObservation(nil), a.Quotas...), b.Quotas...)
-	a.Credits = append(append([]reportingv1.ResetCredits(nil), a.Credits...), b.Credits...)
-	a.Status = append(append([]reportingv1.DeviceStatus(nil), a.Status...), b.Status...)
-	for _, account := range b.Accounts {
-		found := false
-		for i, old := range a.Accounts {
-			if old.Provider == account.Provider && old.ID == account.ID {
-				if old.CollectedAtMS <= account.CollectedAtMS {
-					a.Accounts[i] = account
-				}
-				found = true
-				break
-			}
-		}
-		if !found {
-			a.Accounts = append(a.Accounts, account)
-		}
+func batchProvider(batch reportingv1.Batch) string {
+	switch {
+	case len(batch.Sessions) > 0:
+		return batch.Sessions[0].Provider
+	case len(batch.Quotas) > 0:
+		return batch.Quotas[0].Provider
+	case len(batch.Credits) > 0:
+		return batch.Credits[0].Provider
+	case len(batch.PaidCredits) > 0:
+		return batch.PaidCredits[0].Provider
+	case len(batch.AccountUsage) > 0:
+		return batch.AccountUsage[0].Provider
+	case len(batch.Accounts) > 0:
+		return batch.Accounts[0].Provider
+	case len(batch.Bindings) > 0:
+		return batch.Bindings[0].Provider
+	case len(batch.Status) == 1:
+		return batch.Status[0].Provider
+	default:
+		return "center"
 	}
-	for _, binding := range b.Bindings {
-		found := false
-		for i, old := range a.Bindings {
-			if old.Provider == binding.Provider && old.LocalScope == binding.LocalScope {
-				if old.AccountID != binding.AccountID {
-					a.Bindings = append(a.Bindings, binding)
-					found = true
-					break
-				}
-				if old.ConfirmedAtMS <= binding.ConfirmedAtMS {
-					a.Bindings[i] = binding
-				}
-				found = true
-				break
-			}
-		}
-		if !found {
-			a.Bindings = append(a.Bindings, binding)
-		}
-	}
-	return a
 }
 
-// deferBatch 只推迟该不可变批次；其他会话及当前额度仍可选择发送。
+// deferBatch 只推迟该不可变批次（包括 session 批与非 session 事实批），防止单批毒丸阻塞其余批次与其他 Provider。
 func (s *State) deferBatch(ctx context.Context, item queued, err error) error {
 	return s.db.Write(ctx, func(_ context.Context, db *gorm.DB) error {
 		var failures int
@@ -645,14 +808,14 @@ func (s *State) deferBatch(ctx context.Context, item queued, err error) error {
 		if errors.Is(err, ErrProcessing) {
 			delay = 5 * time.Second
 		}
-		if errors.Is(err, ErrPublicationFailed) {
+		if errors.Is(err, ErrPublicationFailed) || errors.Is(err, ErrBatchRejected) {
 			delay = 5 * time.Minute
 		}
 		var batch reportingv1.Batch
-		if e := json.Unmarshal(item.Body, &batch); e != nil || len(batch.Sessions) != 1 {
+		if e := json.Unmarshal(item.Body, &batch); e != nil {
 			return ErrProtocol
 		}
-		return db.Exec("INSERT INTO reporting_batch_retries(batch_id,next_attempt_at_ms,state,provider,failures) VALUES(?,?,?,?,?) ON CONFLICT(batch_id) DO UPDATE SET next_attempt_at_ms=excluded.next_attempt_at_ms,state=excluded.state,provider=excluded.provider,failures=excluded.failures", item.BatchID, time.Now().Add(delay).UnixMilli(), finiteState(err), batch.Sessions[0].Provider, failures+1).Error
+		return db.Exec("INSERT INTO reporting_batch_retries(batch_id,next_attempt_at_ms,state,provider,failures) VALUES(?,?,?,?,?) ON CONFLICT(batch_id) DO UPDATE SET next_attempt_at_ms=excluded.next_attempt_at_ms,state=excluded.state,provider=excluded.provider,failures=excluded.failures", item.BatchID, time.Now().Add(delay).UnixMilli(), finiteState(err), batchProvider(batch), failures+1).Error
 	})
 }
 

@@ -265,6 +265,20 @@ message TrendPoint {
   NumericValue start_at_ms = 2;
   NumericValue end_at_ms = 3;
   UsageTotals totals = 4;
+  // Populated on top-level usage trends when the bucket has a known token total.
+  ModelTrendBreakdown model_breakdown = 5;
+}
+
+message ModelTrendBreakdown {
+  // True when all model totals are known and match the bucket total.
+  bool available = 1;
+  repeated ModelTrendSegment segments = 2;
+}
+
+message ModelTrendSegment {
+  string model_key = 1;
+  optional string display_name = 2;
+  int64 tokens = 3;
 }
 
 message UsageModelItem {
@@ -309,6 +323,17 @@ message CursorBillingSummary {
   NumericValue limit_usd_micros = 7;
 }
 
+message ActivitySummary {
+  int32 active_days = 1;
+  int32 current_streak_days = 2;
+  int32 longest_streak_days = 3;
+  int32 total_days = 4;
+  optional int64 total_tokens = 5;
+  optional int64 average_active_day_tokens = 6;
+  optional string peak_day_date = 7;
+  optional int64 peak_day_tokens = 8;
+}
+
 message UsageCostResponse {
   ResponseMeta meta = 1;
   UTCTimeRange range = 2;
@@ -331,6 +356,10 @@ message UsageCostResponse {
   NumericValue cursor_token_fee_usd_micros = 17;
   CursorBillingSummary cursor_billing = 18;
   repeated CursorUsagePoolSummary cursor_usage_pools = 19;
+  optional ActivitySummary activity_summary = 20;
+  // Normalized cache hit rate percentage [0, 100] = cached_input_tokens / input_tokens * 100
+  // for providers whose input buckets include cached_input_tokens; absent otherwise.
+  optional double cache_hit_rate = 21;
 }
 
 message DashboardSummaryRequest {
@@ -424,6 +453,7 @@ message DashboardSummaryResponse {
   string activity_coverage_state = 14;
   repeated DashboardSummaryTrendPoint activity = 15;
   repeated DashboardSummaryActivityProviderCoverage activity_provider_coverage = 16;
+  optional ActivitySummary activity_summary = 17;
 }
 
 message InvocationUsageRequest {
@@ -499,6 +529,7 @@ message ModelReferencePrice {
   NumericValue cached_input_micros = 3;
   NumericValue output_micros = 4;
   NumericValue cache_write_micros = 5;
+  optional bool hidden = 6;
 }
 
 message PricingCatalogCurrentResponse {
@@ -704,6 +735,8 @@ message CurrentWindow {
   optional int64 last_attempt_at_ms = 15;
   repeated CurrentExplanation explanations = 16;
   optional string limit_name = 17;
+  optional double display_remaining_percent = 18;
+  bool is_expired = 19;
 }
 
 message CurrentSource {
@@ -809,10 +842,19 @@ message PaidCreditPoint {
   bool unlimited = 3;
 }
 
+message QuotaDisplayPool {
+  string pool_key = 1;
+  string label = 2;
+  repeated string window_keys = 3;
+  optional string tightest_window_key = 4;
+}
+
 message QuotaCurrentResponse {
   ResponseMeta meta = 1;
   CurrentQuota current = 2;
   ProviderContext provider_context = 3;
+  repeated QuotaDisplayPool display_pools = 4;
+  optional string tightest_window_key = 5;
 }
 
 message QuotaPaceRequest {

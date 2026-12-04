@@ -8,18 +8,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/SisyphusSQ/codex-pulse/internal/platformfs"
 )
 
-func pinSourceDatabase(path string) (func(), error) {
-	info, err := os.Stat(path)
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() {
-		return nil, ErrCollector
-	}
-	return func() {}, nil
-}
+var pinSourceDatabase = platformfs.PinSourceDatabase
 
 func walkTranscriptFiles(ctx context.Context, root string, visit func(string, *os.File) error) (bool, error) {
 	info, err := os.Stat(root)

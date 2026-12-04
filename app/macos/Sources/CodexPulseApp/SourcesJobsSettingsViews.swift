@@ -13,6 +13,14 @@ struct SourcesJobsView: View {
     }
 
     @ObservedObject var model: AppModel
+    @ObservedObject private var sourcesJobsStore: SourcesJobsFeatureStore
+    @ObservedObject private var localStatusStore: LocalStatusFeatureStore
+
+    init(model: AppModel) {
+        self.model = model
+        self.sourcesJobsStore = model.sourcesJobsStore
+        self.localStatusStore = model.localStatusStore
+    }
     @State private var section: Section = .sources
 
     var body: some View {
@@ -442,6 +450,19 @@ struct RuntimeActionControl: View {
 struct SettingsView: View {
     @ObservedObject var model: AppModel
     @ObservedObject var loginItemSettings: LoginItemSettingsModel
+    @ObservedObject private var settingsStore: SettingsFeatureStore
+    @ObservedObject private var apiSubscriptionsStore: APISubscriptionsFeatureStore
+    @ObservedObject private var quotaUsageStore: QuotaUsageFeatureStore
+    @ObservedObject private var localStatusStore: LocalStatusFeatureStore
+
+    init(model: AppModel, loginItemSettings: LoginItemSettingsModel) {
+        self.model = model
+        self.loginItemSettings = loginItemSettings
+        self.settingsStore = model.settingsStore
+        self.apiSubscriptionsStore = model.apiSubscriptionsStore
+        self.quotaUsageStore = model.quotaUsageStore
+        self.localStatusStore = model.localStatusStore
+    }
     @State private var showsQuotaHistoryClearConfirmation = false
 
     var body: some View {

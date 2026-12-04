@@ -5,6 +5,14 @@ import SwiftUI
 
 struct QuotaUsageView: View {
     @ObservedObject var model: AppModel
+    @ObservedObject private var quotaUsageStore: QuotaUsageFeatureStore
+    @ObservedObject private var codexCardAccountStore: CodexAccountCardStore
+
+    init(model: AppModel) {
+        self.model = model
+        self.quotaUsageStore = model.quotaUsageStore
+        self.codexCardAccountStore = model.codexCardAccountStore
+    }
 
 	private var quotaPageTitle: String {
 		switch model.selectedProvider {
@@ -278,7 +286,7 @@ private struct QuotaContentView: View {
                     .foregroundStyle(.orange)
             }
             if provider == .agy {
-                let pools = AGYQuotaPoolResolver.groupPools(displayWindows.map(QuotaWindowPresentation.init))
+                let pools = AGYQuotaPoolResolver.groupPools(displayWindows.map(QuotaWindowPresentation.init), displayPools: response.displayPools)
                 ForEach(pools) { pool in
                     SectionCard(title: pool.displayName) {
                         LazyVGrid(
@@ -312,16 +320,10 @@ private struct QuotaContentView: View {
                         resetsAtMS: presentation.resetsAtMS,
                         resetRemainingMS: presentation.resetRemainingMS
                     )
-                    let progress = provider.usesOfficialPeriodRing
-                        ? QuotaProgressPresentation(
-                            usedPercent: window.hasUsedPercent ? window.usedPercent : nil,
-                            localization: localization
-                        )
-                        : QuotaProgressPresentation(
-                            remainingPercent: window.hasRemainingPercent
-                                ? window.remainingPercent : nil,
-                            localization: localization
-                        )
+                    let progress = QuotaProgressPresentation(
+                        remainingPercent: presentation.isExpired ? nil : presentation.displayRemainingPercent,
+                        localization: localization
+                    )
                     SectionCard(title: presentation.title) {
                         HStack(alignment: .firstTextBaseline) {
 							Text(quotaUsageLabel)
@@ -403,7 +405,7 @@ private struct QuotaContentView: View {
 			resetRemainingMS: window.resetRemainingMS
 		)
 		let progress = QuotaProgressPresentation(
-			remainingPercent: window.remainingPercent,
+			remainingPercent: window.isExpired ? nil : window.displayRemainingPercent,
 			localization: localization
 		)
 		return VStack(alignment: .leading, spacing: 8) {
@@ -448,7 +450,7 @@ private struct QuotaContentView: View {
 	}
 
 	private var quotaUsageLabel: String {
-		provider.usesOfficialPeriodRing ? "已使用" : "剩余"
+        AppLocalizationRegistry.shared.current.textValue("剩余")
 	}
 
     private func freshnessText(_ freshness: String) -> String {
@@ -512,34 +514,7 @@ private struct DatedTrendBucket: Identifiable {
 private struct UsageContentView: View {
     let response: Codexpulse_Core_V1_UsageCostResponse
     let preset: DateRangePreset
-	let provider: AgentProvider
-    @State private var selectedTrendDate: Date?
-
-    private var trendBuckets: [UsageModelTrendBucket] {
-        UsageModelTrendResolver.buckets(response)
-    }
-
-    private var chartPresentation: UsageTrendChartPresentation? {
-        UsageTrendChartPresentation(preset: preset, range: response.range)
-    }
-
-    private var datedTrendBuckets: [DatedTrendBucket] {
-        trendBuckets.compactMap { bucket in
-            guard let startAtMS = bucket.startAtMS else { return nil }
-            return DatedTrendBucket(
-                bucket: bucket,
-                date: Date(timeIntervalSince1970: TimeInterval(startAtMS) / 1_000)
-            )
-        }
-    }
-
-    private var selectedTrendBucket: UsageModelTrendBucket? {
-        guard let selectedTrendDate else { return nil }
-        return datedTrendBuckets.min {
-            abs($0.date.timeIntervalSince(selectedTrendDate))
-                < abs($1.date.timeIntervalSince(selectedTrendDate))
-        }?.bucket
-    }
+    let provider: AgentProvider
 
 	private func estimatedCostCaption(_ value: Codexpulse_Core_V1_NumericValue) -> String {
 		switch provider {
@@ -633,116 +608,7 @@ private struct UsageContentView: View {
                     Divider()
                 }
             }
-            SectionCard(title: chartPresentation?.sectionTitle ?? "用量趋势") {
-                if datedTrendBuckets.isEmpty {
-                    Text("当前范围没有趋势点。")
-                        .foregroundStyle(.secondary)
-                } else if let chartPresentation {
-                    Chart {
-                        ForEach(datedTrendBuckets) { datedBucket in
-                            ForEach(datedBucket.bucket.segments) { segment in
-                                BarMark(
-                                    x: .value("时间", datedBucket.date),
-                                    y: .value("Token", segment.tokens),
-                                    width: .fixed(preset == .sevenDays ? 96 : 24)
-                                )
-                                .foregroundStyle(by: .value("模型", segment.modelName))
-                                .cornerRadius(3)
-                                .accessibilityLabel(
-                                    "\(chartPresentation.detailText(for: datedBucket.date)) · \(segment.modelName)"
-                                )
-                                .accessibilityValue(
-                                    TokenQuantityFormatter.stringWithUnit(segment.tokens)
-                                )
-                            }
-                        }
-                        if let selected = selectedTrendBucket,
-                           let startAtMS = selected.startAtMS
-                        {
-                            RuleMark(
-                                x: .value(
-                                    "选中时间",
-                                    Date(timeIntervalSince1970: TimeInterval(startAtMS) / 1_000)
-                                )
-                            )
-                            .foregroundStyle(Color.secondary.opacity(0.55))
-                            .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
-                            .annotation(
-                                position: .top,
-                                alignment: .leading,
-                                spacing: 8,
-                                overflowResolution: .init(x: .fit(to: .chart), y: .disabled)
-                            ) {
-                                selectedTrendDetail(selected, chartPresentation: chartPresentation)
-                            }
-                        }
-                    }
-                    .chartXScale(domain: chartPresentation.domain)
-                    .chartYAxis {
-                        AxisMarks(position: .trailing) { value in
-                            AxisGridLine().foregroundStyle(.quaternary)
-                            AxisValueLabel {
-                                if let value = value.as(Int64.self) {
-                                    Text(TokenQuantityFormatter.compactString(value))
-                                }
-                            }
-                        }
-                    }
-                    .chartXAxis {
-                        AxisMarks(values: chartPresentation.axisTicks) { value in
-                            AxisGridLine().foregroundStyle(.quaternary)
-                            AxisTick()
-                            switch chartPresentation.granularity {
-                            case .hour:
-                                AxisValueLabel(
-                                    format: .dateTime.hour().minute(),
-                                    anchor: .top
-                                )
-                            case .day:
-                                AxisValueLabel(
-                                    format: .dateTime.month().day(),
-                                    anchor: .top
-                                )
-                            }
-                        }
-                    }
-                    .chartLegend(position: .bottom, alignment: .leading, spacing: 12)
-                    .chartXSelection(value: $selectedTrendDate)
-                    .chartOverlay { proxy in
-                        GeometryReader { geometry in
-                            Rectangle()
-                                .fill(.clear)
-                                .contentShape(Rectangle())
-                                .onContinuousHover { phase in
-                                    switch phase {
-                                    case .active(let location):
-                                        guard let plotFrame = proxy.plotFrame else {
-                                            selectedTrendDate = nil
-                                            return
-                                        }
-                                        let plotRect = geometry[plotFrame]
-                                        guard plotRect.contains(location) else {
-                                            selectedTrendDate = nil
-                                            return
-                                        }
-                                        selectedTrendDate = proxy.value(
-                                            atX: location.x - plotRect.origin.x,
-                                            as: Date.self
-                                        )
-                                    case .ended:
-                                        selectedTrendDate = nil
-                                    }
-                                }
-                        }
-                    }
-                    .frame(height: 220)
-                    .onChange(of: response.range.startAtMs) { _, _ in selectedTrendDate = nil }
-                    .onChange(of: response.range.endAtMs) { _, _ in selectedTrendDate = nil }
-                } else {
-                    Text("趋势时间范围不可用。")
-                        .foregroundStyle(.secondary)
-                }
-            }
+            UsageTrendView(response: response, preset: preset)
             if (provider == .codex || provider == .agy), !response.unpricedReasons.isEmpty {
                 SectionCard(title: "未计价原因") {
                     ForEach(response.unpricedReasons, id: \.reason) { reason in
@@ -754,13 +620,151 @@ private struct UsageContentView: View {
     }
 
     private var agyCacheHitRateText: String {
-        guard response.totals.inputTokens.hasValue,
-              response.totals.cachedInputTokens.hasValue,
-              response.totals.inputTokens.value > 0,
-              response.totals.cachedInputTokens.value >= 0
-        else { return "--" }
-        let pct = min(max(Double(response.totals.cachedInputTokens.value) / Double(response.totals.inputTokens.value) * 100, 0), 100)
-        return AppLocalizationRegistry.shared.current.percent(pct, fractionDigits: 1)
+        guard let rate = SessionCacheHitRatePresentation.usagePercent(response) else { return "--" }
+        return AppLocalizationRegistry.shared.current.percent(rate, fractionDigits: 1)
+    }
+}
+
+private struct UsageTrendView: View {
+    let preset: DateRangePreset
+    let range: Codexpulse_Core_V1_UTCTimeRange
+    @State private var selectedTrendDate: Date?
+
+    private let chartPresentation: UsageTrendChartPresentation?
+    private let datedTrendBuckets: [DatedTrendBucket]
+
+    init(response: Codexpulse_Core_V1_UsageCostResponse, preset: DateRangePreset) {
+        self.range = response.range
+        self.preset = preset
+        self.chartPresentation = UsageTrendChartPresentation(preset: preset, range: response.range)
+        self.datedTrendBuckets = UsageModelTrendResolver.buckets(response).compactMap { bucket in
+            guard let startAtMS = bucket.startAtMS else { return nil }
+            return DatedTrendBucket(
+                bucket: bucket,
+                date: Date(timeIntervalSince1970: TimeInterval(startAtMS) / 1_000)
+            )
+        }
+    }
+
+    private var selectedTrendBucket: UsageModelTrendBucket? {
+        guard let selectedTrendDate else { return nil }
+        return datedTrendBuckets.min {
+            abs($0.date.timeIntervalSince(selectedTrendDate))
+                < abs($1.date.timeIntervalSince(selectedTrendDate))
+        }?.bucket
+    }
+
+    var body: some View {
+        SectionCard(title: chartPresentation?.sectionTitle ?? "用量趋势") {
+            if datedTrendBuckets.isEmpty {
+                Text("当前范围没有趋势点。")
+                    .foregroundStyle(.secondary)
+            } else if let chartPresentation {
+                Chart {
+                    ForEach(datedTrendBuckets) { datedBucket in
+                        ForEach(datedBucket.bucket.segments) { segment in
+                            BarMark(
+                                x: .value("时间", datedBucket.date),
+                                y: .value("Token", segment.tokens),
+                                width: .fixed(preset == .sevenDays ? 96 : 24)
+                            )
+                            .foregroundStyle(by: .value("模型", segment.modelName))
+                            .cornerRadius(3)
+                            .accessibilityLabel(
+                                "\(chartPresentation.detailText(for: datedBucket.date)) · \(segment.modelName)"
+                            )
+                            .accessibilityValue(
+                                TokenQuantityFormatter.stringWithUnit(segment.tokens)
+                            )
+                        }
+                    }
+                    if let selected = selectedTrendBucket,
+                       let startAtMS = selected.startAtMS
+                    {
+                        RuleMark(
+                            x: .value(
+                                "选中时间",
+                                Date(timeIntervalSince1970: TimeInterval(startAtMS) / 1_000)
+                            )
+                        )
+                        .foregroundStyle(Color.secondary.opacity(0.55))
+                        .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
+                        .annotation(
+                            position: .top,
+                            alignment: .leading,
+                            spacing: 8,
+                            overflowResolution: .init(x: .fit(to: .chart), y: .disabled)
+                        ) {
+                            selectedTrendDetail(selected, chartPresentation: chartPresentation)
+                        }
+                    }
+                }
+                .chartXScale(domain: chartPresentation.domain)
+                .chartYAxis {
+                    AxisMarks(position: .trailing) { value in
+                        AxisGridLine().foregroundStyle(.quaternary)
+                        AxisValueLabel {
+                            if let value = value.as(Int64.self) {
+                                Text(TokenQuantityFormatter.compactString(value))
+                            }
+                        }
+                    }
+                }
+                .chartXAxis {
+                    AxisMarks(values: chartPresentation.axisTicks) { value in
+                        AxisGridLine().foregroundStyle(.quaternary)
+                        AxisTick()
+                        switch chartPresentation.granularity {
+                        case .hour:
+                            AxisValueLabel(
+                                format: .dateTime.hour().minute(),
+                                anchor: .top
+                            )
+                        case .day:
+                            AxisValueLabel(
+                                format: .dateTime.month().day(),
+                                anchor: .top
+                            )
+                        }
+                    }
+                }
+                .chartLegend(position: .bottom, alignment: .leading, spacing: 12)
+                .chartXSelection(value: $selectedTrendDate)
+                .chartOverlay { proxy in
+                    GeometryReader { geometry in
+                        Rectangle()
+                            .fill(.clear)
+                            .contentShape(Rectangle())
+                            .onContinuousHover { phase in
+                                switch phase {
+                                case .active(let location):
+                                    guard let plotFrame = proxy.plotFrame else {
+                                        selectedTrendDate = nil
+                                        return
+                                    }
+                                    let plotRect = geometry[plotFrame]
+                                    guard plotRect.contains(location) else {
+                                        selectedTrendDate = nil
+                                        return
+                                    }
+                                    selectedTrendDate = proxy.value(
+                                        atX: location.x - plotRect.origin.x,
+                                        as: Date.self
+                                    )
+                                case .ended:
+                                    selectedTrendDate = nil
+                                }
+                            }
+                    }
+                }
+                .frame(height: 220)
+                .onChange(of: range.startAtMs) { _, _ in selectedTrendDate = nil }
+                .onChange(of: range.endAtMs) { _, _ in selectedTrendDate = nil }
+            } else {
+                Text("趋势时间范围不可用。")
+                    .foregroundStyle(.secondary)
+            }
+        }
     }
 
     private func selectedTrendDetail(
@@ -828,7 +832,7 @@ private struct PricingCatalogView: View {
 
     private var rows: [ReferencePriceTableRow] {
         response.items
-			.filter { usesPublishedCatalog || ReferencePriceFormatter.shouldDisplay(modelID: $0.modelID) }
+			.filter { ReferencePriceFormatter.shouldDisplay($0, usesPublishedCatalog: usesPublishedCatalog) }
             .sorted { $0.modelID < $1.modelID }
             .map { ReferencePriceTableRow(item: $0, currency: response.currency) }
     }
@@ -980,6 +984,12 @@ private struct ReferencePriceTableRow: Identifiable {
 
 struct LocalStatusView: View {
     @ObservedObject var model: AppModel
+    @ObservedObject private var localStatusStore: LocalStatusFeatureStore
+
+    init(model: AppModel) {
+        self.model = model
+        self.localStatusStore = model.localStatusStore
+    }
 
     var body: some View {
         ScrollView {

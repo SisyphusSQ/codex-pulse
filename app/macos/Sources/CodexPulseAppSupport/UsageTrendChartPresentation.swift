@@ -102,13 +102,15 @@ public struct UsageTrendChartPresentation: Sendable {
 
     private func formatted(_ date: Date, format: String) -> String {
         let localization = AppLocalizationRegistry.shared.current
-        let formatter = DateFormatter()
-        formatter.locale = localization.locale
-        formatter.calendar = Calendar(identifier: .gregorian)
-        formatter.timeZone = reportingTimeZone
-        formatter.dateFormat = localization.language == .englishUS
+        let resolvedFormat = localization.language == .englishUS
             ? format.replacingOccurrences(of: "yyyy年M月d日", with: "MMM d, yyyy")
             : format
-        return formatter.string(from: date)
+        return FormatterPool.shared.formatDate(
+            date,
+            format: resolvedFormat,
+            locale: localization.locale,
+            timeZone: reportingTimeZone,
+            gregorian: true
+        )
     }
 }

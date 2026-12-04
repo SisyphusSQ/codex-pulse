@@ -4,67 +4,15 @@ package cursorprovider
 
 import (
 	"context"
-	"errors"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 
-	"golang.org/x/sys/windows"
-
 	"github.com/SisyphusSQ/codex-pulse/internal/platformfs"
 )
 
-// Keep the directory and existing SQLite files non-replaceable for the read
-// transaction, while retaining write sharing for Cursor's WAL writer.
-func pinSourceDatabase(path string) (func(), error) {
-	if !filepath.IsAbs(path) || strings.Contains(filepath.Base(path), ":") {
-		return nil, platformfs.ErrUnsafe
-	}
-	root, err := platformfs.OpenReadRoot(filepath.Dir(path))
-	if err != nil {
-		return nil, err
-	}
-	var files []*os.File
-	release := func() {
-		for _, file := range files {
-			_ = file.Close()
-		}
-		files = nil
-		_ = root.Close()
-	}
-	for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
-		name := filepath.Clean(path + suffix)
-		if !strings.HasPrefix(name, `\\?\`) {
-			if strings.HasPrefix(name, `\\`) {
-				name = `\\?\UNC\` + name[2:]
-			} else {
-				name = `\\?\` + name
-			}
-		}
-		wide, err := windows.UTF16PtrFromString(name)
-		if err != nil {
-			release()
-			return nil, platformfs.ErrUnsafe
-		}
-		handle, err := windows.CreateFile(wide, windows.GENERIC_READ, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
-		if err != nil {
-			if suffix != "" && errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
-				continue
-			}
-			release()
-			return nil, err
-		}
-		file := os.NewFile(uintptr(handle), path+suffix)
-		files = append(files, file)
-		info, err := platformfs.InspectHandle(handle)
-		if err != nil || info.Attributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0 {
-			release()
-			return nil, platformfs.ErrUnsafe
-		}
-	}
-	return release, nil
-}
+var pinSourceDatabase = platformfs.PinSourceDatabase
 
 func walkTranscriptFiles(ctx context.Context, path string, visit func(string, *os.File) error) (bool, error) {
 	root, err := platformfs.OpenReadRoot(path)

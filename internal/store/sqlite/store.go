@@ -413,12 +413,14 @@ func (store *Store) executeWrite(job writeJob) (returnErr error) {
 		}
 	}()
 
-	gormTransaction, err := openGORM(transaction)
-	if err != nil {
-		_ = transaction.Rollback()
-		return classifyError("bind GORM transaction", err)
-	}
-	if err := job.write(job.ctx, gormTransaction.WithContext(job.ctx)); err != nil {
+	borrowed := borrowedTransaction{Tx: transaction}
+	gormTransaction := store.writer.Session(&gorm.Session{
+		Context: job.ctx,
+		NewDB:   true,
+	})
+	gormTransaction.Config.ConnPool = borrowed
+	gormTransaction.Statement.ConnPool = borrowed
+	if err := job.write(job.ctx, gormTransaction); err != nil {
 		if contextErr := job.ctx.Err(); contextErr != nil {
 			err = errors.Join(contextErr, err)
 		}

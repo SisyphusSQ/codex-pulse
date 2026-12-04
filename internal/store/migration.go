@@ -59,7 +59,8 @@ const (
 	applicationSchemaV38Version = 38
 	applicationSchemaV39Version = 39
 	applicationSchemaV40Version = 40
-	applicationSchemaVersion    = applicationSchemaV40Version
+	applicationSchemaV41Version = 41
+	applicationSchemaVersion    = applicationSchemaV41Version
 )
 
 // ApplicationSchemaVersion 返回当前二进制支持的 schema，不访问数据库。
@@ -103,9 +104,8 @@ type migrationDefinition struct {
 
 var applicationMigrations = []migrationDefinition{
 	{
-		version:  applicationSchemaV1Version,
-		name:     "initial-application-schema",
-		checksum: applicationSchemaV1Checksum(),
+		version: applicationSchemaV1Version,
+		name:    "initial-application-schema",
 		apply: func(ctx context.Context, transaction *gorm.DB) error {
 			if err := ensureApplicationSchemaV1(ctx, transaction); err != nil {
 				return err
@@ -114,17 +114,15 @@ var applicationMigrations = []migrationDefinition{
 		},
 	},
 	{
-		version:  applicationSchemaV2Version,
-		name:     "retention-query-indexes",
-		checksum: applicationSchemaV2Checksum(),
+		version: applicationSchemaV2Version,
+		name:    "retention-query-indexes",
 		apply: func(ctx context.Context, transaction *gorm.DB) error {
 			return storeschema.EnsureObjects(ctx, transaction, storeretention.SchemaObjects())
 		},
 	},
 	{
-		version:  applicationSchemaV3Version,
-		name:     "incremental-ingest-checkpoints",
-		checksum: applicationSchemaV3Checksum(),
+		version: applicationSchemaV3Version,
+		name:    "incremental-ingest-checkpoints",
 		apply: func(ctx context.Context, transaction *gorm.DB) error {
 			if err := rebuildTurnTablesForV3(ctx, transaction); err != nil {
 				return err
@@ -133,9 +131,8 @@ var applicationMigrations = []migrationDefinition{
 		},
 	},
 	{
-		version:  applicationSchemaV4Version,
-		name:     "session-project-model-attribution",
-		checksum: applicationSchemaV4Checksum(),
+		version: applicationSchemaV4Version,
+		name:    "session-project-model-attribution",
 		apply: func(ctx context.Context, transaction *gorm.DB) error {
 			if err := storeschema.EnsureObjects(ctx, transaction, attributionSchemaObjects); err != nil {
 				return err
@@ -145,57 +142,50 @@ var applicationMigrations = []migrationDefinition{
 		},
 	},
 	{
-		version:  applicationSchemaV5Version,
-		name:     "pricing-cost-daily-rollup",
-		checksum: applicationSchemaV5Checksum(),
+		version: applicationSchemaV5Version,
+		name:    "pricing-cost-daily-rollup",
 		apply: func(ctx context.Context, transaction *gorm.DB) error {
 			return storeschema.EnsureObjects(ctx, transaction, costSchemaObjects)
 		},
 	},
 	{
-		version:  applicationSchemaV6Version,
-		name:     "bootstrap-plan-and-job-facts",
-		checksum: applicationSchemaV6Checksum(),
+		version: applicationSchemaV6Version,
+		name:    "bootstrap-plan-and-job-facts",
 		apply: func(ctx context.Context, transaction *gorm.DB) error {
 			return storeschema.EnsureObjects(ctx, transaction, bootstrapSchemaObjects)
 		},
 	},
 	{
-		version:  applicationSchemaV7Version,
-		name:     "live-backfill-scheduler",
-		checksum: applicationSchemaV7Checksum(),
+		version: applicationSchemaV7Version,
+		name:    "live-backfill-scheduler",
 		apply: func(ctx context.Context, transaction *gorm.DB) error {
 			return storeschema.EnsureObjects(ctx, transaction, schedulerSchemaObjects)
 		},
 	},
 	{
-		version:  applicationSchemaV8Version,
-		name:     "scheduler-lifecycle-and-retry",
-		checksum: applicationSchemaV8Checksum(),
+		version: applicationSchemaV8Version,
+		name:    "scheduler-lifecycle-and-retry",
 		apply: func(ctx context.Context, transaction *gorm.DB) error {
 			return storeschema.EnsureObjects(ctx, transaction, lifecycleSchemaObjects)
 		},
 	},
 	{
-		version:  applicationSchemaV9Version,
-		name:     "local-jsonl-quota-observations",
-		checksum: applicationSchemaV9Checksum(),
+		version: applicationSchemaV9Version,
+		name:    "local-jsonl-quota-observations",
 		apply: func(ctx context.Context, transaction *gorm.DB) error {
 			return storeschema.EnsureObjects(ctx, transaction, quotaSchemaObjects)
 		},
 	},
 	{
-		version:  applicationSchemaV10Version,
-		name:     "online-source-failure-metrics",
-		checksum: applicationSchemaV10Checksum(),
+		version: applicationSchemaV10Version,
+		name:    "online-source-failure-metrics",
 		apply: func(ctx context.Context, transaction *gorm.DB) error {
 			return addSourceFailureColumns(ctx, transaction, len(sourceFailureMigrationColumns))
 		},
 	},
 	{
-		version:  applicationSchemaV11Version,
-		name:     "quota-window-arbitration-projection",
-		checksum: applicationSchemaV11Checksum(),
+		version: applicationSchemaV11Version,
+		name:    "quota-window-arbitration-projection",
 		apply: func(ctx context.Context, transaction *gorm.DB) error {
 			if err := storeschema.EnsureObjects(ctx, transaction, quotaProjectionSchemaObjects); err != nil {
 				return err
@@ -204,17 +194,15 @@ var applicationMigrations = []migrationDefinition{
 		},
 	},
 	{
-		version:  applicationSchemaV12Version,
-		name:     "reset-credits-and-quota-scheduling",
-		checksum: applicationSchemaV12Checksum(),
+		version: applicationSchemaV12Version,
+		name:    "reset-credits-and-quota-scheduling",
 		apply: func(ctx context.Context, transaction *gorm.DB) error {
 			return storeschema.EnsureObjects(ctx, transaction, quotaScheduleSchemaObjects)
 		},
 	},
 	{
-		version:  applicationSchemaV13Version,
-		name:     "app-runtime-metrics",
-		checksum: applicationSchemaV13Checksum(),
+		version: applicationSchemaV13Version,
+		name:    "app-runtime-metrics",
 		apply: func(ctx context.Context, transaction *gorm.DB) error {
 			if err := addMetricsMigrationColumns(ctx, transaction); err != nil {
 				return err
@@ -226,73 +214,67 @@ var applicationMigrations = []migrationDefinition{
 		},
 	},
 	{
-		version:  applicationSchemaV14Version,
-		name:     "health-evaluator-events",
-		checksum: applicationSchemaV14Checksum(),
-		apply:    rebuildHealthEventsForV14,
+		version: applicationSchemaV14Version,
+		name:    "health-evaluator-events",
+		apply:   rebuildHealthEventsForV14,
 	},
 	{
-		version:  applicationSchemaV15Version,
-		name:     "quota-projection-performance-index",
-		checksum: applicationSchemaV15Checksum(),
+		version: applicationSchemaV15Version,
+		name:    "quota-projection-performance-index",
 		apply: func(ctx context.Context, transaction *gorm.DB) error {
 			return storeschema.EnsureObjects(ctx, transaction, quotaPerformanceSchemaObjects)
 		},
 	},
 	{
-		version:  applicationSchemaV16Version,
-		name:     "lightweight-session-token-index",
-		checksum: applicationSchemaV16Checksum(),
+		version: applicationSchemaV16Version,
+		name:    "lightweight-session-token-index",
 		apply: func(ctx context.Context, transaction *gorm.DB) error {
 			return storeschema.EnsureObjects(ctx, transaction, storelight.SchemaObjects())
 		},
 	},
 	{
-		version:  applicationSchemaV17Version,
-		name:     "lightweight-model-attribution",
-		checksum: applicationSchemaV17Checksum(),
-		apply:    addLightModelAttributionColumns,
+		version: applicationSchemaV17Version,
+		name:    "lightweight-model-attribution",
+		apply: func(ctx context.Context, transaction *gorm.DB) error {
+			return addMigrationColumns(ctx, transaction, "light model", lightModelMigrationColumns)
+		},
 	},
 	{
-		version:  applicationSchemaV18Version,
-		name:     "project-identity-rule-v2",
-		checksum: applicationSchemaV18Checksum(),
-		apply:    migrateProjectIdentityRuleV2,
+		version: applicationSchemaV18Version,
+		name:    "project-identity-rule-v2",
+		apply:   migrateProjectIdentityRuleV2,
 	},
 	{
-		version:  applicationSchemaV19Version,
-		name:     "quota-limit-display-name",
-		checksum: applicationSchemaV19Checksum(),
-		apply:    addQuotaLimitNameColumn,
+		version: applicationSchemaV19Version,
+		name:    "quota-limit-display-name",
+		apply: func(ctx context.Context, transaction *gorm.DB) error {
+			return addMigrationColumns(ctx, transaction, "quota limit name", quotaLimitNameMigrationColumns)
+		},
 	},
 	{
-		version:  applicationSchemaV20Version,
-		name:     "lightweight-tool-skill-invocations",
-		checksum: applicationSchemaV20Checksum(),
+		version: applicationSchemaV20Version,
+		name:    "lightweight-tool-skill-invocations",
 		apply: func(ctx context.Context, transaction *gorm.DB) error {
 			return storeschema.EnsureObjects(ctx, transaction, storelight.InvocationSchemaObjects())
 		},
 	},
 	{
-		version:  applicationSchemaV21Version,
-		name:     "lightweight-token-usage-summary-index",
-		checksum: applicationSchemaV21Checksum(),
+		version: applicationSchemaV21Version,
+		name:    "lightweight-token-usage-summary-index",
 		apply: func(ctx context.Context, transaction *gorm.DB) error {
 			return storeschema.EnsureObjects(ctx, transaction, storelight.UsageSummarySchemaObjects())
 		},
 	},
 	{
-		version:  applicationSchemaV22Version,
-		name:     "cursor-provider-snapshots",
-		checksum: applicationSchemaV22Checksum(),
+		version: applicationSchemaV22Version,
+		name:    "cursor-provider-snapshots",
 		apply: func(ctx context.Context, transaction *gorm.DB) error {
 			return storeschema.EnsureObjects(ctx, transaction, cursorProviderSchemaObjects)
 		},
 	},
 	{
-		version:  applicationSchemaV23Version,
-		name:     "cursor-dashboard-snapshots",
-		checksum: applicationSchemaV23Checksum(),
+		version: applicationSchemaV23Version,
+		name:    "cursor-dashboard-snapshots",
 		apply: func(ctx context.Context, transaction *gorm.DB) error {
 			if err := migrateCursorProviderSourcesForV23(ctx, transaction); err != nil {
 				return err
@@ -301,103 +283,142 @@ var applicationMigrations = []migrationDefinition{
 		},
 	},
 	{
-		version:  applicationSchemaV24Version,
-		name:     "cursor-dashboard-billing-summary",
-		checksum: applicationSchemaV24Checksum(),
-		apply:    migrateCursorDashboardBillingForV24,
+		version: applicationSchemaV24Version,
+		name:    "cursor-dashboard-billing-summary",
+		apply:   migrateCursorDashboardBillingForV24,
 	},
 	{
-		version:  applicationSchemaV25Version,
-		name:     "cursor-session-presentation-metadata",
-		checksum: applicationSchemaV25Checksum(),
-		apply:    addCursorSessionMetadataColumns,
+		version: applicationSchemaV25Version,
+		name:    "cursor-session-presentation-metadata",
+		apply: func(ctx context.Context, transaction *gorm.DB) error {
+			return addMigrationColumns(ctx, transaction, "cursor session metadata", cursorSessionMetadataMigrationColumns)
+		},
 	},
 	{
-		version:  applicationSchemaV26Version,
-		name:     "cursor-dashboard-quota-history",
-		checksum: applicationSchemaV26Checksum(),
+		version: applicationSchemaV26Version,
+		name:    "cursor-dashboard-quota-history",
 		apply: func(ctx context.Context, transaction *gorm.DB) error {
 			return storeschema.EnsureObjects(ctx, transaction, cursorDashboardQuotaV26SchemaObjects)
 		},
 	},
 	{
-		version:  applicationSchemaV27Version,
-		name:     "grok-independent-provider",
-		checksum: applicationSchemaV27Checksum(),
-		apply:    migrateGrokProviderForV27,
+		version: applicationSchemaV27Version,
+		name:    "grok-independent-provider",
+		apply:   migrateGrokProviderForV27,
 	},
 	{
-		version:  applicationSchemaV28Version,
-		name:     "api-subscription-balance-history",
-		checksum: applicationSchemaV28Checksum(),
+		version: applicationSchemaV28Version,
+		name:    "api-subscription-balance-history",
 		apply: func(ctx context.Context, transaction *gorm.DB) error {
 			return storeschema.EnsureObjects(ctx, transaction, apiSubscriptionSchemaObjects)
 		},
 	},
 	{
-		version:  applicationSchemaV29Version,
-		name:     "api-subscription-quota-history",
-		checksum: applicationSchemaV29Checksum(),
+		version: applicationSchemaV29Version,
+		name:    "api-subscription-quota-history",
 		apply: func(ctx context.Context, transaction *gorm.DB) error {
 			return storeschema.EnsureObjects(ctx, transaction, apiSubscriptionQuotaSchemaObjects)
 		},
 	},
 	{
-		version:  applicationSchemaV30Version,
-		name:     "cursor-dashboard-grok-bot-quota",
-		checksum: applicationSchemaV30Checksum(),
-		apply:    migrateCursorDashboardGrokBotQuotaForV30,
+		version: applicationSchemaV30Version,
+		name:    "cursor-dashboard-grok-bot-quota",
+		apply:   migrateCursorDashboardGrokBotQuotaForV30,
 	},
 	{
-		version:  applicationSchemaV31Version,
-		name:     "lightweight-token-counter-epochs",
-		checksum: applicationSchemaV31Checksum(),
-		apply:    addLightTokenCounterCheckpointColumns,
+		version: applicationSchemaV31Version,
+		name:    "lightweight-token-counter-epochs",
+		apply: func(ctx context.Context, transaction *gorm.DB) error {
+			return addMigrationColumns(ctx, transaction, "light token counter checkpoint", lightTokenCounterCheckpointMigrationColumns)
+		},
 	},
 	{
-		version:  applicationSchemaV32Version,
-		name:     codexAccountBindingMigrationName,
-		checksum: applicationSchemaV32Checksum(),
-		apply:    migrateCodexAccountBindingForV32,
+		version: applicationSchemaV32Version,
+		name:    codexAccountBindingMigrationName,
+		apply:   migrateCodexAccountBindingForV32,
 	},
 	{
-		version:  applicationSchemaV33Version,
-		name:     codexSubscriptionAccountsMigrationName,
-		checksum: applicationSchemaV33Checksum(),
-		apply:    migrateCodexSubscriptionAccountsForV33,
+		version: applicationSchemaV33Version,
+		name:    codexSubscriptionAccountsMigrationName,
+		apply:   migrateCodexSubscriptionAccountsForV33,
 	},
 	{
-		version:  applicationSchemaV34Version,
-		name:     quotaHistoryAssociationMigrationName,
-		checksum: applicationSchemaV34Checksum(),
-		apply:    migrateQuotaHistoryAssociationForV34,
+		version: applicationSchemaV34Version,
+		name:    quotaHistoryAssociationMigrationName,
+		apply:   migrateQuotaHistoryAssociationForV34,
 	},
 	{
-		version:  applicationSchemaV35Version,
-		name:     "lightweight-session-throughput",
-		checksum: applicationSchemaV35Checksum(),
+		version: applicationSchemaV35Version,
+		name:    "lightweight-session-throughput",
 		apply: func(ctx context.Context, transaction *gorm.DB) error {
 			return storeschema.EnsureObjects(ctx, transaction, storelight.ThroughputSchemaObjects())
 		},
 	},
-	{version: applicationSchemaV36Version, name: "dsh-local-facts", checksum: applicationSchemaV36Checksum(), apply: migrateDSHForV36},
-	{version: applicationSchemaV37Version, name: "dsh-session-titles", checksum: applicationSchemaV37Checksum(), apply: migrateDSHTitlesForV37},
-	{version: applicationSchemaV38Version, name: "quota-refresh-server-fence", checksum: applicationSchemaV38Checksum(), apply: migrateQuotaRefreshFenceForV38},
-	{version: applicationSchemaV39Version, name: "codex-paid-credits", checksum: applicationSchemaV39Checksum(), apply: func(ctx context.Context, transaction *gorm.DB) error {
+	{version: applicationSchemaV36Version, name: "dsh-local-facts", apply: migrateDSHForV36},
+	{version: applicationSchemaV37Version, name: "dsh-session-titles", apply: migrateDSHTitlesForV37},
+	{version: applicationSchemaV38Version, name: "quota-refresh-server-fence", apply: migrateQuotaRefreshFenceForV38},
+	{version: applicationSchemaV39Version, name: "codex-paid-credits", apply: func(ctx context.Context, transaction *gorm.DB) error {
 		return storeschema.EnsureObjects(ctx, transaction, paidCreditSchemaObjects)
 	}},
-	{version: applicationSchemaV40Version, name: "agy-local-facts", checksum: applicationSchemaV40Checksum(), apply: migrateAGYForV40},
+	{version: applicationSchemaV40Version, name: "agy-local-facts", apply: migrateAGYForV40},
+	{version: applicationSchemaV41Version, name: "light-token-index-and-append-stage", apply: migrateLightIndexForV41},
 }
 
-type sourceFailureMigrationColumn struct {
+func init() {
+	for index := range applicationMigrations {
+		applicationMigrations[index].checksum = applicationSchemaChecksum(applicationMigrations[index].version)
+	}
+}
+
+type columnMigration struct {
 	model      any
 	field      string
 	table      string
 	column     string
 	definition string
+	rawDDL     bool
 }
 
-var sourceFailureMigrationColumns = []sourceFailureMigrationColumn{
+func addMigrationColumns(
+	ctx context.Context,
+	transaction *gorm.DB,
+	label string,
+	columns []columnMigration,
+) error {
+	if transaction == nil {
+		return fmt.Errorf("%w: invalid %s migration database", ErrMigrationContract, label)
+	}
+	database := transaction.WithContext(ctx)
+	for _, column := range columns {
+		if database.Migrator().HasColumn(column.model, column.column) {
+			continue
+		}
+		var err error
+		if column.rawDDL {
+			statement := "ALTER TABLE " + column.table + " ADD COLUMN `" + column.column + "` " + column.definition
+			err = database.Exec(statement).Error
+		} else {
+			err = database.Migrator().AddColumn(column.model, column.field)
+		}
+		if err != nil {
+			return fmt.Errorf("%w: add %s.%s: %v", ErrMigrationContract, column.table, column.column, err)
+		}
+	}
+	return nil
+}
+
+func verifyMigrationColumns(transaction *gorm.DB, columnGroups ...[]columnMigration) error {
+	for _, columns := range columnGroups {
+		for _, column := range columns {
+			if !transaction.Migrator().HasColumn(column.model, column.column) {
+				return fmt.Errorf("%w: missing column %s.%s", storeschema.ErrContract, column.table, column.column)
+			}
+		}
+	}
+	return nil
+}
+
+var sourceFailureMigrationColumns = []columnMigration{
 	{
 		model: &sourceStateModel{}, field: "LastFailureCode", table: "source_state", column: "last_failure_code",
 		definition: "TEXT CHECK nullable allowlisted source failure code",
@@ -421,58 +442,24 @@ var sourceFailureMigrationColumns = []sourceFailureMigrationColumn{
 }
 
 func addSourceFailureColumns(ctx context.Context, transaction *gorm.DB, limit int) error {
-	if transaction == nil || limit < 0 || limit > len(sourceFailureMigrationColumns) {
+	if limit < 0 || limit > len(sourceFailureMigrationColumns) {
 		return fmt.Errorf("%w: invalid source failure migration boundary", ErrMigrationContract)
 	}
-	database := transaction.WithContext(ctx)
-	for _, column := range sourceFailureMigrationColumns[:limit] {
-		if database.Migrator().HasColumn(column.model, column.column) {
-			continue
-		}
-		if err := database.Migrator().AddColumn(column.model, column.field); err != nil {
-			return fmt.Errorf("%w: add %s.%s: %v", ErrMigrationContract, column.table, column.column, err)
-		}
-	}
-	return nil
+	return addMigrationColumns(ctx, transaction, "source failure", sourceFailureMigrationColumns[:limit])
 }
 
 func verifySourceFailureColumns(transaction *gorm.DB) error {
-	for _, column := range sourceFailureMigrationColumns {
-		if !transaction.Migrator().HasColumn(column.model, column.column) {
-			return fmt.Errorf("%w: missing column %s.%s", storeschema.ErrContract, column.table, column.column)
-		}
-	}
-	return nil
+	return verifyMigrationColumns(transaction, sourceFailureMigrationColumns)
 }
 
-type metricsMigrationColumn struct {
-	model      any
-	field      string
-	table      string
-	column     string
-	definition string
-}
-
-var metricsMigrationColumns = []metricsMigrationColumn{{
+var metricsMigrationColumns = []columnMigration{{
 	model: &jobRunModel{}, field: "ResumeConsumedByJobID", table: "job_runs",
 	column:     "resume_consumed_by_job_id",
 	definition: "TEXT CHECK nullable or interrupted parent consumed by one distinct job ID",
 }}
 
 func addMetricsMigrationColumns(ctx context.Context, transaction *gorm.DB) error {
-	if transaction == nil {
-		return fmt.Errorf("%w: invalid metrics migration database", ErrMigrationContract)
-	}
-	database := transaction.WithContext(ctx)
-	for _, column := range metricsMigrationColumns {
-		if database.Migrator().HasColumn(column.model, column.column) {
-			continue
-		}
-		if err := database.Migrator().AddColumn(column.model, column.field); err != nil {
-			return fmt.Errorf("%w: add %s.%s: %v", ErrMigrationContract, column.table, column.column, err)
-		}
-	}
-	return nil
+	return addMigrationColumns(ctx, transaction, "metrics", metricsMigrationColumns)
 }
 
 func backfillInterruptedResumeConsumption(ctx context.Context, transaction *gorm.DB) error {
@@ -490,23 +477,10 @@ func backfillInterruptedResumeConsumption(ctx context.Context, transaction *gorm
 }
 
 func verifyMetricsMigrationColumns(transaction *gorm.DB) error {
-	for _, column := range metricsMigrationColumns {
-		if !transaction.Migrator().HasColumn(column.model, column.column) {
-			return fmt.Errorf("%w: missing column %s.%s", storeschema.ErrContract, column.table, column.column)
-		}
-	}
-	return nil
+	return verifyMigrationColumns(transaction, metricsMigrationColumns)
 }
 
-type lightModelMigrationColumn struct {
-	model      any
-	field      string
-	table      string
-	column     string
-	definition string
-}
-
-var lightModelMigrationColumns = []lightModelMigrationColumn{
+var lightModelMigrationColumns = []columnMigration{
 	{
 		model: &lightTokenScanMigrationModel{}, field: "CurrentModelKey", table: "light_token_scans",
 		column: "current_model_key", definition: "TEXT nullable normalized model key up to 128 characters",
@@ -525,40 +499,11 @@ var lightModelMigrationColumns = []lightModelMigrationColumn{
 	},
 }
 
-func addLightModelAttributionColumns(ctx context.Context, transaction *gorm.DB) error {
-	if transaction == nil {
-		return fmt.Errorf("%w: invalid light model migration database", ErrMigrationContract)
-	}
-	database := transaction.WithContext(ctx)
-	for _, column := range lightModelMigrationColumns {
-		if database.Migrator().HasColumn(column.model, column.column) {
-			continue
-		}
-		if err := database.Migrator().AddColumn(column.model, column.field); err != nil {
-			return fmt.Errorf("%w: add %s.%s: %v", ErrMigrationContract, column.table, column.column, err)
-		}
-	}
-	return nil
-}
-
 func verifyLightModelAttributionColumns(transaction *gorm.DB) error {
-	for _, column := range lightModelMigrationColumns {
-		if !transaction.Migrator().HasColumn(column.model, column.column) {
-			return fmt.Errorf("%w: missing column %s.%s", storeschema.ErrContract, column.table, column.column)
-		}
-	}
-	return nil
+	return verifyMigrationColumns(transaction, lightModelMigrationColumns)
 }
 
-type lightTokenCounterCheckpointMigrationColumn struct {
-	model      any
-	field      string
-	table      string
-	column     string
-	definition string
-}
-
-var lightTokenCounterCheckpointMigrationColumns = []lightTokenCounterCheckpointMigrationColumn{
+var lightTokenCounterCheckpointMigrationColumns = []columnMigration{
 	{
 		model: &lightTokenCounterCheckpointMigrationModel{}, field: "LastRawInputTokens", table: "light_token_scans",
 		column: "last_raw_input_tokens", definition: "INTEGER nullable last observed raw input counter",
@@ -597,68 +542,10 @@ var lightTokenCounterCheckpointMigrationColumns = []lightTokenCounterCheckpointM
 	},
 }
 
-func addLightTokenCounterCheckpointColumns(ctx context.Context, transaction *gorm.DB) error {
-	if transaction == nil {
-		return fmt.Errorf("%w: invalid light token counter checkpoint migration database", ErrMigrationContract)
-	}
-	database := transaction.WithContext(ctx)
-	for _, column := range lightTokenCounterCheckpointMigrationColumns {
-		if database.Migrator().HasColumn(column.model, column.column) {
-			continue
-		}
-		if err := database.Migrator().AddColumn(column.model, column.field); err != nil {
-			return fmt.Errorf("%w: add %s.%s: %v", ErrMigrationContract, column.table, column.column, err)
-		}
-	}
-	return nil
-}
-
-func verifyLightTokenCounterCheckpointColumns(transaction *gorm.DB) error {
-	for _, column := range lightTokenCounterCheckpointMigrationColumns {
-		if !transaction.Migrator().HasColumn(column.model, column.column) {
-			return fmt.Errorf("%w: missing column %s.%s", storeschema.ErrContract, column.table, column.column)
-		}
-	}
-	return nil
-}
-
-type quotaLimitNameMigrationColumn struct {
-	model      any
-	field      string
-	table      string
-	column     string
-	definition string
-}
-
-var quotaLimitNameMigrationColumns = []quotaLimitNameMigrationColumn{{
+var quotaLimitNameMigrationColumns = []columnMigration{{
 	model: &quotaObservationModel{}, field: "LimitName", table: "quota_observations",
 	column: "limit_name", definition: "TEXT nullable display name between 1 and 512 characters",
 }}
-
-func addQuotaLimitNameColumn(ctx context.Context, transaction *gorm.DB) error {
-	if transaction == nil {
-		return fmt.Errorf("%w: invalid quota limit name migration database", ErrMigrationContract)
-	}
-	database := transaction.WithContext(ctx)
-	for _, column := range quotaLimitNameMigrationColumns {
-		if database.Migrator().HasColumn(column.model, column.column) {
-			continue
-		}
-		if err := database.Migrator().AddColumn(column.model, column.field); err != nil {
-			return fmt.Errorf("%w: add %s.%s: %v", ErrMigrationContract, column.table, column.column, err)
-		}
-	}
-	return nil
-}
-
-func verifyQuotaLimitNameColumn(transaction *gorm.DB) error {
-	for _, column := range quotaLimitNameMigrationColumns {
-		if !transaction.Migrator().HasColumn(column.model, column.column) {
-			return fmt.Errorf("%w: missing column %s.%s", storeschema.ErrContract, column.table, column.column)
-		}
-	}
-	return nil
-}
 
 // MigrationReport 描述本次启动观察到并应用的版本事实。
 type MigrationReport struct {
@@ -1036,22 +923,40 @@ func verifyApplicationSchema(ctx context.Context, transaction *gorm.DB) error {
 			}
 		}
 	}
-	if err := verifySourceFailureColumns(transaction); err != nil {
+	if err := verifyMigrationColumns(
+		transaction,
+		sourceFailureMigrationColumns,
+		metricsMigrationColumns,
+		lightModelMigrationColumns,
+		quotaLimitNameMigrationColumns,
+		cursorSessionMetadataMigrationColumns,
+		lightTokenCounterCheckpointMigrationColumns,
+	); err != nil {
 		return err
 	}
-	if err := verifyMetricsMigrationColumns(transaction); err != nil {
+	var redundantIndex int64
+	if err := transaction.WithContext(ctx).
+		Raw(`SELECT COUNT(*) FROM sqlite_schema WHERE type = 'index' AND name = 'idx_light_token_timed_observed'`).
+		Scan(&redundantIndex).Error; err != nil {
 		return err
 	}
-	if err := verifyLightModelAttributionColumns(transaction); err != nil {
-		return err
+	if redundantIndex != 0 {
+		return fmt.Errorf("%w: redundant index idx_light_token_timed_observed still exists", storeschema.ErrContract)
 	}
-	if err := verifyQuotaLimitNameColumn(transaction); err != nil {
-		return err
+	return nil
+}
+
+func migrateLightIndexForV41(ctx context.Context, transaction *gorm.DB) error {
+	database := transaction.WithContext(ctx)
+	for _, statement := range []string{
+		"DROP INDEX IF EXISTS idx_light_token_timed_observed",
+		"DROP INDEX IF EXISTS idx_light_token_timed_usage_summary",
+	} {
+		if err := database.Exec(statement).Error; err != nil {
+			return err
+		}
 	}
-	if err := verifyCursorSessionMetadataColumns(transaction); err != nil {
-		return err
-	}
-	return verifyLightTokenCounterCheckpointColumns(transaction)
+	return storeschema.EnsureObjects(ctx, database, storelight.V41SchemaObjects())
 }
 
 func runtimeSchemaObjectsThroughV12() []storeschema.Object {
@@ -1146,447 +1051,377 @@ func currentQuotaSchemaObjects() []storeschema.Object {
 	return append([]storeschema.Object(nil), quotaSchemaObjectsV32...)
 }
 
-func applicationSchemaV1Checksum() string {
+type schemaChecksumSpec struct {
+	version         int
+	name            string
+	leadingLines    []string
+	columns         []columnMigration
+	omitColumnTable bool
+	middleLines     []string
+	objectGroups    [][]storeschema.Object
+	trailingLines   []string
+}
+
+func computeSchemaChecksum(spec schemaChecksumSpec) string {
 	hasher := sha256.New()
-	_, _ = fmt.Fprintln(hasher, applicationSchemaV1Version, "initial-application-schema")
-	for _, objects := range [][]storeschema.Object{migrationSchemaObjects, applicationSchemaV1CoreObjects(), runtimeSchemaObjects} {
-		for _, object := range objects {
+	_, _ = fmt.Fprintln(hasher, spec.version, spec.name)
+	for _, line := range spec.leadingLines {
+		_, _ = fmt.Fprintln(hasher, line)
+	}
+	for _, column := range spec.columns {
+		if spec.omitColumnTable {
+			_, _ = fmt.Fprintln(hasher, column.column, column.definition)
+		} else {
+			_, _ = fmt.Fprintln(hasher, column.table, column.column, column.definition)
+		}
+	}
+	for _, line := range spec.middleLines {
+		_, _ = fmt.Fprintln(hasher, line)
+	}
+	for _, group := range spec.objectGroups {
+		for _, object := range group {
 			_, _ = fmt.Fprintln(
 				hasher, object.ObjectType, object.Name,
 				strings.TrimSpace(storeschema.NormalizeSQL(storeschema.CanonicalSQL(object.Statement))),
 			)
 		}
 	}
-	return fmt.Sprintf("%x", hasher.Sum(nil))
-}
-
-func applicationSchemaV2Checksum() string {
-	hasher := sha256.New()
-	_, _ = fmt.Fprintln(hasher, applicationSchemaV2Version, "retention-query-indexes")
-	for _, object := range storeretention.SchemaObjects() {
-		_, _ = fmt.Fprintln(
-			hasher, object.ObjectType, object.Name,
-			strings.TrimSpace(storeschema.NormalizeSQL(storeschema.CanonicalSQL(object.Statement))),
-		)
+	for _, line := range spec.trailingLines {
+		_, _ = fmt.Fprintln(hasher, line)
 	}
 	return fmt.Sprintf("%x", hasher.Sum(nil))
 }
 
-func applicationSchemaV3Checksum() string {
-	hasher := sha256.New()
-	_, _ = fmt.Fprintln(hasher, applicationSchemaV3Version, "incremental-ingest-checkpoints")
-	for _, object := range append([]storeschema.Object{currentTurnsSchemaObject()}, ingestSchemaObjects...) {
-		_, _ = fmt.Fprintln(
-			hasher, object.ObjectType, object.Name,
-			strings.TrimSpace(storeschema.NormalizeSQL(storeschema.CanonicalSQL(object.Statement))),
-		)
-	}
-	return fmt.Sprintf("%x", hasher.Sum(nil))
-}
-
-func applicationSchemaV4Checksum() string {
-	hasher := sha256.New()
-	_, _ = fmt.Fprintln(hasher, applicationSchemaV4Version, "session-project-model-attribution")
-	for _, object := range attributionSchemaObjects {
-		_, _ = fmt.Fprintln(
-			hasher, object.ObjectType, object.Name,
-			strings.TrimSpace(storeschema.NormalizeSQL(storeschema.CanonicalSQL(object.Statement))),
-		)
-	}
-	return fmt.Sprintf("%x", hasher.Sum(nil))
-}
-
-func applicationSchemaV5Checksum() string {
-	hasher := sha256.New()
-	_, _ = fmt.Fprintln(hasher, applicationSchemaV5Version, "pricing-cost-daily-rollup")
-	for _, object := range costSchemaObjects {
-		_, _ = fmt.Fprintln(
-			hasher, object.ObjectType, object.Name,
-			strings.TrimSpace(storeschema.NormalizeSQL(storeschema.CanonicalSQL(object.Statement))),
-		)
-	}
-	return fmt.Sprintf("%x", hasher.Sum(nil))
-}
-
-func applicationSchemaV6Checksum() string {
-	hasher := sha256.New()
-	_, _ = fmt.Fprintln(hasher, applicationSchemaV6Version, "bootstrap-plan-and-job-facts")
-	for _, object := range bootstrapSchemaObjects {
-		_, _ = fmt.Fprintln(
-			hasher, object.ObjectType, object.Name,
-			strings.TrimSpace(storeschema.NormalizeSQL(storeschema.CanonicalSQL(object.Statement))),
-		)
-	}
-	return fmt.Sprintf("%x", hasher.Sum(nil))
-}
-
-func applicationSchemaV7Checksum() string {
-	hasher := sha256.New()
-	_, _ = fmt.Fprintln(hasher, applicationSchemaV7Version, "live-backfill-scheduler")
-	for _, object := range schedulerSchemaObjects {
-		_, _ = fmt.Fprintln(
-			hasher, object.ObjectType, object.Name,
-			strings.TrimSpace(storeschema.NormalizeSQL(storeschema.CanonicalSQL(object.Statement))),
-		)
-	}
-	return fmt.Sprintf("%x", hasher.Sum(nil))
-}
-
-func applicationSchemaV8Checksum() string {
-	hasher := sha256.New()
-	_, _ = fmt.Fprintln(hasher, applicationSchemaV8Version, "scheduler-lifecycle-and-retry")
-	for _, object := range lifecycleSchemaObjects {
-		_, _ = fmt.Fprintln(
-			hasher, object.ObjectType, object.Name,
-			strings.TrimSpace(storeschema.NormalizeSQL(storeschema.CanonicalSQL(object.Statement))),
-		)
-	}
-	return fmt.Sprintf("%x", hasher.Sum(nil))
-}
-
-func applicationSchemaV9Checksum() string {
-	hasher := sha256.New()
-	_, _ = fmt.Fprintln(hasher, applicationSchemaV9Version, "local-jsonl-quota-observations")
-	for _, object := range quotaSchemaObjects {
-		_, _ = fmt.Fprintln(
-			hasher, object.ObjectType, object.Name,
-			strings.TrimSpace(storeschema.NormalizeSQL(storeschema.CanonicalSQL(object.Statement))),
-		)
-	}
-	return fmt.Sprintf("%x", hasher.Sum(nil))
-}
-
-func applicationSchemaV10Checksum() string {
-	hasher := sha256.New()
-	_, _ = fmt.Fprintln(hasher, applicationSchemaV10Version, "online-source-failure-metrics")
-	for _, column := range sourceFailureMigrationColumns {
-		_, _ = fmt.Fprintln(hasher, column.table, column.column, column.definition)
-	}
-	return fmt.Sprintf("%x", hasher.Sum(nil))
-}
-
-func applicationSchemaV11Checksum() string {
-	hasher := sha256.New()
-	_, _ = fmt.Fprintln(hasher, applicationSchemaV11Version, "quota-window-arbitration-projection")
-	for _, object := range quotaProjectionSchemaObjects {
-		_, _ = fmt.Fprintln(
-			hasher, object.ObjectType, object.Name,
-			strings.TrimSpace(storeschema.NormalizeSQL(storeschema.CanonicalSQL(object.Statement))),
-		)
-	}
-	return fmt.Sprintf("%x", hasher.Sum(nil))
-}
-
-func applicationSchemaV12Checksum() string {
-	hasher := sha256.New()
-	_, _ = fmt.Fprintln(hasher, applicationSchemaV12Version, "reset-credits-and-quota-scheduling")
-	for _, object := range quotaScheduleSchemaObjects {
-		_, _ = fmt.Fprintln(
-			hasher, object.ObjectType, object.Name,
-			strings.TrimSpace(storeschema.NormalizeSQL(storeschema.CanonicalSQL(object.Statement))),
-		)
-	}
-	return fmt.Sprintf("%x", hasher.Sum(nil))
-}
-
-func applicationSchemaV13Checksum() string {
-	hasher := sha256.New()
-	_, _ = fmt.Fprintln(hasher, applicationSchemaV13Version, "app-runtime-metrics")
-	for _, column := range metricsMigrationColumns {
-		_, _ = fmt.Fprintln(hasher, column.table, column.column, column.definition)
-	}
-	_, _ = fmt.Fprintln(hasher, "backfill", "interrupted-resume-consumption", "minimum-existing-resume-child-id")
-	for _, object := range metricsSchemaObjects {
-		_, _ = fmt.Fprintln(
-			hasher, object.ObjectType, object.Name,
-			strings.TrimSpace(storeschema.NormalizeSQL(storeschema.CanonicalSQL(object.Statement))),
-		)
-	}
-	return fmt.Sprintf("%x", hasher.Sum(nil))
-}
-
-func applicationSchemaV14Checksum() string {
-	hasher := sha256.New()
-	_, _ = fmt.Fprintln(hasher, applicationSchemaV14Version, "health-evaluator-events")
-	var object storeschema.Object
-	for _, candidate := range currentRuntimeSchemaObjects() {
-		if candidate.ObjectType == "table" && candidate.Name == "health_events" {
-			object = candidate
-			break
+func findSchemaObject(objects []storeschema.Object, objectType, name string) storeschema.Object {
+	for _, object := range objects {
+		if (objectType == "" || object.ObjectType == objectType) && object.Name == name {
+			return object
 		}
 	}
-	_, _ = fmt.Fprintln(
-		hasher, object.ObjectType, object.Name,
-		strings.TrimSpace(storeschema.NormalizeSQL(storeschema.CanonicalSQL(object.Statement))),
-	)
-	_, _ = fmt.Fprintln(hasher, "rebuild", "gorm-read-write", "isolated-sqlite-ddl")
-	_, _ = fmt.Fprintln(hasher, "write-batch-size", healthEventMigrationBatchSize)
-	return fmt.Sprintf("%x", hasher.Sum(nil))
+	return storeschema.Object{}
 }
 
-func applicationSchemaV15Checksum() string {
-	hasher := sha256.New()
-	_, _ = fmt.Fprintln(hasher, applicationSchemaV15Version, "quota-projection-performance-index")
-	for _, object := range quotaPerformanceSchemaObjects {
-		_, _ = fmt.Fprintln(
-			hasher, object.ObjectType, object.Name,
-			strings.TrimSpace(storeschema.NormalizeSQL(storeschema.CanonicalSQL(object.Statement))),
-		)
+func applicationSchemaChecksum(version int) string {
+	switch version {
+	case applicationSchemaV35Version:
+		return applicationSchemaV35Checksum()
+	case applicationSchemaV38Version:
+		return applicationSchemaV38Checksum()
+	case applicationSchemaV39Version:
+		return applicationSchemaV39Checksum()
 	}
-	return fmt.Sprintf("%x", hasher.Sum(nil))
-}
-
-func applicationSchemaV16Checksum() string {
-	hasher := sha256.New()
-	_, _ = fmt.Fprintln(hasher, applicationSchemaV16Version, "lightweight-session-token-index")
-	for _, object := range storelight.SchemaObjects() {
-		_, _ = fmt.Fprintln(
-			hasher, object.ObjectType, object.Name,
-			strings.TrimSpace(storeschema.NormalizeSQL(storeschema.CanonicalSQL(object.Statement))),
-		)
+	spec, ok := applicationSchemaChecksumSpec(version)
+	if !ok {
+		panic(fmt.Sprintf("unknown application schema version %d", version))
 	}
-	return fmt.Sprintf("%x", hasher.Sum(nil))
+	return computeSchemaChecksum(spec)
 }
 
-func applicationSchemaV17Checksum() string {
-	hasher := sha256.New()
-	_, _ = fmt.Fprintln(hasher, applicationSchemaV17Version, "lightweight-model-attribution")
-	for _, column := range lightModelMigrationColumns {
-		_, _ = fmt.Fprintln(hasher, column.table, column.column, column.definition)
+func applicationSchemaChecksumSpec(version int) (schemaChecksumSpec, bool) {
+	switch version {
+	case applicationSchemaV1Version:
+		return schemaChecksumSpec{
+			version: applicationSchemaV1Version, name: "initial-application-schema",
+			objectGroups: [][]storeschema.Object{migrationSchemaObjects, applicationSchemaV1CoreObjects(), runtimeSchemaObjects},
+		}, true
+	case applicationSchemaV2Version:
+		return schemaChecksumSpec{
+			version: applicationSchemaV2Version, name: "retention-query-indexes",
+			objectGroups: [][]storeschema.Object{storeretention.SchemaObjects()},
+		}, true
+	case applicationSchemaV3Version:
+		return schemaChecksumSpec{
+			version: applicationSchemaV3Version, name: "incremental-ingest-checkpoints",
+			objectGroups: [][]storeschema.Object{{currentTurnsSchemaObject()}, ingestSchemaObjects},
+		}, true
+	case applicationSchemaV4Version:
+		return schemaChecksumSpec{
+			version: applicationSchemaV4Version, name: "session-project-model-attribution",
+			objectGroups: [][]storeschema.Object{attributionSchemaObjects},
+		}, true
+	case applicationSchemaV5Version:
+		return schemaChecksumSpec{
+			version: applicationSchemaV5Version, name: "pricing-cost-daily-rollup",
+			objectGroups: [][]storeschema.Object{costSchemaObjects},
+		}, true
+	case applicationSchemaV6Version:
+		return schemaChecksumSpec{
+			version: applicationSchemaV6Version, name: "bootstrap-plan-and-job-facts",
+			objectGroups: [][]storeschema.Object{bootstrapSchemaObjects},
+		}, true
+	case applicationSchemaV7Version:
+		return schemaChecksumSpec{
+			version: applicationSchemaV7Version, name: "live-backfill-scheduler",
+			objectGroups: [][]storeschema.Object{schedulerSchemaObjects},
+		}, true
+	case applicationSchemaV8Version:
+		return schemaChecksumSpec{
+			version: applicationSchemaV8Version, name: "scheduler-lifecycle-and-retry",
+			objectGroups: [][]storeschema.Object{lifecycleSchemaObjects},
+		}, true
+	case applicationSchemaV9Version:
+		return schemaChecksumSpec{
+			version: applicationSchemaV9Version, name: "local-jsonl-quota-observations",
+			objectGroups: [][]storeschema.Object{quotaSchemaObjects},
+		}, true
+	case applicationSchemaV10Version:
+		return schemaChecksumSpec{
+			version: applicationSchemaV10Version, name: "online-source-failure-metrics",
+			columns: sourceFailureMigrationColumns,
+		}, true
+	case applicationSchemaV11Version:
+		return schemaChecksumSpec{
+			version: applicationSchemaV11Version, name: "quota-window-arbitration-projection",
+			objectGroups: [][]storeschema.Object{quotaProjectionSchemaObjects},
+		}, true
+	case applicationSchemaV12Version:
+		return schemaChecksumSpec{
+			version: applicationSchemaV12Version, name: "reset-credits-and-quota-scheduling",
+			objectGroups: [][]storeschema.Object{quotaScheduleSchemaObjects},
+		}, true
+	case applicationSchemaV13Version:
+		return schemaChecksumSpec{
+			version: applicationSchemaV13Version, name: "app-runtime-metrics",
+			columns:      metricsMigrationColumns,
+			middleLines:  []string{"backfill interrupted-resume-consumption minimum-existing-resume-child-id"},
+			objectGroups: [][]storeschema.Object{metricsSchemaObjects},
+		}, true
+	case applicationSchemaV14Version:
+		return schemaChecksumSpec{
+			version: applicationSchemaV14Version, name: "health-evaluator-events",
+			objectGroups: [][]storeschema.Object{{findSchemaObject(currentRuntimeSchemaObjects(), "table", "health_events")}},
+			trailingLines: []string{
+				"rebuild gorm-read-write isolated-sqlite-ddl",
+				fmt.Sprintf("write-batch-size %d", healthEventMigrationBatchSize),
+			},
+		}, true
+	case applicationSchemaV15Version:
+		return schemaChecksumSpec{
+			version: applicationSchemaV15Version, name: "quota-projection-performance-index",
+			objectGroups: [][]storeschema.Object{quotaPerformanceSchemaObjects},
+		}, true
+	case applicationSchemaV16Version:
+		return schemaChecksumSpec{
+			version: applicationSchemaV16Version, name: "lightweight-session-token-index",
+			objectGroups: [][]storeschema.Object{storelight.SchemaObjects()},
+		}, true
+	case applicationSchemaV17Version:
+		return schemaChecksumSpec{
+			version: applicationSchemaV17Version, name: "lightweight-model-attribution",
+			columns: lightModelMigrationColumns,
+		}, true
+	case applicationSchemaV18Version:
+		return schemaChecksumSpec{
+			version: applicationSchemaV18Version, name: "project-identity-rule-v2",
+			trailingLines: []string{
+				"attribution-rule-version " + strconv.Itoa(attribution.RuleVersion),
+				"recompute session-and-turn-attributions",
+				"invalidate cost-rollup-generations",
+			},
+		}, true
+	case applicationSchemaV19Version:
+		return schemaChecksumSpec{
+			version: applicationSchemaV19Version, name: "quota-limit-display-name",
+			columns: quotaLimitNameMigrationColumns,
+		}, true
+	case applicationSchemaV20Version:
+		return schemaChecksumSpec{
+			version: applicationSchemaV20Version, name: "lightweight-tool-skill-invocations",
+			objectGroups: [][]storeschema.Object{storelight.InvocationSchemaObjects()},
+		}, true
+	case applicationSchemaV21Version:
+		return schemaChecksumSpec{
+			version: applicationSchemaV21Version, name: "lightweight-token-usage-summary-index",
+			objectGroups: [][]storeschema.Object{storelight.UsageSummarySchemaObjects()},
+		}, true
+	case applicationSchemaV22Version:
+		return schemaChecksumSpec{
+			version: applicationSchemaV22Version, name: "cursor-provider-snapshots",
+			objectGroups: [][]storeschema.Object{cursorProviderSchemaObjects},
+		}, true
+	case applicationSchemaV23Version:
+		return schemaChecksumSpec{
+			version: applicationSchemaV23Version, name: "cursor-dashboard-snapshots",
+			objectGroups: [][]storeschema.Object{
+				{findSchemaObject(currentCursorProviderSchemaObjects(), "", "agent_provider_sources")},
+				cursorDashboardV23SchemaObjects,
+			},
+		}, true
+	case applicationSchemaV24Version:
+		return schemaChecksumSpec{
+			version: applicationSchemaV24Version, name: "cursor-dashboard-billing-summary",
+			objectGroups: [][]storeschema.Object{cursorDashboardSchemaObjects},
+		}, true
+	case applicationSchemaV25Version:
+		return schemaChecksumSpec{
+			version: applicationSchemaV25Version, name: "cursor-session-presentation-metadata",
+			columns: cursorSessionMetadataMigrationColumns, omitColumnTable: true,
+		}, true
+	case applicationSchemaV26Version:
+		return schemaChecksumSpec{
+			version: applicationSchemaV26Version, name: "cursor-dashboard-quota-history",
+			objectGroups: [][]storeschema.Object{cursorDashboardQuotaV26SchemaObjects},
+		}, true
+	case applicationSchemaV27Version:
+		return schemaChecksumSpec{
+			version: applicationSchemaV27Version, name: "grok-independent-provider",
+			leadingLines: []string{currentAgentProviderSnapshotStatement(), currentAgentProviderSourceStatement()},
+			objectGroups: [][]storeschema.Object{grokProviderSchemaObjects},
+		}, true
+	case applicationSchemaV28Version:
+		return schemaChecksumSpec{
+			version: applicationSchemaV28Version, name: "api-subscription-balance-history",
+			objectGroups: [][]storeschema.Object{apiSubscriptionSchemaObjects},
+		}, true
+	case applicationSchemaV29Version:
+		return schemaChecksumSpec{
+			version: applicationSchemaV29Version, name: "api-subscription-quota-history",
+			objectGroups: [][]storeschema.Object{apiSubscriptionQuotaSchemaObjects},
+		}, true
+	case applicationSchemaV30Version:
+		return schemaChecksumSpec{
+			version: applicationSchemaV30Version, name: "cursor-dashboard-grok-bot-quota",
+			objectGroups: [][]storeschema.Object{cursorDashboardQuotaSchemaObjects},
+		}, true
+	case applicationSchemaV31Version:
+		return schemaChecksumSpec{
+			version: applicationSchemaV31Version, name: "lightweight-token-counter-epochs",
+			columns: lightTokenCounterCheckpointMigrationColumns,
+		}, true
+	case applicationSchemaV32Version:
+		return schemaChecksumSpec{
+			version: applicationSchemaV32Version, name: codexAccountBindingMigrationName,
+			objectGroups: [][]storeschema.Object{
+				accountBindingSchemaObjects,
+				quotaSchemaObjectsV32,
+				quotaProjectionSchemaObjectsV32,
+				quotaScheduleSchemaObjectsV32,
+				{sourceAttemptsSchemaObjectV32()},
+				quotaPerformanceSchemaObjects,
+			},
+			trailingLines: []string{"repair abandon-active-claims disable-default-schedules foreign_key_check"},
+		}, true
+	case applicationSchemaV33Version:
+		return schemaChecksumSpec{
+			version: applicationSchemaV33Version, name: codexSubscriptionAccountsMigrationName,
+			objectGroups:  [][]storeschema.Object{codexSubscriptionSchemaObjects},
+			trailingLines: []string{"backfill detected-accounts-from-scopes foreign_key_check"},
+		}, true
+	case applicationSchemaV34Version:
+		return schemaChecksumSpec{
+			version: applicationSchemaV34Version, name: quotaHistoryAssociationMigrationName,
+			objectGroups:  [][]storeschema.Object{quotaHistoryAssociationSchemaObjects},
+			trailingLines: []string{"verify foreign_key_check"},
+		}, true
+	case applicationSchemaV36Version:
+		return schemaChecksumSpec{
+			version: applicationSchemaV36Version, name: "dsh-local-facts",
+			objectGroups: [][]storeschema.Object{dshRegistryObjects(), dshProviderSchemaObjects},
+		}, true
+	case applicationSchemaV37Version:
+		return schemaChecksumSpec{
+			version: applicationSchemaV37Version, name: "dsh-session-titles",
+			objectGroups: [][]storeschema.Object{currentDSHTitleSchemaObjects()},
+		}, true
+	case applicationSchemaV40Version:
+		return schemaChecksumSpec{
+			version: applicationSchemaV40Version, name: "agy-local-facts",
+			objectGroups: [][]storeschema.Object{agyRegistryObjects(), agyProviderSchemaObjects},
+		}, true
+	case applicationSchemaV41Version:
+		return schemaChecksumSpec{
+			version: applicationSchemaV41Version, name: "light-token-index-and-append-stage",
+			leadingLines: []string{
+				"drop-index idx_light_token_timed_observed",
+				"drop-index idx_light_token_timed_usage_summary",
+			},
+			objectGroups: [][]storeschema.Object{storelight.V41SchemaObjects()},
+		}, true
+	default:
+		return schemaChecksumSpec{}, false
 	}
-	return fmt.Sprintf("%x", hasher.Sum(nil))
 }
 
-func applicationSchemaV18Checksum() string {
-	hasher := sha256.New()
-	_, _ = fmt.Fprintln(hasher, applicationSchemaV18Version, "project-identity-rule-v2")
-	_, _ = fmt.Fprintln(hasher, "attribution-rule-version", attribution.RuleVersion)
-	_, _ = fmt.Fprintln(hasher, "recompute", "session-and-turn-attributions")
-	_, _ = fmt.Fprintln(hasher, "invalidate", "cost-rollup-generations")
-	return fmt.Sprintf("%x", hasher.Sum(nil))
+type tableRebuildSpec struct {
+	table       storeschema.Object
+	backupTable string
+	dropIndexes []string
+	indexes     []storeschema.Object
+	restore     func(context.Context, *gorm.DB) error
 }
 
-func applicationSchemaV19Checksum() string {
-	hasher := sha256.New()
-	_, _ = fmt.Fprintln(hasher, applicationSchemaV19Version, "quota-limit-display-name")
-	for _, column := range quotaLimitNameMigrationColumns {
-		_, _ = fmt.Fprintln(hasher, column.table, column.column, column.definition)
+func rebuildTable(ctx context.Context, transaction *gorm.DB, spec tableRebuildSpec) error {
+	if transaction == nil || spec.table.Name == "" || spec.backupTable == "" {
+		return fmt.Errorf("%w: invalid table rebuild specification", ErrMigrationContract)
 	}
-	return fmt.Sprintf("%x", hasher.Sum(nil))
-}
-
-func applicationSchemaV20Checksum() string {
-	hasher := sha256.New()
-	_, _ = fmt.Fprintln(hasher, applicationSchemaV20Version, "lightweight-tool-skill-invocations")
-	for _, object := range storelight.InvocationSchemaObjects() {
-		_, _ = fmt.Fprintln(
-			hasher, object.ObjectType, object.Name,
-			strings.TrimSpace(storeschema.NormalizeSQL(storeschema.CanonicalSQL(object.Statement))),
-		)
-	}
-	return fmt.Sprintf("%x", hasher.Sum(nil))
-}
-
-func applicationSchemaV21Checksum() string {
-	hasher := sha256.New()
-	_, _ = fmt.Fprintln(hasher, applicationSchemaV21Version, "lightweight-token-usage-summary-index")
-	for _, object := range storelight.UsageSummarySchemaObjects() {
-		_, _ = fmt.Fprintln(
-			hasher, object.ObjectType, object.Name,
-			strings.TrimSpace(storeschema.NormalizeSQL(storeschema.CanonicalSQL(object.Statement))),
-		)
-	}
-	return fmt.Sprintf("%x", hasher.Sum(nil))
-}
-
-func applicationSchemaV22Checksum() string {
-	hasher := sha256.New()
-	_, _ = fmt.Fprintln(hasher, applicationSchemaV22Version, "cursor-provider-snapshots")
-	for _, object := range cursorProviderSchemaObjects {
-		_, _ = fmt.Fprintln(
-			hasher, object.ObjectType, object.Name,
-			strings.TrimSpace(storeschema.NormalizeSQL(storeschema.CanonicalSQL(object.Statement))),
-		)
-	}
-	return fmt.Sprintf("%x", hasher.Sum(nil))
-}
-
-func applicationSchemaV23Checksum() string {
-	hasher := sha256.New()
-	_, _ = fmt.Fprintln(hasher, applicationSchemaV23Version, "cursor-dashboard-snapshots")
-	for _, object := range currentCursorProviderSchemaObjects() {
-		if object.Name == "agent_provider_sources" {
-			_, _ = fmt.Fprintln(
-				hasher, object.ObjectType, object.Name,
-				strings.TrimSpace(storeschema.NormalizeSQL(storeschema.CanonicalSQL(object.Statement))),
-			)
+	database := transaction.WithContext(ctx)
+	for _, indexName := range spec.dropIndexes {
+		if err := database.Exec("DROP INDEX IF EXISTS " + indexName).Error; err != nil {
+			return fmt.Errorf("%w: drop index %s: %v", ErrMigrationContract, indexName, err)
 		}
 	}
-	for _, object := range cursorDashboardV23SchemaObjects {
-		_, _ = fmt.Fprintln(
-			hasher, object.ObjectType, object.Name,
-			strings.TrimSpace(storeschema.NormalizeSQL(storeschema.CanonicalSQL(object.Statement))),
-		)
+	if err := database.Exec("ALTER TABLE " + spec.table.Name + " RENAME TO " + spec.backupTable).Error; err != nil {
+		return fmt.Errorf("%w: rename %s: %v", ErrMigrationContract, spec.table.Name, err)
 	}
-	return fmt.Sprintf("%x", hasher.Sum(nil))
-}
-
-func applicationSchemaV24Checksum() string {
-	hasher := sha256.New()
-	_, _ = fmt.Fprintln(hasher, applicationSchemaV24Version, "cursor-dashboard-billing-summary")
-	for _, object := range cursorDashboardSchemaObjects {
-		_, _ = fmt.Fprintln(
-			hasher, object.ObjectType, object.Name,
-			strings.TrimSpace(storeschema.NormalizeSQL(storeschema.CanonicalSQL(object.Statement))),
-		)
+	if err := storeschema.EnsureObjects(ctx, database, []storeschema.Object{spec.table}); err != nil {
+		return err
 	}
-	return fmt.Sprintf("%x", hasher.Sum(nil))
-}
-
-func applicationSchemaV25Checksum() string {
-	hasher := sha256.New()
-	_, _ = fmt.Fprintln(hasher, applicationSchemaV25Version, "cursor-session-presentation-metadata")
-	for _, column := range cursorSessionMetadataMigrationColumns {
-		_, _ = fmt.Fprintln(hasher, column.column, column.definition)
-	}
-	return fmt.Sprintf("%x", hasher.Sum(nil))
-}
-
-func applicationSchemaV26Checksum() string {
-	hasher := sha256.New()
-	_, _ = fmt.Fprintln(hasher, applicationSchemaV26Version, "cursor-dashboard-quota-history")
-	for _, object := range cursorDashboardQuotaV26SchemaObjects {
-		_, _ = fmt.Fprintln(
-			hasher, object.ObjectType, object.Name,
-			strings.TrimSpace(storeschema.NormalizeSQL(storeschema.CanonicalSQL(object.Statement))),
-		)
-	}
-	return fmt.Sprintf("%x", hasher.Sum(nil))
-}
-
-func applicationSchemaV27Checksum() string {
-	hasher := sha256.New()
-	_, _ = fmt.Fprintln(hasher, applicationSchemaV27Version, "grok-independent-provider")
-	_, _ = fmt.Fprintln(hasher, currentAgentProviderSnapshotStatement())
-	_, _ = fmt.Fprintln(hasher, currentAgentProviderSourceStatement())
-	for _, object := range grokProviderSchemaObjects {
-		_, _ = fmt.Fprintln(
-			hasher, object.ObjectType, object.Name,
-			strings.TrimSpace(storeschema.NormalizeSQL(storeschema.CanonicalSQL(object.Statement))),
-		)
-	}
-	return fmt.Sprintf("%x", hasher.Sum(nil))
-}
-
-func applicationSchemaV28Checksum() string {
-	hasher := sha256.New()
-	_, _ = fmt.Fprintln(hasher, applicationSchemaV28Version, "api-subscription-balance-history")
-	for _, object := range apiSubscriptionSchemaObjects {
-		_, _ = fmt.Fprintln(
-			hasher, object.ObjectType, object.Name,
-			strings.TrimSpace(storeschema.NormalizeSQL(storeschema.CanonicalSQL(object.Statement))),
-		)
-	}
-	return fmt.Sprintf("%x", hasher.Sum(nil))
-}
-
-func applicationSchemaV29Checksum() string {
-	hasher := sha256.New()
-	_, _ = fmt.Fprintln(hasher, applicationSchemaV29Version, "api-subscription-quota-history")
-	for _, object := range apiSubscriptionQuotaSchemaObjects {
-		_, _ = fmt.Fprintln(
-			hasher, object.ObjectType, object.Name,
-			strings.TrimSpace(storeschema.NormalizeSQL(storeschema.CanonicalSQL(object.Statement))),
-		)
-	}
-	return fmt.Sprintf("%x", hasher.Sum(nil))
-}
-
-func applicationSchemaV30Checksum() string {
-	hasher := sha256.New()
-	_, _ = fmt.Fprintln(hasher, applicationSchemaV30Version, "cursor-dashboard-grok-bot-quota")
-	for _, object := range cursorDashboardQuotaSchemaObjects {
-		_, _ = fmt.Fprintln(
-			hasher, object.ObjectType, object.Name,
-			strings.TrimSpace(storeschema.NormalizeSQL(storeschema.CanonicalSQL(object.Statement))),
-		)
-	}
-	return fmt.Sprintf("%x", hasher.Sum(nil))
-}
-
-func applicationSchemaV31Checksum() string {
-	hasher := sha256.New()
-	_, _ = fmt.Fprintln(hasher, applicationSchemaV31Version, "lightweight-token-counter-epochs")
-	for _, column := range lightTokenCounterCheckpointMigrationColumns {
-		_, _ = fmt.Fprintln(hasher, column.table, column.column, column.definition)
-	}
-	return fmt.Sprintf("%x", hasher.Sum(nil))
-}
-
-func applicationSchemaV32Checksum() string {
-	hasher := sha256.New()
-	_, _ = fmt.Fprintln(hasher, applicationSchemaV32Version, codexAccountBindingMigrationName)
-	for _, objects := range [][]storeschema.Object{
-		accountBindingSchemaObjects,
-		quotaSchemaObjectsV32,
-		quotaProjectionSchemaObjectsV32,
-		quotaScheduleSchemaObjectsV32,
-		{sourceAttemptsSchemaObjectV32()},
-		quotaPerformanceSchemaObjects,
-	} {
-		for _, object := range objects {
-			_, _ = fmt.Fprintln(
-				hasher, object.ObjectType, object.Name,
-				strings.TrimSpace(storeschema.NormalizeSQL(storeschema.CanonicalSQL(object.Statement))),
-			)
+	if spec.restore != nil {
+		if err := spec.restore(ctx, database); err != nil {
+			return fmt.Errorf("%w: restore %s: %v", ErrMigrationContract, spec.table.Name, err)
 		}
 	}
-	_, _ = fmt.Fprintln(hasher, "repair", "abandon-active-claims", "disable-default-schedules", "foreign_key_check")
-	return fmt.Sprintf("%x", hasher.Sum(nil))
+	if err := database.Exec("DROP TABLE " + spec.backupTable).Error; err != nil {
+		return fmt.Errorf("%w: drop %s: %v", ErrMigrationContract, spec.backupTable, err)
+	}
+	if len(spec.indexes) > 0 {
+		return storeschema.EnsureObjects(ctx, database, spec.indexes)
+	}
+	return nil
 }
 
-func applicationSchemaV33Checksum() string {
-	hasher := sha256.New()
-	_, _ = fmt.Fprintln(hasher, applicationSchemaV33Version, codexSubscriptionAccountsMigrationName)
-	for _, object := range codexSubscriptionSchemaObjects {
-		_, _ = fmt.Fprintln(
-			hasher, object.ObjectType, object.Name,
-			strings.TrimSpace(storeschema.NormalizeSQL(storeschema.CanonicalSQL(object.Statement))),
-		)
+func rebuildTableWithGORM[Model any](
+	ctx context.Context,
+	transaction *gorm.DB,
+	orderBy string,
+	batchSize int,
+	spec tableRebuildSpec,
+) error {
+	if transaction == nil {
+		return fmt.Errorf("%w: invalid table rebuild database", ErrMigrationContract)
 	}
-	_, _ = fmt.Fprintln(hasher, "backfill", "detected-accounts-from-scopes", "foreign_key_check")
-	return fmt.Sprintf("%x", hasher.Sum(nil))
+	var rows []Model
+	if err := transaction.WithContext(ctx).Order(orderBy).Find(&rows).Error; err != nil {
+		return fmt.Errorf("%w: read %s: %v", ErrMigrationContract, spec.table.Name, err)
+	}
+	spec.restore = func(ctx context.Context, database *gorm.DB) error {
+		if len(rows) == 0 {
+			return nil
+		}
+		if batchSize <= 0 {
+			batchSize = 100
+		}
+		return database.WithContext(ctx).CreateInBatches(&rows, batchSize).Error
+	}
+	return rebuildTable(ctx, transaction, spec)
 }
 
-func applicationSchemaV34Checksum() string {
-	hasher := sha256.New()
-	_, _ = fmt.Fprintln(hasher, applicationSchemaV34Version, quotaHistoryAssociationMigrationName)
-	for _, object := range quotaHistoryAssociationSchemaObjects {
-		_, _ = fmt.Fprintln(
-			hasher, object.ObjectType, object.Name,
-			strings.TrimSpace(storeschema.NormalizeSQL(storeschema.CanonicalSQL(object.Statement))),
-		)
-	}
-	_, _ = fmt.Fprintln(hasher, "verify", "foreign_key_check")
-	return fmt.Sprintf("%x", hasher.Sum(nil))
+func rebuildTableCopyAll(
+	ctx context.Context,
+	transaction *gorm.DB,
+	table storeschema.Object,
+	backupTable string,
+) error {
+	return rebuildTable(ctx, transaction, tableRebuildSpec{
+		table:       table,
+		backupTable: backupTable,
+		restore: func(ctx context.Context, database *gorm.DB) error {
+			return database.WithContext(ctx).Exec("INSERT INTO " + table.Name + " SELECT * FROM " + backupTable).Error
+		},
+	})
 }
 
 func migrateCursorDashboardGrokBotQuotaForV30(ctx context.Context, transaction *gorm.DB) error {
-	if transaction == nil {
-		return fmt.Errorf("%w: invalid cursor grok bot quota migration database", ErrMigrationContract)
-	}
-	var observations []cursorDashboardQuotaObservationModel
-	if err := transaction.WithContext(ctx).Order("provider, generation, limit_id").Find(&observations).Error; err != nil {
-		return fmt.Errorf("%w: read cursor dashboard quota observations: %v", ErrMigrationContract, err)
-	}
-	if err := transaction.WithContext(ctx).Exec("DROP INDEX IF EXISTS idx_cursor_dashboard_quota_history").Error; err != nil {
-		return fmt.Errorf("%w: drop cursor dashboard quota history index: %v", ErrMigrationContract, err)
-	}
-	if err := transaction.WithContext(ctx).Exec(
-		"ALTER TABLE cursor_dashboard_quota_observations RENAME TO cursor_dashboard_quota_observations_v29",
-	).Error; err != nil {
-		return fmt.Errorf("%w: rename cursor dashboard quota observations: %v", ErrMigrationContract, err)
-	}
 	var table storeschema.Object
 	var indexes []storeschema.Object
 	for _, object := range cursorDashboardQuotaSchemaObjects {
@@ -1600,18 +1435,15 @@ func migrateCursorDashboardGrokBotQuotaForV30(ctx context.Context, transaction *
 	if table.Name == "" {
 		return fmt.Errorf("%w: cursor dashboard grok bot quota table is missing", ErrMigrationContract)
 	}
-	if err := storeschema.EnsureObjects(ctx, transaction, []storeschema.Object{table}); err != nil {
-		return err
-	}
-	if len(observations) > 0 {
-		if err := transaction.WithContext(ctx).CreateInBatches(&observations, 100).Error; err != nil {
-			return fmt.Errorf("%w: restore cursor dashboard quota observations: %v", ErrMigrationContract, err)
-		}
-	}
-	if err := transaction.WithContext(ctx).Exec("DROP TABLE cursor_dashboard_quota_observations_v29").Error; err != nil {
-		return fmt.Errorf("%w: drop cursor dashboard quota observations v29: %v", ErrMigrationContract, err)
-	}
-	return storeschema.EnsureObjects(ctx, transaction, indexes)
+	return rebuildTableWithGORM[cursorDashboardQuotaObservationModel](
+		ctx, transaction, "provider, generation, limit_id", 100,
+		tableRebuildSpec{
+			table:       table,
+			backupTable: "cursor_dashboard_quota_observations_v29",
+			dropIndexes: []string{"idx_cursor_dashboard_quota_history"},
+			indexes:     indexes,
+		},
+	)
 }
 
 func migrateGrokProviderForV27(ctx context.Context, transaction *gorm.DB) error {
@@ -1625,75 +1457,20 @@ func migrateGrokProviderForV27(ctx context.Context, transaction *gorm.DB) error 
 }
 
 func rebuildAgentProviderRegistryForV27(ctx context.Context, transaction *gorm.DB) error {
-	database := transaction.WithContext(ctx)
-	var snapshots []cursorSnapshotModel
-	if err := database.Order("provider").Find(&snapshots).Error; err != nil {
-		return fmt.Errorf("%w: read provider snapshots: %v", ErrMigrationContract, err)
-	}
-	if err := database.Exec(`ALTER TABLE agent_provider_snapshots RENAME TO agent_provider_snapshots_v26`).Error; err != nil {
-		return fmt.Errorf("%w: rename provider snapshots: %v", ErrMigrationContract, err)
-	}
-	if err := storeschema.EnsureObjects(ctx, database, []storeschema.Object{{
-		ObjectType: "table", Name: "agent_provider_snapshots", Statement: currentAgentProviderSnapshotStatement(),
-	}}); err != nil {
+	if err := rebuildTableWithGORM[cursorSnapshotModel](ctx, transaction, "provider", 100, tableRebuildSpec{
+		table: storeschema.Object{
+			ObjectType: "table", Name: "agent_provider_snapshots", Statement: currentAgentProviderSnapshotStatement(),
+		},
+		backupTable: "agent_provider_snapshots_v26",
+	}); err != nil {
 		return err
 	}
-	for _, snapshot := range snapshots {
-		if err := database.Create(&snapshot).Error; err != nil {
-			return fmt.Errorf("%w: restore provider snapshot: %v", ErrMigrationContract, err)
-		}
-	}
-	if err := database.Exec(`DROP TABLE agent_provider_snapshots_v26`).Error; err != nil {
-		return fmt.Errorf("%w: drop provider snapshots v26: %v", ErrMigrationContract, err)
-	}
-
-	var sources []cursorSourceModel
-	if err := database.Order("provider, source_key").Find(&sources).Error; err != nil {
-		return fmt.Errorf("%w: read provider sources: %v", ErrMigrationContract, err)
-	}
-	if err := database.Exec(`ALTER TABLE agent_provider_sources RENAME TO agent_provider_sources_v26`).Error; err != nil {
-		return fmt.Errorf("%w: rename provider sources: %v", ErrMigrationContract, err)
-	}
-	if err := storeschema.EnsureObjects(ctx, database, []storeschema.Object{{
-		ObjectType: "table", Name: "agent_provider_sources", Statement: currentAgentProviderSourceStatement(),
-	}}); err != nil {
-		return err
-	}
-	for _, source := range sources {
-		if err := database.Create(&source).Error; err != nil {
-			return fmt.Errorf("%w: restore provider source: %v", ErrMigrationContract, err)
-		}
-	}
-	if err := database.Exec(`DROP TABLE agent_provider_sources_v26`).Error; err != nil {
-		return fmt.Errorf("%w: drop provider sources v26: %v", ErrMigrationContract, err)
-	}
-	return nil
-}
-
-func addCursorSessionMetadataColumns(ctx context.Context, transaction *gorm.DB) error {
-	if transaction == nil {
-		return fmt.Errorf("%w: invalid cursor session metadata migration database", ErrMigrationContract)
-	}
-	database := transaction.WithContext(ctx)
-	for _, column := range cursorSessionMetadataMigrationColumns {
-		if database.Migrator().HasColumn(&cursorSessionModel{}, column.column) {
-			continue
-		}
-		statement := "ALTER TABLE cursor_sessions ADD COLUMN `" + column.column + "` " + column.definition
-		if err := database.Exec(statement).Error; err != nil {
-			return fmt.Errorf("%w: add cursor_sessions.%s: %v", ErrMigrationContract, column.column, err)
-		}
-	}
-	return nil
-}
-
-func verifyCursorSessionMetadataColumns(transaction *gorm.DB) error {
-	for _, column := range cursorSessionMetadataMigrationColumns {
-		if !transaction.Migrator().HasColumn(&cursorSessionModel{}, column.column) {
-			return fmt.Errorf("%w: missing column cursor_sessions.%s", storeschema.ErrContract, column.column)
-		}
-	}
-	return nil
+	return rebuildTableWithGORM[cursorSourceModel](ctx, transaction, "provider, source_key", 100, tableRebuildSpec{
+		table: storeschema.Object{
+			ObjectType: "table", Name: "agent_provider_sources", Statement: currentAgentProviderSourceStatement(),
+		},
+		backupTable: "agent_provider_sources_v26",
+	})
 }
 
 type cursorDashboardV23SnapshotModel struct {
@@ -1711,68 +1488,40 @@ func migrateCursorDashboardBillingForV24(ctx context.Context, transaction *gorm.
 	if transaction == nil {
 		return fmt.Errorf("%w: invalid cursor dashboard billing migration database", ErrMigrationContract)
 	}
-	database := transaction.WithContext(ctx)
 	var snapshot cursorDashboardV23SnapshotModel
-	err := database.Where("provider = ?", "cursor").Take(&snapshot).Error
+	err := transaction.WithContext(ctx).Where("provider = ?", "cursor").Take(&snapshot).Error
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return fmt.Errorf("%w: read cursor dashboard v23 snapshot: %v", ErrMigrationContract, err)
 	}
 	hasSnapshot := err == nil
-	if err := database.Exec(`ALTER TABLE cursor_dashboard_snapshots RENAME TO cursor_dashboard_snapshots_v23`).Error; err != nil {
-		return fmt.Errorf("%w: rename cursor dashboard v23 snapshot: %v", ErrMigrationContract, err)
-	}
-	if err := storeschema.EnsureObjects(ctx, database, cursorDashboardSchemaObjects[:1]); err != nil {
+	if err := rebuildTable(ctx, transaction, tableRebuildSpec{
+		table:       cursorDashboardSchemaObjects[0],
+		backupTable: "cursor_dashboard_snapshots_v23",
+		restore: func(ctx context.Context, database *gorm.DB) error {
+			if !hasSnapshot {
+				return nil
+			}
+			return database.WithContext(ctx).Create(&cursorDashboardSnapshotModel{
+				Provider: snapshot.Provider, Generation: snapshot.Generation, CollectedAtMS: snapshot.CollectedAtMS,
+				WindowStartMS: snapshot.WindowStartMS, WindowEndMS: snapshot.WindowEndMS,
+				BillingCycleEndMS: snapshot.WindowEndMS, EventCount: snapshot.EventCount,
+			}).Error
+		},
+	}); err != nil {
 		return err
 	}
-	if hasSnapshot {
-		if err := database.Create(&cursorDashboardSnapshotModel{
-			Provider: snapshot.Provider, Generation: snapshot.Generation, CollectedAtMS: snapshot.CollectedAtMS,
-			WindowStartMS: snapshot.WindowStartMS, WindowEndMS: snapshot.WindowEndMS,
-			BillingCycleEndMS: snapshot.WindowEndMS, EventCount: snapshot.EventCount,
-		}).Error; err != nil {
-			return fmt.Errorf("%w: restore cursor dashboard v24 snapshot: %v", ErrMigrationContract, err)
-		}
-	}
-	if err := database.Exec(`DROP TABLE cursor_dashboard_snapshots_v23`).Error; err != nil {
-		return fmt.Errorf("%w: drop cursor dashboard v23 snapshot: %v", ErrMigrationContract, err)
-	}
-	return storeschema.EnsureObjects(ctx, database, cursorDashboardSchemaObjects[1:])
+	return storeschema.EnsureObjects(ctx, transaction.WithContext(ctx), cursorDashboardSchemaObjects[1:])
 }
 
 func migrateCursorProviderSourcesForV23(ctx context.Context, transaction *gorm.DB) error {
-	if transaction == nil {
-		return fmt.Errorf("%w: invalid cursor source migration database", ErrMigrationContract)
-	}
-	database := transaction.WithContext(ctx)
-	var sources []cursorSourceModel
-	if err := database.Order("provider, source_key").Find(&sources).Error; err != nil {
-		return fmt.Errorf("%w: read cursor provider sources: %v", ErrMigrationContract, err)
-	}
-	if err := database.Exec(`ALTER TABLE agent_provider_sources RENAME TO agent_provider_sources_v22`).Error; err != nil {
-		return fmt.Errorf("%w: rename cursor provider sources: %v", ErrMigrationContract, err)
-	}
-	var sourceObject storeschema.Object
-	for _, object := range currentCursorProviderSchemaObjects() {
-		if object.Name == "agent_provider_sources" {
-			sourceObject = object
-			break
-		}
-	}
+	sourceObject := findSchemaObject(currentCursorProviderSchemaObjects(), "", "agent_provider_sources")
 	if sourceObject.Name == "" {
 		return fmt.Errorf("%w: current cursor source schema missing", ErrMigrationContract)
 	}
-	if err := storeschema.EnsureObjects(ctx, database, []storeschema.Object{sourceObject}); err != nil {
-		return err
-	}
-	for index := range sources {
-		if err := database.Create(&sources[index]).Error; err != nil {
-			return fmt.Errorf("%w: restore cursor provider source: %v", ErrMigrationContract, err)
-		}
-	}
-	if err := database.Exec(`DROP TABLE agent_provider_sources_v22`).Error; err != nil {
-		return fmt.Errorf("%w: drop old cursor provider sources: %v", ErrMigrationContract, err)
-	}
-	return nil
+	return rebuildTableWithGORM[cursorSourceModel](ctx, transaction, "provider, source_key", 100, tableRebuildSpec{
+		table:       sourceObject,
+		backupTable: "agent_provider_sources_v22",
+	})
 }
 
 func migrateProjectIdentityRuleV2(ctx context.Context, transaction *gorm.DB) error {
@@ -1790,25 +1539,6 @@ const healthEventMigrationBatchSize = 100
 
 // rebuildHealthEventsForV14 只用 SQLite 必需 DDL 重建 CHECK；数据搬运保持 GORM 强类型边界。
 func rebuildHealthEventsForV14(ctx context.Context, transaction *gorm.DB) error {
-	if transaction == nil {
-		return fmt.Errorf("%w: invalid health event migration database", ErrMigrationContract)
-	}
-	var models []healthEventModel
-	if err := transaction.WithContext(ctx).Order("event_id").Find(&models).Error; err != nil {
-		return fmt.Errorf("%w: read v13 health events: %v", ErrMigrationContract, err)
-	}
-	indexNames := []string{
-		"idx_health_events_active", "idx_health_events_history", "idx_health_events_severity",
-		"idx_health_events_relation", "idx_health_events_job", "idx_health_events_retention",
-	}
-	for _, indexName := range indexNames {
-		if err := transaction.WithContext(ctx).Exec("DROP INDEX IF EXISTS " + indexName).Error; err != nil {
-			return fmt.Errorf("%w: drop health event index %s: %v", ErrMigrationContract, indexName, err)
-		}
-	}
-	if err := transaction.WithContext(ctx).Exec("ALTER TABLE health_events RENAME TO health_events_v13").Error; err != nil {
-		return fmt.Errorf("%w: rename v13 health events: %v", ErrMigrationContract, err)
-	}
 	var table storeschema.Object
 	var indexes []storeschema.Object
 	for _, object := range currentRuntimeSchemaObjects() {
@@ -1827,19 +1557,15 @@ func rebuildHealthEventsForV14(ctx context.Context, transaction *gorm.DB) error 
 	if table.Name == "" {
 		return fmt.Errorf("%w: v14 health event table is missing", ErrMigrationContract)
 	}
-	if err := storeschema.EnsureObjects(ctx, transaction, []storeschema.Object{table}); err != nil {
-		return err
-	}
-	if len(models) > 0 {
-		if err := transaction.WithContext(ctx).
-			CreateInBatches(&models, healthEventMigrationBatchSize).Error; err != nil {
-			return fmt.Errorf("%w: restore v14 health events: %v", ErrMigrationContract, err)
-		}
-	}
-	if err := transaction.WithContext(ctx).Exec("DROP TABLE health_events_v13").Error; err != nil {
-		return fmt.Errorf("%w: drop v13 health events: %v", ErrMigrationContract, err)
-	}
-	return storeschema.EnsureObjects(ctx, transaction, indexes)
+	return rebuildTableWithGORM[healthEventModel](ctx, transaction, "event_id", healthEventMigrationBatchSize, tableRebuildSpec{
+		table:       table,
+		backupTable: "health_events_v13",
+		dropIndexes: []string{
+			"idx_health_events_active", "idx_health_events_history", "idx_health_events_severity",
+			"idx_health_events_relation", "idx_health_events_job", "idx_health_events_retention",
+		},
+		indexes: indexes,
+	})
 }
 
 func applicationSchemaV1CoreObjects() []storeschema.Object {

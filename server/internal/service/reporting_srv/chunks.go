@@ -77,6 +77,9 @@ func (s *Reporting) acceptChunk(ctx context.Context, p access_dto.Principal, par
 			if previous.Payload != string(payload) {
 				return utils.ErrConflict
 			}
+			if err := s.repository.ReuseChunk(ctx, previous, now); err != nil {
+				return err
+			}
 			if len(metadata) == part.Chunk.Count {
 				return ErrPublicationPending
 			}

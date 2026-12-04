@@ -175,7 +175,7 @@ func TestOrchestratorMergesOverlappingRefresh(t *testing.T) {
 	<-started
 	secondDone := make(chan Receipt, 1)
 	go func() {
-		receipt, _ := orchestrator.Refresh(context.Background(), TriggerManual)
+		receipt, _ := orchestrator.Refresh(context.Background(), TriggerForeground)
 		secondDone <- receipt
 	}()
 	time.Sleep(20 * time.Millisecond)
@@ -432,12 +432,196 @@ func TestOrchestratorSkipsDisabledProviderWithoutCallingAdapter(t *testing.T) {
 	}
 }
 
-func TestOrchestratorAGYOnlineQuotaNotifiesGenericQuotaDomain(t *testing.T) {
+func TestOrchestratorAGYOnlineQuotaNotifiesAGYQuotaDomain(t *testing.T) {
 	t.Parallel()
-	if got := domainFor(agentprovider.AGY, ComponentAGYQuota); got != core.InvalidationQuota {
-		t.Fatalf("domainFor(agy, online_quota) = %q, want %q", got, core.InvalidationQuota)
+	if got := domainFor(agentprovider.AGY, ComponentAGYQuota); got != core.InvalidationQuotaAGY {
+		t.Fatalf("domainFor(agy, online_quota) = %q, want %q", got, core.InvalidationQuotaAGY)
 	}
 	if got := domainFor(agentprovider.Codex, ComponentCodexQuota); got != core.InvalidationQuotaCodex {
 		t.Fatalf("domainFor(codex, online_quota) = %q, want %q", got, core.InvalidationQuotaCodex)
 	}
+}
+
+type triggerAwareProvider struct {
+	mu           sync.Mutex
+	triggers     []string
+	firstStarted chan struct{}
+	firstRelease chan struct{}
+	once         sync.Once
+}
+
+func (p *triggerAwareProvider) RefreshProvider(ctx context.Context, trigger string) ProviderResult {
+	p.mu.Lock()
+	p.triggers = append(p.triggers, trigger)
+	p.mu.Unlock()
+	if trigger == TriggerScheduled {
+		p.once.Do(func() {
+			if p.firstStarted != nil {
+				close(p.firstStarted)
+			}
+		})
+		if p.firstRelease != nil {
+			select {
+			case <-p.firstRelease:
+			case <-ctx.Done():
+				return cancelledProvider(agentprovider.Cursor)
+			}
+		}
+		return ProviderResult{
+			Provider:   agentprovider.Cursor,
+			Status:     StatusNotDue,
+			Components: []ComponentResult{{Component: ComponentCursorDashboard, Status: StatusNotDue, ReasonCode: ReasonNotDue}},
+		}
+	}
+	return ProviderResult{
+		Provider:   agentprovider.Cursor,
+		Status:     StatusRefreshed,
+		Components: []ComponentResult{{Component: ComponentCursorDashboard, Status: StatusRefreshed, Attempted: true}},
+	}
+}
+
+func TestOrchestratorManualFollowsUpNonInteractiveFlight(t *testing.T) {
+	t.Parallel()
+
+	cursor := &triggerAwareProvider{
+		firstStarted: make(chan struct{}),
+		firstRelease: make(chan struct{}),
+	}
+	orchestrator, err := New(Config{
+		Cursor: cursor,
+		Grok:   &stubProvider{result: UnavailableProvider(agentprovider.Grok, ComponentGrokLocal, ComponentGrokBilling)},
+		Codex:  &stubProvider{result: UnavailableProvider(agentprovider.Codex, ComponentCodexLocal)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	bgDone := make(chan Receipt, 1)
+	go func() {
+		receipt, _ := orchestrator.Refresh(context.Background(), TriggerScheduled)
+		bgDone <- receipt
+	}()
+	<-cursor.firstStarted
+
+	manualDone := make(chan Receipt, 1)
+	go func() {
+		receipt, _ := orchestrator.Refresh(context.Background(), TriggerManual)
+		manualDone <- receipt
+	}()
+
+	time.Sleep(20 * time.Millisecond)
+	close(cursor.firstRelease)
+
+	bgReceipt := <-bgDone
+	manualReceipt := <-manualDone
+
+	if bgReceipt.Providers[1].Status != StatusNotDue {
+		t.Fatalf("background receipt cursor status = %q, want %q", bgReceipt.Providers[1].Status, StatusNotDue)
+	}
+	if manualReceipt.Trigger != TriggerManual || manualReceipt.Providers[1].Status != StatusRefreshed {
+		t.Fatalf("manual receipt = %#v, want TriggerManual with Cursor StatusRefreshed", manualReceipt)
+	}
+	cursor.mu.Lock()
+	defer cursor.mu.Unlock()
+	if len(cursor.triggers) != 2 || cursor.triggers[0] != TriggerScheduled || cursor.triggers[1] != TriggerManual {
+		t.Fatalf("triggers = %v, want [scheduled manual]", cursor.triggers)
+	}
+}
+
+func TestOrchestratorLeaderCancelDoesNotAbortFollower(t *testing.T) {
+	t.Parallel()
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	cursor := &stubProvider{
+		result: ProviderResult{
+			Provider:   agentprovider.Cursor,
+			Status:     StatusRefreshed,
+			Components: []ComponentResult{{Component: ComponentCursorLocal, Status: StatusRefreshed, Attempted: true}},
+		},
+		started: started,
+		release: release,
+	}
+	orchestrator, err := New(Config{
+		Cursor: cursor,
+		Grok:   &stubProvider{result: UnavailableProvider(agentprovider.Grok, ComponentGrokLocal)},
+		Codex:  &stubProvider{result: UnavailableProvider(agentprovider.Codex, ComponentCodexLocal)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	leaderCtx, cancelLeader := context.WithCancel(context.Background())
+	leaderErr := make(chan error, 1)
+	go func() {
+		_, err := orchestrator.Refresh(leaderCtx, TriggerManual)
+		leaderErr <- err
+	}()
+	<-started
+
+	followerResult := make(chan struct {
+		receipt Receipt
+		err     error
+	}, 1)
+	go func() {
+		r, e := orchestrator.Refresh(context.Background(), TriggerManual)
+		followerResult <- struct {
+			receipt Receipt
+			err     error
+		}{r, e}
+	}()
+
+	time.Sleep(20 * time.Millisecond)
+	// Leader 取消后不应中断仍在等待的 follower
+	cancelLeader()
+	if err := <-leaderErr; !errors.Is(err, context.Canceled) {
+		t.Fatalf("leader err = %v, want context.Canceled", err)
+	}
+
+	close(release)
+	res := <-followerResult
+	if res.err != nil || res.receipt.Providers[1].Status != StatusRefreshed {
+		t.Fatalf("follower result = %#v, err=%v, want StatusRefreshed", res.receipt, res.err)
+	}
+	if cursor.calls.Load() != 1 {
+		t.Fatalf("cursor calls = %d, want 1", cursor.calls.Load())
+	}
+}
+
+func TestRefreshAfterLastWaiterCancelsGetsFreshExecution(t *testing.T) {
+	ctx := context.Background()
+	provider := &stubProvider{result: UnavailableProvider(agentprovider.Cursor, ComponentCursorLocal)}
+	o, err := New(Config{Cursor: provider, Grok: provider, Codex: provider})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The last waiter detached; its canceled worker is finishing adapter cleanup.
+	old := &refreshFlight{done: make(chan struct{}), interactive: true, err: context.Canceled}
+	o.flight = old
+	arrived := make(chan struct{})
+	waitCtx := &signalWaitContext{Context: ctx, arrived: arrived}
+	result := make(chan error, 1)
+	go func() {
+		_, err := o.Refresh(waitCtx, TriggerManual)
+		result <- err
+	}()
+	<-arrived
+	o.mu.Lock()
+	o.flight = nil
+	o.mu.Unlock()
+	close(old.done)
+	if err := <-result; err != nil || provider.calls.Load() != 3 {
+		t.Fatalf("new refresh inherited detached flight: err=%v calls=%d", err, provider.calls.Load())
+	}
+}
+
+type signalWaitContext struct {
+	context.Context
+	arrived chan struct{}
+	once    sync.Once
+}
+
+func (c *signalWaitContext) Done() <-chan struct{} {
+	c.once.Do(func() { close(c.arrived) })
+	return c.Context.Done()
 }

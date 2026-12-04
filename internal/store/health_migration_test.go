@@ -15,12 +15,12 @@ import (
 
 func TestApplicationSchemaV14CreatesHealthEvaluatorEventAllowlist(t *testing.T) {
 	t.Parallel()
-	if applicationSchemaVersion != applicationSchemaV40Version {
-		t.Fatalf("applicationSchemaVersion = %d, want 34", applicationSchemaVersion)
+	if applicationSchemaVersion != applicationSchemaV41Version {
+		t.Fatalf("applicationSchemaVersion = %d, want %d", applicationSchemaVersion, applicationSchemaV41Version)
 	}
 	const wantChecksum = "684650b2128c1aeb7db65433d6f6e3349111fff714804e694dfa98c097ed11af"
-	if got := applicationSchemaV14Checksum(); got != wantChecksum {
-		t.Fatalf("applicationSchemaV14Checksum() = %q, want frozen %q", got, wantChecksum)
+	if got := applicationSchemaChecksum(14); got != wantChecksum {
+		t.Fatalf("applicationSchemaChecksum(14) = %q, want frozen %q", got, wantChecksum)
 	}
 	repository := openRuntimeRepository(t)
 	allowed := []struct {

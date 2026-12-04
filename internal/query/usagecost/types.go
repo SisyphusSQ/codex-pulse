@@ -51,10 +51,22 @@ type UsageTotals struct {
 }
 
 type TrendPoint struct {
-	Key       string                 `json:"key"`
-	StartAtMS basequery.NumericValue `json:"startAtMs"`
-	EndAtMS   basequery.NumericValue `json:"endAtMs"`
-	Totals    UsageTotals            `json:"totals"`
+	Key            string                 `json:"key"`
+	StartAtMS      basequery.NumericValue `json:"startAtMs"`
+	EndAtMS        basequery.NumericValue `json:"endAtMs"`
+	Totals         UsageTotals            `json:"totals"`
+	ModelBreakdown *ModelTrendBreakdown   `json:"modelBreakdown,omitempty"`
+}
+
+type ModelTrendBreakdown struct {
+	Available bool                `json:"available"`
+	Segments  []ModelTrendSegment `json:"segments,omitempty"`
+}
+
+type ModelTrendSegment struct {
+	ModelKey    string  `json:"modelKey"`
+	DisplayName *string `json:"displayName,omitempty"`
+	Tokens      int64   `json:"tokens"`
 }
 
 type ReasonCount struct {
@@ -111,6 +123,17 @@ type CursorUsagePoolSummary struct {
 	CursorTokenFeeUSDMicros basequery.NumericValue `json:"cursorTokenFeeUsdMicros"`
 }
 
+type ActivitySummary struct {
+	ActiveDays             int32   `json:"activeDays"`
+	CurrentStreakDays      int32   `json:"currentStreakDays"`
+	LongestStreakDays      int32   `json:"longestStreakDays"`
+	TotalDays              int32   `json:"totalDays"`
+	TotalTokens            *int64  `json:"totalTokens,omitempty"`
+	AverageActiveDayTokens *int64  `json:"averageActiveDayTokens,omitempty"`
+	PeakDayDate            *string `json:"peakDayDate,omitempty"`
+	PeakDayTokens          *int64  `json:"peakDayTokens,omitempty"`
+}
+
 type UsageCostResponse struct {
 	ProviderContext         agentprovider.Context    `json:"providerContext"`
 	Meta                    basequery.ResponseMeta   `json:"meta"`
@@ -131,6 +154,8 @@ type UsageCostResponse struct {
 	CursorTokenFeeUSDMicros *basequery.NumericValue  `json:"cursorTokenFeeUsdMicros,omitempty"`
 	CursorBilling           *CursorBillingSummary    `json:"cursorBilling,omitempty"`
 	CursorUsagePools        []CursorUsagePoolSummary `json:"cursorUsagePools"`
+	ActivitySummary         *ActivitySummary         `json:"activitySummary,omitempty"`
+	CacheHitRate            *float64                 `json:"cacheHitRate,omitempty"`
 }
 
 type AttributionValue struct {

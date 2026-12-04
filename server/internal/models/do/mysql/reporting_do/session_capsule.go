@@ -11,6 +11,7 @@ type SessionCapsule struct {
 	FactsDigest string
 	Throughput  *string
 	CacheUsage  *string
+	SessionRole *string
 }
 
 func (SessionCapsule) TableName() string { return "pulse_session_capsules" }

@@ -5,9 +5,7 @@ import (
 	"errors"
 	"log"
 	"math"
-	"net/http"
 	"os"
-	"strings"
 	"sync"
 	"time"
 
@@ -22,13 +20,10 @@ import (
 	"github.com/SisyphusSQ/codex-pulse/internal/codex/subscriptionaccounts"
 	"github.com/SisyphusSQ/codex-pulse/internal/codex/subscriptiontier"
 	"github.com/SisyphusSQ/codex-pulse/internal/core"
-	"github.com/SisyphusSQ/codex-pulse/internal/cursorprovider"
-	"github.com/SisyphusSQ/codex-pulse/internal/grokprovider"
 	appLifecycle "github.com/SisyphusSQ/codex-pulse/internal/lifecycle"
 	"github.com/SisyphusSQ/codex-pulse/internal/lightindex"
 	"github.com/SisyphusSQ/codex-pulse/internal/liveindex"
 	"github.com/SisyphusSQ/codex-pulse/internal/preferences"
-	"github.com/SisyphusSQ/codex-pulse/internal/providerrefresh"
 	"github.com/SisyphusSQ/codex-pulse/internal/reporting"
 	"github.com/SisyphusSQ/codex-pulse/internal/scheduler"
 	"github.com/SisyphusSQ/codex-pulse/internal/store"
@@ -69,12 +64,6 @@ type applicationAccountReader func(
 	appserver.ProcessOptions,
 ) (*appserver.AccountSnapshot, error)
 
-type cursorAccountReader func(context.Context) (cursorprovider.DesktopAccountSnapshot, error)
-
-type grokAccountReader func() (grokprovider.AccountSnapshot, error)
-
-type grokProfileReader func(context.Context) (grokprovider.AccountSnapshot, error)
-
 type ApplicationLifecycleRuntimeConfig struct {
 	Database             *storesqlite.Store
 	Preferences          confirmedPreferencesLoader
@@ -94,27 +83,24 @@ type ApplicationLifecycleRuntimeConfig struct {
 }
 
 type applicationLifecycleRuntime struct {
-	adapter             *LifecycleEventAdapter
-	coordinator         *appLifecycle.Coordinator
-	scheduler           *scheduler.Service
-	repository          *store.Repository
-	lightRepository     *storelight.Repository
-	quota               *applicationQuotaRuntime
-	preferences         *preferences.Service
-	settingsLoader      confirmedPreferencesLoader
-	accountReader       applicationAccountReader
-	cursorAccountReader cursorAccountReader
-	grokAccountReader   grokAccountReader
-	grokProfileReader   grokProfileReader
-	database            *storesqlite.Store
-	invalidation        queryInvalidationNotifier
-	cancel              context.CancelFunc
-	workerDone          chan error
-	lightRuntime        *lightindex.Runtime
-	lightRun            *lightindex.Run
-	lightMu             sync.Mutex
-	controlCtx          context.Context
-	controlStop         context.CancelFunc
+	adapter         *LifecycleEventAdapter
+	coordinator     *appLifecycle.Coordinator
+	scheduler       *scheduler.Service
+	repository      *store.Repository
+	lightRepository *storelight.Repository
+	quota           *applicationQuotaRuntime
+	preferences     *preferences.Service
+	settingsLoader  confirmedPreferencesLoader
+	accountReader   applicationAccountReader
+	database        *storesqlite.Store
+	invalidation    queryInvalidationNotifier
+	cancel          context.CancelFunc
+	workerDone      chan error
+	lightRuntime    *lightindex.Runtime
+	lightRun        *lightindex.Run
+	lightMu         sync.Mutex
+	controlCtx      context.Context
+	controlStop     context.CancelFunc
 
 	controlMu        sync.Mutex
 	controlAccepting bool
@@ -126,9 +112,6 @@ type applicationLifecycleRuntime struct {
 	drainOnce  sync.Once
 	drainDone  chan struct{}
 	drainErr   error
-
-	globalRefreshMu sync.Mutex
-	globalRefresh   *providerrefresh.Orchestrator
 
 	closeOnce sync.Once
 	closeDone chan struct{}
@@ -426,32 +409,6 @@ func startApplicationLifecycleRuntime(
 		closeDone: make(chan struct{}),
 	}
 	globalOwner.runtime = runtime
-	if cursorConfig, configErr := cursorprovider.DefaultConfig(); configErr == nil {
-		if cursorAuth, authErr := cursorprovider.NewDesktopAuthReader(cursorConfig.StateDatabase, time.Now); authErr == nil {
-			runtime.cursorAccountReader = cursorAuth.ReadAccountSnapshot
-		}
-	}
-	if grokConfig, configErr := grokprovider.DefaultConfig(); configErr == nil {
-		if grokAuth, authErr := grokprovider.NewAuthReader(
-			grokConfig.AuthPath,
-			time.Now,
-			grokprovider.AuthReaderConfig{RefreshEnabled: func() bool {
-				current, loadErr := loader.LoadPreferences(context.Background())
-				return loadErr == nil && current.Online.GrokAutoRefreshEnabled
-			}},
-		); authErr == nil {
-			runtime.grokAccountReader = grokAuth.ReadAccountSnapshot
-			if accountClient, accountErr := grokprovider.NewAccountClient(grokprovider.AccountClientConfig{
-				BaseURL: grokConfig.BillingBaseURL,
-				HTTPClient: &http.Client{
-					Timeout: 15 * time.Second,
-				},
-				TokenSource: grokAuth,
-			}); accountErr == nil {
-				runtime.grokProfileReader = accountClient.GetAccount
-			}
-		}
-	}
 	if useLightIndex {
 		runtime.workerDone <- nil
 		lightReconcileRunner.setTrigger(runtime.triggerLightIndex)
@@ -1021,17 +978,6 @@ func (provider fileConfirmedHomeProvider) CurrentHome(ctx context.Context) (appL
 	}, nil
 }
 
-func grokSubscriptionPlan(ctx context.Context, runtime *applicationLifecycleRuntime) string {
-	if runtime == nil || runtime.repository == nil {
-		return ""
-	}
-	snapshot, err := runtime.repository.GrokSnapshot(ctx)
-	if err != nil || snapshot.Billing == nil || snapshot.BillingStale || snapshot.Billing.SubscriptionTier == nil {
-		return ""
-	}
-	return strings.TrimSpace(*snapshot.Billing.SubscriptionTier)
-}
-
 func (runtime *applicationLifecycleRuntime) AccountSnapshot(
 	ctx context.Context,
 	query core.AccountSnapshotQuery,
@@ -1043,64 +989,8 @@ func (runtime *applicationLifecycleRuntime) AccountSnapshot(
 	if err != nil {
 		return core.AccountSnapshot{}, err
 	}
-	switch provider {
-	case agentprovider.Cursor:
-		if runtime.cursorAccountReader == nil {
-			return core.AccountSnapshot{}, nil
-		}
-		account, err := runtime.cursorAccountReader(ctx)
-		if err != nil {
-			return core.AccountSnapshot{}, err
-		}
-		email, plan := strings.TrimSpace(account.Email), strings.TrimSpace(account.MembershipType)
-		if email == "" && plan == "" {
-			return core.AccountSnapshot{}, nil
-		}
-		identity := &core.AccountIdentity{Type: agentprovider.Cursor}
-		if email != "" {
-			identity.Email = &email
-		}
-		if plan != "" {
-			identity.PlanType = &plan
-		}
-		return core.AccountSnapshot{Account: identity}, nil
-	case agentprovider.DSH, agentprovider.AGY:
+	if provider != agentprovider.Codex {
 		return core.AccountSnapshot{}, nil
-	case agentprovider.Grok:
-		var cached grokprovider.AccountSnapshot
-		if runtime.grokAccountReader != nil {
-			if account, readErr := runtime.grokAccountReader(); readErr == nil {
-				cached = account
-			}
-		}
-		var profile grokprovider.AccountSnapshot
-		if runtime.grokProfileReader != nil {
-			if account, readErr := runtime.grokProfileReader(ctx); readErr == nil {
-				profile = account
-			}
-		}
-		email := strings.TrimSpace(profile.Email)
-		if email == "" {
-			email = strings.TrimSpace(cached.Email)
-		}
-		plan := strings.TrimSpace(profile.Subscription)
-		if plan == "" {
-			plan = grokSubscriptionPlan(ctx, runtime)
-		}
-		if email == "" && plan == "" {
-			return core.AccountSnapshot{}, nil
-		}
-		identity := &core.AccountIdentity{Type: agentprovider.Grok}
-		if email != "" {
-			identity.Email = &email
-		}
-		if plan != "" {
-			identity.PlanType = &plan
-		}
-		return core.AccountSnapshot{Account: identity}, nil
-	case agentprovider.Codex:
-	default:
-		return core.AccountSnapshot{}, ErrApplicationLifecycleRuntime
 	}
 	var binding *store.CodexAccountBinding
 	if runtime.repository != nil {

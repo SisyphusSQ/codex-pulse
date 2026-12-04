@@ -41,14 +41,26 @@ func (discardSnapshotWriter) ReplaceCursorSnapshot(context.Context, store.Cursor
 func TestRejectedBackgroundRefreshClearsSingleFlightFlag(t *testing.T) {
 	t.Parallel()
 	beginner := &rejectingProviderBeginner{}
-	service := &QueryService{beginner: beginner}
+	dir := t.TempDir()
+	collector, err := NewCollector(discardSnapshotWriter{}, Config{
+		ProjectsRoot:         filepath.Join(dir, "projects"),
+		StateDatabase:        filepath.Join(dir, "state.vscdb"),
+		ConversationDatabase: filepath.Join(dir, "conversation.db"),
+		AITrackingDatabase:   filepath.Join(dir, "tracking.db"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	service, err := NewQueryService(collector, fixedSnapshotReader{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	service.BindBeginner(beginner)
 	for attempt := int64(1); attempt <= 2; attempt++ {
 		service.scheduleLocalRefresh()
 		deadline := time.Now().Add(time.Second)
 		for time.Now().Before(deadline) {
-			service.refreshMu.Lock()
-			refreshing := service.localRefreshing
-			service.refreshMu.Unlock()
+			refreshing := service.cache.IsRefreshing("local")
 			if beginner.calls.Load() >= attempt && !refreshing {
 				break
 			}

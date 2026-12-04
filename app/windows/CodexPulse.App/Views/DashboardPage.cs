@@ -89,6 +89,15 @@ internal sealed class DashboardPage : FeaturePage
         activity.Children.Clear();if(last is null)return;
         var complete=DashboardPresentation.Complete(activityProvider==""?last.ActivityCoverageState:last.ActivityProviderCoverage.FirstOrDefault(value=>value.Provider==activityProvider)?.CoverageState);
         var days=DashboardPresentation.Calendar(last.Activity.Select(point=>((NumericValue?)point.StartAtMs,activityProvider==""?point.TotalTokens:point.Shares.FirstOrDefault(share=>share.Provider==activityProvider)?.TotalTokens,(NumericValue?)null)),DateOnly.FromDateTime(DateTime.Today),last.ReportingTimeZone,complete);
+        var statistics=DashboardPresentation.Statistics(activityProvider==""?last.ActivitySummary:null,days,complete);
+        var valid=statistics.Total is not null;
+        var peakLabel=statistics.PeakDate is not null?L.Text("峰值日 Token","Peak-day tokens")+" · "+statistics.PeakDate:L.Text("峰值日 Token","Peak-day tokens");
+        activity.Children.Add(PresentationControls.MetricStrip(
+            (L.Text("365 天 Token","365-day tokens"),L.Tokens(statistics.Total)),
+            (L.Text("活跃日均 Token","Avg active-day tokens"),L.Tokens(statistics.AverageActiveDay)),
+            (peakLabel,L.Tokens(statistics.Peak)),
+            (L.Text("活跃天数","Active days"),valid?statistics.ActiveDays.ToString(L.Culture):"—"),
+            (L.Text("当前 / 最长连续天数","Current / longest streak"),valid?$"{statistics.CurrentStreak} / {statistics.LongestStreak}":"—")));
         activity.Children.Add(PresentationControls.Caption(L.Text("最近 365 天 · ","Last 365 days · ")+(complete?L.Text("完整覆盖","Complete coverage"):L.Text("部分或未知；缺失日不计零","Partial or unknown; missing days remain unknown"))));
         activity.Children.Add(Charts.Calendar(days,L));
     }

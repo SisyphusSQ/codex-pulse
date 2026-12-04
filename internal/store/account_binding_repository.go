@@ -74,7 +74,7 @@ func (repository *Repository) MarkCodexAccountBindingPending(
 				ObservedAtMS:      observedAtMS,
 				Reason:            reason,
 			},
-			LastConfirmedScope: cloneQuotaString(current.LastConfirmedScope),
+			LastConfirmedScope: clonePtr(current.LastConfirmedScope),
 			Present:            true,
 		}
 		if err := persistCodexAccountBinding(ctx, transaction, next); err != nil {
@@ -140,12 +140,12 @@ func (repository *Repository) ConfirmCodexAccountBindingWithRetention(
 		next := storedCodexAccountBinding{
 			CodexAccountBinding: CodexAccountBinding{
 				State:             CodexAccountBindingConfirmed,
-				AccountScope:      cloneQuotaString(&accountScope),
+				AccountScope:      clonePtr(&accountScope),
 				BindingGeneration: generation,
 				ObservedAtMS:      observedAtMS,
 				Reason:            reason,
 			},
-			LastConfirmedScope: cloneQuotaString(&accountScope),
+			LastConfirmedScope: clonePtr(&accountScope),
 			Present:            true,
 		}
 		changed = codexAccountBindingObservableChanged(current.CodexAccountBinding, next.CodexAccountBinding)
@@ -191,7 +191,7 @@ func (repository *Repository) SetCodexAccountBindingUnavailable(
 				ObservedAtMS:      observedAtMS,
 				Reason:            reason,
 			},
-			LastConfirmedScope: cloneQuotaString(current.LastConfirmedScope),
+			LastConfirmedScope: clonePtr(current.LastConfirmedScope),
 			Present:            true,
 		}
 		changed = codexAccountBindingObservableChanged(current.CodexAccountBinding, next.CodexAccountBinding)
@@ -288,12 +288,12 @@ func loadStoredCodexAccountBinding(
 	return storedCodexAccountBinding{
 		CodexAccountBinding: CodexAccountBinding{
 			State:             state,
-			AccountScope:      cloneQuotaString(model.AccountScope),
+			AccountScope:      clonePtr(model.AccountScope),
 			BindingGeneration: model.BindingGeneration,
 			ObservedAtMS:      model.ObservedAtMS,
 			Reason:            reason,
 		},
-		LastConfirmedScope: cloneQuotaString(model.LastConfirmedScope),
+		LastConfirmedScope: clonePtr(model.LastConfirmedScope),
 		Present:            true,
 	}, nil
 }
@@ -306,8 +306,8 @@ func persistCodexAccountBinding(
 	model := codexAccountBindingModel{
 		SingletonID:        1,
 		State:              string(value.State),
-		AccountScope:       cloneQuotaString(value.AccountScope),
-		LastConfirmedScope: cloneQuotaString(value.LastConfirmedScope),
+		AccountScope:       clonePtr(value.AccountScope),
+		LastConfirmedScope: clonePtr(value.LastConfirmedScope),
 		BindingGeneration:  value.BindingGeneration,
 		ObservedAtMS:       value.ObservedAtMS,
 		Reason:             string(value.Reason),

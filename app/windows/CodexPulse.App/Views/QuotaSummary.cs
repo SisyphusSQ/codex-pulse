@@ -10,13 +10,13 @@ namespace CodexPulse.App.Views;
 
 internal static class QuotaSummary
 {
-    public static FrameworkElement Create(CurrentQuota? quota, string provider, Localization l, bool compact=false)
+    public static FrameworkElement Create(CurrentQuota? quota, string provider, Localization l, bool compact=false, IReadOnlyList<QuotaDisplayPool>? displayPools=null)
     {
         var body=new StackPanel { Spacing=12 };
         if(provider=="dsh") { body.Children.Add(PresentationControls.Text(l.Text("DSH 不提供官方额度。","DSH does not provide an official quota."))); return body; }
         if(provider=="agy" && quota is not null)
         {
-            var pools=QuotaPresentation.AgyPools(quota,l);
+            var pools=QuotaPresentation.AgyPools(quota,l,displayPools);
             if(pools.Count==0)
             {
                 body.Children.Add(PresentationControls.Text(l.Text("尚无可用额度；用量分析仍可独立读取。","No quota is available yet. Usage analysis can load independently.")));
@@ -71,8 +71,8 @@ internal static class QuotaSummary
         foreach(var window in windows)
         {
             var name=QuotaPresentation.WindowName(window.LimitId,window.HasLimitName?window.LimitName:null,window.HasWindowMinutes?window.WindowMinutes:null,l);
-            var expired=window.HasResetsAtMs && window.ResetsAtMs<=quota!.EvaluatedAtMs;
-            var value=expired?null:QuotaPresentation.Percent(window.HasRemainingPercent,window.RemainingPercent);
+            var expired=QuotaPresentation.IsExpired(window,quota!.EvaluatedAtMs);
+            var value=QuotaPresentation.EffectiveRemaining(window,quota.EvaluatedAtMs);
             var known=value is not null;
             var remaining=QuotaPresentation.PercentText(value,l);
             var row=new StackPanel { Spacing=6, Margin=new Thickness(0,2,0,2) };
@@ -90,8 +90,9 @@ internal static class QuotaSummary
             else {row.Children.Add(title);row.Children.Add(valueRow);}
             if(known)
             {
-                var progress=new ProgressBar { Minimum=0,Maximum=100,Value=window.RemainingPercent,Height=6,Foreground=new SolidColorBrush(window.RemainingPercent>40?ColorHelper.FromArgb(255,44,157,89):window.RemainingPercent>20?ColorHelper.FromArgb(255,184,135,13):ColorHelper.FromArgb(255,210,66,66)) };
-                AutomationProperties.SetName(progress,name+" · "+remaining+" · "+(window.RemainingPercent>40?l.Text("正常","Normal"):window.RemainingPercent>20?l.Text("需要关注","Needs attention"):l.Text("需要处理","Action required")));
+                var remainingValue=value!.Value;
+                var progress=new ProgressBar { Minimum=0,Maximum=100,Value=remainingValue,Height=6,Foreground=new SolidColorBrush(remainingValue>40?ColorHelper.FromArgb(255,44,157,89):remainingValue>20?ColorHelper.FromArgb(255,184,135,13):ColorHelper.FromArgb(255,210,66,66)) };
+                AutomationProperties.SetName(progress,name+" · "+remaining+" · "+(remainingValue>40?l.Text("正常","Normal"):remainingValue>20?l.Text("需要关注","Needs attention"):l.Text("需要处理","Action required")));
                 row.Children.Add(progress);
             }
             var freshness=window.Freshness is "fresh" or "current" || !known?"":" · "+QuotaPresentation.Freshness(window.Freshness,l);

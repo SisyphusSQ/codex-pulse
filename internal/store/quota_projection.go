@@ -343,6 +343,29 @@ func (repository *Repository) ListQuotaArbitrationEvidence(
 	return evidence, err
 }
 
+// VerifyQuotaProjection explicitly replays full arbitration from immutable
+// observations and compares against persisted quota_current and
+// quota_arbitration_evidence rows. Hot read paths use lightweight structural
+// checks instead; callers invoke this method for explicit integrity checks.
+func (repository *Repository) VerifyQuotaProjection(
+	ctx context.Context,
+	accountScope string,
+	windowKind QuotaWindowKind,
+	limitID string,
+) error {
+	if repository == nil || repository.database == nil {
+		return ErrInvalidRepository
+	}
+	key := quotaProjectionKey{accountScope: accountScope, windowKind: windowKind, limitID: limitID}
+	if err := validateQuotaProjectionKey(key); err != nil {
+		return err
+	}
+	return repository.database.ViewSnapshot(ctx, func(ctx context.Context, transaction *gorm.DB) error {
+		_, err := repository.readAndVerifyQuotaProjection(ctx, transaction, key)
+		return err
+	})
+}
+
 func validateQuotaProjectionKey(key quotaProjectionKey) error {
 	if !validCodexAccountScope(key.accountScope) || !validQuotaWindowKind(key.windowKind) ||
 		key.limitID == "" || len(key.limitID) > 512 {
@@ -357,14 +380,14 @@ func quotaCurrentModelFromDomain(current QuotaCurrent) (quotaCurrentModel, error
 	}
 	return quotaCurrentModel{
 		AccountScope: current.AccountScope, WindowKind: string(current.WindowKind), LimitID: current.LimitID,
-		ObservationID:        cloneQuotaString(current.ObservationID),
-		EffectiveUsedPercent: cloneQuotaFloatPointer(current.EffectiveUsedPercent),
-		WindowMinutes:        cloneQuotaInt64Pointer(current.WindowMinutes), ResetsAtMS: cloneQuotaInt64Pointer(current.ResetsAtMS),
-		WindowGeneration: cloneQuotaInt64Pointer(current.WindowGeneration),
+		ObservationID:        clonePtr(current.ObservationID),
+		EffectiveUsedPercent: clonePtr(current.EffectiveUsedPercent),
+		WindowMinutes:        clonePtr(current.WindowMinutes), ResetsAtMS: clonePtr(current.ResetsAtMS),
+		WindowGeneration: clonePtr(current.WindowGeneration),
 		SelectedSource:   optionalQuotaSourceString(current.SelectedSource),
 		FreshnessState:   string(current.FreshnessState), ConflictState: string(current.ConflictState),
-		FreshUntilMS: cloneQuotaInt64Pointer(current.FreshUntilMS), LastSuccessAtMS: cloneQuotaInt64Pointer(current.LastSuccessAtMS),
-		LastAttemptAtMS: cloneQuotaInt64Pointer(current.LastAttemptAtMS), RuleVersion: current.RuleVersion,
+		FreshUntilMS: clonePtr(current.FreshUntilMS), LastSuccessAtMS: clonePtr(current.LastSuccessAtMS),
+		LastAttemptAtMS: clonePtr(current.LastAttemptAtMS), RuleVersion: current.RuleVersion,
 		ExplanationCode: string(current.ExplanationCode), EvaluatedAtMS: current.EvaluatedAtMS,
 	}, nil
 }
@@ -377,13 +400,13 @@ func quotaCurrentFromModel(model quotaCurrentModel) (QuotaCurrent, error) {
 	}
 	current := QuotaCurrent{
 		AccountScope: model.AccountScope, WindowKind: QuotaWindowKind(model.WindowKind), LimitID: model.LimitID,
-		ObservationID:        cloneQuotaString(model.ObservationID),
-		EffectiveUsedPercent: cloneQuotaFloatPointer(model.EffectiveUsedPercent),
-		WindowMinutes:        cloneQuotaInt64Pointer(model.WindowMinutes), ResetsAtMS: cloneQuotaInt64Pointer(model.ResetsAtMS),
-		WindowGeneration: cloneQuotaInt64Pointer(model.WindowGeneration), SelectedSource: source,
+		ObservationID:        clonePtr(model.ObservationID),
+		EffectiveUsedPercent: clonePtr(model.EffectiveUsedPercent),
+		WindowMinutes:        clonePtr(model.WindowMinutes), ResetsAtMS: clonePtr(model.ResetsAtMS),
+		WindowGeneration: clonePtr(model.WindowGeneration), SelectedSource: source,
 		FreshnessState: QuotaCurrentFreshness(model.FreshnessState), ConflictState: QuotaConflictState(model.ConflictState),
-		FreshUntilMS: cloneQuotaInt64Pointer(model.FreshUntilMS), LastSuccessAtMS: cloneQuotaInt64Pointer(model.LastSuccessAtMS),
-		LastAttemptAtMS: cloneQuotaInt64Pointer(model.LastAttemptAtMS), RuleVersion: model.RuleVersion,
+		FreshUntilMS: clonePtr(model.FreshUntilMS), LastSuccessAtMS: clonePtr(model.LastSuccessAtMS),
+		LastAttemptAtMS: clonePtr(model.LastAttemptAtMS), RuleVersion: model.RuleVersion,
 		ExplanationCode: QuotaExplanationCode(model.ExplanationCode), EvaluatedAtMS: model.EvaluatedAtMS,
 	}
 	if err := validateQuotaCurrent(current); err != nil {
@@ -741,12 +764,4 @@ func optionalQuotaSourceString(source *QuotaSource) *string {
 	}
 	value := string(*source)
 	return &value
-}
-
-func cloneQuotaFloatPointer(value *float64) *float64 {
-	if value == nil {
-		return nil
-	}
-	cloned := *value
-	return &cloned
 }

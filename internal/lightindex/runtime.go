@@ -3,13 +3,13 @@ package lightindex
 import (
 	"context"
 	"errors"
-	"io"
 	"io/fs"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/SisyphusSQ/codex-pulse/internal/attribution"
 	"github.com/SisyphusSQ/codex-pulse/internal/codex/appserver"
 	logsource "github.com/SisyphusSQ/codex-pulse/internal/codex/logs/source"
 	"github.com/SisyphusSQ/codex-pulse/internal/store"
@@ -26,6 +26,7 @@ const (
 	interactiveScanSliceTime            = 200 * time.Millisecond
 	backgroundIndexNoticeInterval       = 30 * time.Second
 	maxSessionScanAttempts              = 8
+	maxChangedDuringScanRetries         = 2
 )
 
 var errTokenScanLineTooLong = errors.New("token scan line exceeds maximum")
@@ -722,6 +723,7 @@ func (runtime *Runtime) scanSession(
 	useCached bool,
 ) (bool, error) {
 	var lastErr error
+	changedRetries := 0
 	for attempt := 0; attempt < maxSessionScanAttempts; attempt++ {
 		var cached *storelight.LightSessionScanSnapshot
 		if attempt == 0 && useCached {
@@ -732,9 +734,14 @@ func (runtime *Runtime) scanSession(
 			return published, nil
 		}
 		lastErr = err
-		if !errors.Is(err, storelight.ErrLightTokenConflict) {
-			return published, err
+		if errors.Is(err, storelight.ErrLightTokenConflict) {
+			continue
 		}
+		if errors.Is(err, logsource.ErrChangedDuringScan) && changedRetries < maxChangedDuringScanRetries {
+			changedRetries++
+			continue
+		}
+		return published, err
 	}
 	return false, lastErr
 }
@@ -823,30 +830,39 @@ func (runtime *Runtime) scanSessionData(ctx context.Context, home storelight.Lig
 		case RefreshReuse:
 			return runtime.repository.SetLightScanState(ctx, home, session, "complete", runtime.clock().UnixMilli())
 		case RefreshAppend:
+			startedAtMS := runtime.clock().UnixMilli()
 			generation, err := runtime.repository.StartLightTokenAppend(
-				ctx, session.SessionID, identity, TokenParserVersion, runtime.clock().UnixMilli(),
+				ctx, session.SessionID, identity, TokenParserVersion, startedAtMS,
 			)
 			if err != nil {
 				return false, err
 			}
-			pending, err = runtime.repository.PendingLightTokenScan(ctx, session.SessionID)
-			if err != nil || pending.Generation != generation {
-				return false, errors.Join(storelight.ErrLightTokenConflict, err)
-			}
+			pending = active
+			pending.Generation = generation
+			pending.Identity = identity
+			pending.State = "building"
+			pending.Checkpoint.Complete = false
+			pending.UpdatedAtMS = startedAtMS
 			return runtime.scanPending(ctx, pending, current, reader, budget)
 		case RefreshDefer:
 			return false, storelight.ErrLightHomeFence
 		}
 	}
+	startedAtMS := runtime.clock().UnixMilli()
 	generation, err := runtime.repository.StartLightTokenRebuild(
-		ctx, session.SessionID, identity, TokenParserVersion, runtime.clock().UnixMilli(),
+		ctx, session.SessionID, identity, TokenParserVersion, startedAtMS,
 	)
 	if err != nil {
 		return false, err
 	}
-	pending, err = runtime.repository.PendingLightTokenScan(ctx, session.SessionID)
-	if err != nil || pending.Generation != generation {
-		return false, errors.Join(storelight.ErrLightTokenConflict, err)
+	pending = storelight.LightTokenScan{
+		SessionID:     session.SessionID,
+		Generation:    generation,
+		Identity:      identity,
+		ParserVersion: TokenParserVersion,
+		Checkpoint:    storelight.LightTokenCheckpoint{CurrentModelSource: attribution.SourceMissing},
+		State:         "building",
+		UpdatedAtMS:   startedAtMS,
 	}
 	return runtime.scanPending(ctx, pending, current, reader, budget)
 }
@@ -1008,10 +1024,8 @@ func (runtime *Runtime) scanPending(
 			}
 			return true, nil
 		}
-		pending, err = runtime.repository.PendingLightTokenScan(ctx, pending.SessionID)
-		if err != nil {
-			return false, err
-		}
+		pending.Checkpoint = batch.Checkpoint
+		pending.UpdatedAtMS = batch.UpdatedAtMS
 		if runtime.batchCommitted != nil {
 			runtime.batchCommitted(pending)
 		}
@@ -1052,23 +1066,6 @@ func scanSnapshotBatch(
 	pending storelight.LightTokenScan,
 	budget int64,
 ) (ScanResult, logsource.SnapshotReadResult, error) {
-	pipeReader, pipeWriter := io.Pipe()
-	type readOutcome struct {
-		result logsource.SnapshotReadResult
-		err    error
-	}
-	readDone := make(chan readOutcome, 1)
-	go func() {
-		result, err := reader.ReadLimited(
-			ctx, snapshot, pending.Checkpoint.DurableOffset, budget,
-			func(chunk []byte, _ bool) error {
-				_, writeErr := pipeWriter.Write(chunk)
-				return writeErr
-			},
-		)
-		_ = pipeWriter.CloseWithError(err)
-		readDone <- readOutcome{result: result, err: err}
-	}()
 	seed := ScanState{
 		DurableOffset:      pending.Checkpoint.DurableOffset,
 		CurrentModelKey:    pending.Checkpoint.CurrentModelKey,
@@ -1080,16 +1077,18 @@ func scanSnapshotBatch(
 			Output: pending.Checkpoint.OutputTokens, Reasoning: pending.Checkpoint.ReasoningTokens,
 		},
 	}
-	scanResult, scanErr := NewTokenScanner(TokenScannerOptions{}).Scan(ctx, pipeReader, seed)
-	_ = pipeReader.CloseWithError(scanErr)
-	read := <-readDone
-	if scanErr != nil {
-		return scanResult, read.result, scanErr
+	session := NewTokenScanner(TokenScannerOptions{}).newSession(seed)
+	readResult, readErr := reader.ReadGrowingLimited(
+		ctx, snapshot, pending.Checkpoint.DurableOffset, budget,
+		func(chunk []byte, _ bool) error {
+			return session.feed(ctx, chunk)
+		},
+	)
+	scanResult := session.finish()
+	if readErr != nil {
+		return scanResult, readResult, readErr
 	}
-	if read.err != nil {
-		return scanResult, read.result, read.err
-	}
-	return scanResult, read.result, nil
+	return scanResult, readResult, nil
 }
 
 func identityFromSnapshot(home storelight.LightHomeIdentity, snapshot logsource.Snapshot) storelight.LightRolloutIdentity {

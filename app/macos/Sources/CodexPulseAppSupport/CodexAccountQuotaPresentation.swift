@@ -204,11 +204,12 @@ public struct CodexAccountQuotaWindowCardPresentation: Equatable, Sendable, Iden
         localization: AppLocalization
     ) -> String {
         let date = Date(timeIntervalSince1970: TimeInterval(milliseconds) / 1_000)
-        let formatter = DateFormatter()
-        formatter.locale = localization.locale
-        formatter.timeZone = timeZone
-        formatter.dateStyle = .medium
-        formatter.timeStyle = .short
-        return formatter.string(from: date)
+        return FormatterPool.shared.formatDate(
+            date,
+            dateStyle: .medium,
+            timeStyle: .short,
+            locale: localization.locale,
+            timeZone: timeZone
+        )
     }
 }

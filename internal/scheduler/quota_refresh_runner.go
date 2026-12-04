@@ -3,8 +3,14 @@ package scheduler
 import (
 	"context"
 	"sync"
+	"time"
 
 	"github.com/robfig/cron/v3"
+)
+
+const (
+	adaptiveTimerMinRetryDelay = 250 * time.Millisecond
+	adaptiveTimerMaxRetryDelay = 5 * time.Second
 )
 
 type QuotaRefreshRunner struct {
@@ -19,11 +25,15 @@ func NewQuotaRefreshRunner(coordinator *QuotaRefreshCoordinator) (*QuotaRefreshR
 	if coordinator == nil {
 		return nil, ErrInvalidQuotaRefreshCoordinator
 	}
-	return &QuotaRefreshRunner{coordinator: coordinator, newCronRunner: defaultCronRunnerFactory}, nil
+	return &QuotaRefreshRunner{
+		coordinator:   coordinator,
+		newCronRunner: newAdaptiveQuotaTimerFactory(coordinator, defaultMaxWakeInterval),
+	}, nil
 }
 
-// Run performs durable recovery and one immediate due cycle, then delegates
-// all periodic wakeups to robfig/cron v3. The Store remains the due/claim truth.
+// Run performs durable recovery and one immediate due cycle, then waits on an
+// adaptive timer derived from min(nextDueAtMS, activeClaimExpiresAtMS) plus a
+// wakeup channel (avoiding 1Hz polling). The Store remains the due/claim truth.
 func (runner *QuotaRefreshRunner) Run(ctx context.Context) error {
 	if runner == nil || runner.coordinator == nil || runner.newCronRunner == nil || ctx == nil {
 		return ErrInvalidQuotaRefreshCoordinator
@@ -80,4 +90,118 @@ func (runner *QuotaRefreshRunner) Run(ctx context.Context) error {
 	}
 	<-cronRunner.Stop().Done()
 	return cause
+}
+
+type adaptiveQuotaTimerRunner struct {
+	coordinator *QuotaRefreshCoordinator
+	job         cron.Job
+	maxIdle     time.Duration
+
+	mu       sync.Mutex
+	started  bool
+	stopCh   chan struct{}
+	doneCh   chan struct{}
+	stopOnce sync.Once
+}
+
+func newAdaptiveQuotaTimerFactory(coordinator *QuotaRefreshCoordinator, maxIdle time.Duration) cronRunnerFactory {
+	return func(job cron.Job) (cronRunner, error) {
+		if coordinator == nil || job == nil {
+			return nil, ErrInvalidQuotaRefreshCoordinator
+		}
+		if maxIdle <= 0 {
+			maxIdle = defaultMaxWakeInterval
+		}
+		return &adaptiveQuotaTimerRunner{
+			coordinator: coordinator,
+			job:         job,
+			maxIdle:     maxIdle,
+			stopCh:      make(chan struct{}),
+			doneCh:      make(chan struct{}),
+		}, nil
+	}
+}
+
+func (r *adaptiveQuotaTimerRunner) Start() {
+	r.mu.Lock()
+	if r.started {
+		r.mu.Unlock()
+		return
+	}
+	r.started = true
+	r.mu.Unlock()
+	go r.loop()
+}
+
+func (r *adaptiveQuotaTimerRunner) Stop() context.Context {
+	r.mu.Lock()
+	started := r.started
+	r.mu.Unlock()
+	r.stopOnce.Do(func() {
+		close(r.stopCh)
+		if !started {
+			close(r.doneCh)
+		}
+	})
+	doneCtx, cancel := context.WithCancel(context.Background())
+	go func() {
+		<-r.doneCh
+		cancel()
+	}()
+	return doneCtx
+}
+
+func (r *adaptiveQuotaTimerRunner) loop() {
+	defer close(r.doneCh)
+	wakeCh := r.coordinator.WakeChannel()
+	consecutiveImmediate := 0
+	for {
+		select {
+		case <-r.stopCh:
+			return
+		default:
+		}
+		delay, err := r.coordinator.NextWakeDelay(context.Background(), r.maxIdle)
+		if err != nil {
+			delay = adaptiveTimerMinRetryDelay
+		}
+		if delay <= 0 {
+			if consecutiveImmediate > 0 {
+				backoff := adaptiveTimerMinRetryDelay << min(consecutiveImmediate-1, 4)
+				if backoff > adaptiveTimerMaxRetryDelay {
+					backoff = adaptiveTimerMaxRetryDelay
+				}
+				delay = backoff
+			} else {
+				consecutiveImmediate++
+				r.job.Run()
+				continue
+			}
+		} else {
+			consecutiveImmediate = 0
+		}
+
+		timer := time.NewTimer(delay)
+		select {
+		case <-r.stopCh:
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			return
+		case <-wakeCh:
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			consecutiveImmediate = 0
+			// 唤醒后立刻重新计算 NextWakeDelay；若已到期将在下一轮直接执行。
+		case <-timer.C:
+			r.job.Run()
+		}
+	}
 }

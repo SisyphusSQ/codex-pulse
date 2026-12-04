@@ -35,8 +35,8 @@ func (repository *Repository) LegacyQuotaHistoryStatus(
 		status = coverage
 		if found {
 			status.State = LegacyQuotaHistoryLinked
-			status.AssociationRevision = cloneInt64Value(association.Revision)
-			status.AssociationAccountScope = cloneQuotaString(&association.AccountScope)
+			status.AssociationRevision = pointerToValue(association.Revision)
+			status.AssociationAccountScope = clonePtr(&association.AccountScope)
 		}
 		return nil
 	})
@@ -269,10 +269,10 @@ func legacyQuotaHistoryCoverage(
 		}
 		status.ObservationCount++
 		if status.FirstObservedAtMS == nil || observation.FirstObservedAtMS < *status.FirstObservedAtMS {
-			status.FirstObservedAtMS = cloneInt64Value(observation.FirstObservedAtMS)
+			status.FirstObservedAtMS = pointerToValue(observation.FirstObservedAtMS)
 		}
 		if status.LastObservedAtMS == nil || observation.LastObservedAtMS > *status.LastObservedAtMS {
-			status.LastObservedAtMS = cloneInt64Value(observation.LastObservedAtMS)
+			status.LastObservedAtMS = pointerToValue(observation.LastObservedAtMS)
 		}
 		family := cycleFamily{
 			source: observation.Source, windowKind: observation.WindowKind,
@@ -301,6 +301,6 @@ func legacyQuotaHistoryCoverage(
 func legacyQuotaHistoryConflict(reason string) LegacyQuotaHistoryMutation {
 	return LegacyQuotaHistoryMutation{
 		Result: LegacyQuotaHistoryMutationConflict,
-		Reason: cloneQuotaString(&reason),
+		Reason: clonePtr(&reason),
 	}
 }

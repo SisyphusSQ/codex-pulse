@@ -4,6 +4,12 @@ import SwiftUI
 
 struct CodexAccountQuotasView: View {
     @ObservedObject var model: AppModel
+    @ObservedObject private var quotaUsageStore: QuotaUsageFeatureStore
+
+    init(model: AppModel) {
+        self.model = model
+        self.quotaUsageStore = model.quotaUsageStore
+    }
 
     private var refreshIsRunning: Bool {
         if case .running = model.quotaRefreshState { return true }

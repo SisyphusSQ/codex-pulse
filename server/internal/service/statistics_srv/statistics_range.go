@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 	"uuid"
 
+	reportingv1 "github.com/SisyphusSQ/codex-pulse/api/codexpulse/reporting/v1"
 	statistics_dto "github.com/SisyphusSQ/codex-pulse/server/internal/models/dto/statistics_dto"
 	"github.com/SisyphusSQ/codex-pulse/server/utils"
 )
@@ -63,7 +64,7 @@ func ParseStatisticsQuery(values url.Values, now time.Time) (q statistics_dto.St
 		return q, utils.ErrBadParamInput
 	}
 	q.Provider = values.Get("provider")
-	if q.Provider != "" && !slices.Contains([]string{"codex", "cursor", "grok", "dsh", "agy"}, q.Provider) {
+	if q.Provider != "" && !reportingv1.ValidProvider(q.Provider) {
 		return q, utils.ErrBadParamInput
 	}
 	q.Model = values.Get("model")

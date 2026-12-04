@@ -7,6 +7,7 @@ import (
 
 	"github.com/SisyphusSQ/codex-pulse/internal/agentprovider"
 	quotaquery "github.com/SisyphusSQ/codex-pulse/internal/codex/quota"
+	"github.com/SisyphusSQ/codex-pulse/internal/providerquery"
 	basequery "github.com/SisyphusSQ/codex-pulse/internal/query"
 	"github.com/SisyphusSQ/codex-pulse/internal/query/runtimeinfo"
 	"github.com/SisyphusSQ/codex-pulse/internal/store"
@@ -43,16 +44,15 @@ func (reader agyQuotaSnapshotReader) QuotaCurrentSnapshot(
 }
 
 // QuotaCurrent 返回当前账号所有 AGY 配额池的 5h + 周双窗状态；
-// 离线或关闭 agy_online_enabled 时对未过期窗口保留 last-known-good 并标 stale，跨 resets_at_ms 返 unknown。
+// 仅查询单条 agy.ls_rpc 状态行与配额表，不加载全量 AGY 轨迹快照。
 func (service *QueryService) QuotaCurrent(
 	ctx context.Context,
 	evaluatedAtMS int64,
 ) (runtimeinfo.QuotaCurrentResponse, error) {
-	snapshot, err := service.snapshot(ctx)
-	if err != nil {
-		return runtimeinfo.QuotaCurrentResponse{}, err
+	if service == nil || service.disabled {
+		return runtimeinfo.QuotaCurrentResponse{}, basequery.NewUnavailableFailure(nil)
 	}
-	facts, sourceInfo, isPartial, err := service.buildQuotaFacts(ctx, snapshot, evaluatedAtMS)
+	facts, sourceInfo, lsSource, isPartial, err := service.buildQuotaFacts(ctx, evaluatedAtMS)
 	if err != nil {
 		return runtimeinfo.QuotaCurrentResponse{}, err
 	}
@@ -81,27 +81,28 @@ func (service *QueryService) QuotaCurrent(
 		reason := quotaquery.CurrentUnknownNoTrustedReset
 		current.NextReset.UnknownReason = &reason
 	}
-	meta := completeMeta(nil)
+	meta := providerquery.CompleteMeta(nil)
 	if isPartial {
-		meta = partialMeta(nil)
+		meta = providerquery.PartialMeta(nil)
 	}
-	return runtimeinfo.QuotaCurrentResponse{
-		ProviderContext: contextForQuota(snapshot, len(facts.Windows) > 0),
+	response := runtimeinfo.QuotaCurrentResponse{
+		ProviderContext: service.contextForQuota(lsSource, len(facts.Windows) > 0),
 		Meta:            meta,
 		Current:         current,
-	}, nil
+	}
+	runtimeinfo.NormalizeQuotaCurrentResponse(&response)
+	return response, nil
 }
 
-// QuotaPace 基于有界持久化的 agy_quota_observations 返回各配额池双窗真实消耗节奏。
+// QuotaPace 基于有界持久化的 agy_quota_observations 返回各配额池双窗真实消耗节奏，不触发轨迹全量加载。
 func (service *QueryService) QuotaPace(
 	ctx context.Context,
 	evaluatedAtMS int64,
 ) (runtimeinfo.QuotaPaceResponse, error) {
-	snapshot, err := service.snapshot(ctx)
-	if err != nil {
-		return runtimeinfo.QuotaPaceResponse{}, err
+	if service == nil || service.disabled {
+		return runtimeinfo.QuotaPaceResponse{}, basequery.NewUnavailableFailure(nil)
 	}
-	facts, _, isPartial, err := service.buildQuotaFacts(ctx, snapshot, evaluatedAtMS)
+	facts, _, lsSource, isPartial, err := service.buildQuotaFacts(ctx, evaluatedAtMS)
 	if err != nil {
 		return runtimeinfo.QuotaPaceResponse{}, err
 	}
@@ -114,12 +115,12 @@ func (service *QueryService) QuotaPace(
 		return runtimeinfo.QuotaPaceResponse{}, err
 	}
 	pace.AccountScope = facts.AccountScope
-	meta := completeMeta(nil)
+	meta := providerquery.CompleteMeta(nil)
 	if isPartial {
-		meta = partialMeta(nil)
+		meta = providerquery.PartialMeta(nil)
 	}
 	return runtimeinfo.QuotaPaceResponse{
-		ProviderContext: contextForQuota(snapshot, len(facts.Windows) > 0),
+		ProviderContext: service.contextForQuota(lsSource, len(facts.Windows) > 0),
 		Meta:            meta,
 		Pace:            pace,
 	}, nil
@@ -131,7 +132,7 @@ func (service *QueryService) RefreshQuota(ctx context.Context) error {
 		return basequery.NewUnavailableFailure(nil)
 	}
 	var res OnlineRefreshClass
-	err := service.withOperation(ctx, 0, func(opCtx context.Context) error {
+	err := service.cache.WithOperation(ctx, 0, func(opCtx context.Context) error {
 		res = service.quotaCollector.RefreshIfDue(opCtx, true)
 		if res.Disabled {
 			return basequery.NewUnavailableFailure(nil)
@@ -145,11 +146,32 @@ func (service *QueryService) RefreshQuota(ctx context.Context) error {
 	return nil
 }
 
+func (service *QueryService) readLSSourceStatus(ctx context.Context) *store.CursorSourceStatus {
+	if service == nil {
+		return nil
+	}
+	if statusReader, ok := service.quotaStore.(QuotaSourceStatusReader); ok {
+		if src, found, err := statusReader.AGYSourceStatus(ctx, SourceLSRPC); err == nil && found {
+			return &src
+		}
+		return nil
+	}
+	// 无单行读接口时仅查看内存已缓存快照，绝不触发 SQLite 全量轨迹查询。
+	if snap, ok := service.cache.Peek(); ok {
+		for _, src := range snap.Sources {
+			if src.SourceKey == SourceLSRPC {
+				cp := src
+				return &cp
+			}
+		}
+	}
+	return nil
+}
+
 func (service *QueryService) buildQuotaFacts(
 	ctx context.Context,
-	snapshot store.AGYSnapshot,
 	evaluatedAtMS int64,
-) (store.QuotaCurrentSnapshot, quotaquery.CurrentSource, bool, error) {
+) (store.QuotaCurrentSnapshot, quotaquery.CurrentSource, *store.CursorSourceStatus, bool, error) {
 	enabled, activeScope, lastAttemptMS, lastSuccessMS, runtimeStale, failureCode := service.quotaCollector.runtimeStatus()
 
 	var persisted []store.AGYQuotaSnapshot
@@ -157,11 +179,7 @@ func (service *QueryService) buildQuotaFacts(
 		var err error
 		persisted, err = service.quotaStore.AGYQuotaSnapshots(ctx, activeScope)
 		if err != nil {
-			return store.QuotaCurrentSnapshot{}, quotaquery.CurrentSource{}, false, err
-		}
-		if len(persisted) == 0 && activeScope != "" {
-			// 若当前活动 scope 尚无记录，尝试读取最近任意账号的缓存快照
-			persisted, _ = service.quotaStore.AGYQuotaSnapshots(ctx, "")
+			return store.QuotaCurrentSnapshot{}, quotaquery.CurrentSource{}, nil, false, err
 		}
 	}
 
@@ -197,23 +215,35 @@ func (service *QueryService) buildQuotaFacts(
 		selectedScope = store.QuotaAccountScopeDefault
 	}
 
-	// 检查持久化来源行 agy.ls_rpc 作为 lastAttempt/lastSuccess 补充
-	for _, src := range snapshot.Sources {
-		if src.SourceKey != SourceLSRPC {
-			continue
-		}
-		if lastAttemptMS == nil && src.LastAttemptAtMS > 0 {
-			ms := src.LastAttemptAtMS
+	// 单行读取 agy.ls_rpc 来源状态补充 lastAttempt/lastSuccess/failureCode
+	lsSource := service.readLSSourceStatus(ctx)
+	if lsSource != nil {
+		if lastAttemptMS == nil && lsSource.LastAttemptAtMS > 0 {
+			ms := lsSource.LastAttemptAtMS
 			lastAttemptMS = &ms
 		}
-		if lastSuccessMS == nil && src.LastSuccessAtMS != nil {
-			lastSuccessMS = cloneInt64Ptr(src.LastSuccessAtMS)
+		if lastSuccessMS == nil && lsSource.LastSuccessAtMS != nil {
+			lastSuccessMS = cloneInt64Ptr(lsSource.LastSuccessAtMS)
 		}
-		if src.State == "unavailable" {
+		if lsSource.State == "unavailable" || lsSource.State == "partial" {
 			runtimeStale = true
-			if failureCode == nil && src.FailureCode != nil {
-				fc := *src.FailureCode
+			if failureCode == nil && lsSource.FailureCode != nil {
+				fc := *lsSource.FailureCode
 				failureCode = &fc
+			}
+		}
+	}
+
+	// 若支持按 scope 批量读取观测，一次性拉出后按 (limitID, windowKind) 分组，消除 N+1 SQLite 查询。
+	var batchedObs map[string][]store.AGYQuotaObservation
+	if service.quotaStore != nil && selectedScope != store.QuotaAccountScopeDefault && len(filtered) > 0 {
+		if batchReader, ok := service.quotaStore.(QuotaObservationBatchReader); ok {
+			if allObs, err := batchReader.AGYQuotaObservationsByScope(ctx, selectedScope); err == nil {
+				batchedObs = make(map[string][]store.AGYQuotaObservation, len(filtered))
+				for _, o := range allObs {
+					key := o.LimitID + "\x00" + o.WindowKind
+					batchedObs[key] = append(batchedObs[key], o)
+				}
 			}
 		}
 	}
@@ -230,7 +260,9 @@ func (service *QueryService) buildQuotaFacts(
 
 	for _, item := range filtered {
 		var obsRows []store.AGYQuotaObservation
-		if service.quotaStore != nil && selectedScope != store.QuotaAccountScopeDefault {
+		if batchedObs != nil {
+			obsRows = batchedObs[item.LimitID+"\x00"+item.WindowKind]
+		} else if service.quotaStore != nil && selectedScope != store.QuotaAccountScopeDefault {
 			obsRows, _ = service.quotaStore.AGYQuotaObservations(ctx, selectedScope, item.LimitID, item.WindowKind)
 		}
 		mappedObs := make([]store.QuotaObservation, 0, len(obsRows))
@@ -365,7 +397,37 @@ func (service *QueryService) buildQuotaFacts(
 		sourceInfo.UnknownReason = &reason
 	}
 
-	return facts, sourceInfo, anyPartial && len(filtered) > 0 || (runtimeStale && len(filtered) == 0), nil
+	return facts, sourceInfo, lsSource, anyPartial && len(filtered) > 0 || (runtimeStale && len(filtered) == 0), nil
+}
+
+func (service *QueryService) contextForQuota(lsSource *store.CursorSourceStatus, hasQuota bool) agentprovider.Context {
+	if snap, ok := service.cache.Peek(); ok {
+		ctx := contextFor(snap)
+		if hasQuota && !providerquery.ContainsString(ctx.Capabilities, "quota") {
+			ctx.Capabilities = append(ctx.Capabilities, "quota")
+		}
+		return ctx
+	}
+	ctx := agentprovider.Context{
+		EffectiveProvider: agentprovider.AGY,
+		Capabilities:      []string{"sessions", "projects", "models", "tokens"},
+		Coverage:          []agentprovider.Coverage{},
+	}
+	if lsSource != nil {
+		ctx.Sources = append(ctx.Sources, lsSource.SourceKey)
+		rowCount := lsSource.RowCount
+		ctx.Coverage = append(ctx.Coverage, agentprovider.Coverage{
+			Capability: sourceCapability(lsSource.SourceKey),
+			State:      lsSource.State,
+			Source:     lsSource.SourceKey,
+			Reason:     lsSource.CoverageState,
+			ItemCount:  &rowCount,
+		})
+	}
+	if hasQuota && !providerquery.ContainsString(ctx.Capabilities, "quota") {
+		ctx.Capabilities = append(ctx.Capabilities, "quota")
+	}
+	return ctx
 }
 
 func mapAGYCurrentWindow(
@@ -400,6 +462,7 @@ func mapAGYCurrentWindow(
 			reason := quotaquery.CurrentUnknownSourceUnavailable
 			window.UnknownReason = &reason
 		}
+		quotaquery.NormalizeCurrentWindow(&window, evaluatedAtMS)
 		return window
 	}
 	used := *current.EffectiveUsedPercent
@@ -411,6 +474,7 @@ func mapAGYCurrentWindow(
 		resetRemaining := *current.ResetsAtMS - evaluatedAtMS
 		window.ResetRemainingMS = &resetRemaining
 	}
+	quotaquery.NormalizeCurrentWindow(&window, evaluatedAtMS)
 	return window
 }
 
@@ -447,12 +511,4 @@ func cloneQuotaSource(v *store.QuotaSource) *store.QuotaSource {
 	}
 	cp := *v
 	return &cp
-}
-
-func contextForQuota(snapshot store.AGYSnapshot, hasQuota bool) agentprovider.Context {
-	ctx := contextFor(snapshot)
-	if hasQuota && !containsString(ctx.Capabilities, "quota") {
-		ctx.Capabilities = append(ctx.Capabilities, "quota")
-	}
-	return ctx
 }

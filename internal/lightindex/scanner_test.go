@@ -513,3 +513,29 @@ func TestTokenScannerResumesAstraModelAcrossChunks(t *testing.T) {
 		t.Fatalf("resumed model attribution = %#v, %v", resumed, err)
 	}
 }
+
+func TestTokenScannerShrinksPendingBufferAfterOversizedLine(t *testing.T) {
+	t.Parallel()
+
+	scanner := NewTokenScanner(TokenScannerOptions{ChunkBytes: 128, MaxLine: 64 * 1024})
+	session := scanner.newSession(ScanState{})
+
+	// Feed a 4 KiB line (>> 2*ChunkBytes) followed by a normal short token line.
+	oversized := `{"timestamp":"2026-07-19T01:00:00Z","type":"response_item","payload":{"text":"` + strings.Repeat("x", 4096) + `"}}` + "\n"
+	normal := tokenLine("2026-07-19T01:00:01Z", 15, 3, 5, 2) + "\n"
+
+	if err := session.feed(context.Background(), []byte(oversized)); err != nil {
+		t.Fatalf("feed(oversized) error = %v", err)
+	}
+	if cap(session.buf) > 2*scanner.chunkBytes {
+		t.Fatalf("session.buf capacity after oversized line = %d, want <= %d", cap(session.buf), 2*scanner.chunkBytes)
+	}
+	if err := session.feed(context.Background(), []byte(normal)); err != nil {
+		t.Fatalf("feed(normal) error = %v", err)
+	}
+	result := session.finish()
+	if !result.Complete || result.LinesSeen != 2 || result.TokenEvents != 1 {
+		t.Fatalf("unexpected scan result = %+v", result)
+	}
+	assertTotals(t, result.State.Aggregates, TokenTotals{Input: 15, CachedInput: 3, Output: 5, Reasoning: 2})
+}

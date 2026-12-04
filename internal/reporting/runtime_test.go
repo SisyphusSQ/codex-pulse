@@ -127,7 +127,7 @@ func TestSyncNowExplicitlyRetriesProtocolRejectionWithoutChangingQueuedBody(t *t
 		bodiesMu.Unlock()
 		requests.Add(1)
 		if !accept.Load() {
-			w.WriteHeader(http.StatusBadRequest)
+			w.WriteHeader(http.StatusUpgradeRequired)
 			return
 		}
 		var batch reportingv1.Batch
@@ -595,7 +595,7 @@ func TestReportingStatusExcludesDisabledProviders(t *testing.T) {
 	disabled := preferences.ProviderPreference{Intent: preferences.ProviderIntentDisabled}
 	prefs := &testPreferences{snapshot: preferences.Snapshot{
 		CodexHome: &preferences.CodexHomePreferences{Source: preferences.ConfirmedSource{Path: home.Path, DeviceID: home.DeviceID, Inode: home.Inode}},
-		Providers: preferences.ProviderPreferences{Cursor: disabled, Grok: disabled},
+		Providers: preferences.ProviderPreferences{Cursor: disabled, Grok: disabled, AGY: disabled},
 	}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.Method == http.MethodGet {

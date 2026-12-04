@@ -18,12 +18,10 @@ func TestAGYCatalogVersionedPhasesAndObservedUnknown(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Known AGY alias (HideInMenu=true) and truly unknown AGY model.
-	if err := db.Create(&reporting_do.Usage{SessionKey: "agy-sess", ContributionID: "1", Position: 1, Model: new("gemini-4-carbon-high"), CostStatus: "unpriced", PricingMode: "event_cost"}).Error; err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Create(&reporting_do.Usage{SessionKey: "agy-sess", ContributionID: "2", Position: 2, Model: new("agy-future-unpriced"), CostStatus: "unpriced", PricingMode: "event_cost"}).Error; err != nil {
-		t.Fatal(err)
-	}
+	seedPublishedCatalogUsage(t, db,
+		reporting_do.Usage{SessionKey: "agy-sess", ContributionID: "1", Position: 1, Model: new("gemini-4-carbon-high"), CostStatus: "unpriced", PricingMode: "event_cost"},
+		reporting_do.Usage{SessionKey: "agy-sess", ContributionID: "2", Position: 2, Model: new("agy-future-unpriced"), CostStatus: "unpriced", PricingMode: "event_cost"},
+	)
 
 	svc := NewCatalog(catalog_repo.NewCatalog(engine))
 	admin := access_dto.Principal{ID: "synthetic-admin", Purpose: "admin"}

@@ -7,9 +7,9 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -19,14 +19,15 @@ import (
 	"sync"
 	"time"
 
-	_ "modernc.org/sqlite"
-
 	reportingv1 "github.com/SisyphusSQ/codex-pulse/api/codexpulse/reporting/v1"
+	"github.com/SisyphusSQ/codex-pulse/internal/platformfs"
 	"github.com/SisyphusSQ/codex-pulse/internal/pricing"
 	"github.com/SisyphusSQ/codex-pulse/internal/providercontrol"
 	"github.com/SisyphusSQ/codex-pulse/internal/store"
 	"github.com/SisyphusSQ/codex-pulse/internal/throughput"
 )
+
+var errLineTooLong = errors.New("agy transcript line exceeds bound")
 
 const (
 	maxAnnotationBytes     = 1 << 20
@@ -58,16 +59,33 @@ type cachedTrajectoryDB struct {
 	parsed parsedTrajectory
 }
 
+type cachedAnnotation struct {
+	mtimeNS int64
+	size    int64
+	title   string
+}
+
+type cachedTranscript struct {
+	mtimeNS int64
+	size    int64
+	parsed  parsedTrajectory
+	ok      bool
+}
+
 // Collector 负责以只读 + WAL 感知方式扫描 Antigravity 4 个产品目录并原子落盘。
 type Collector struct {
-	writer       SnapshotWriter
-	config       Config
-	mu           sync.Mutex
-	last         time.Time
-	hasCommitted bool
+	writer          SnapshotWriter
+	config          Config
+	mu              sync.Mutex
+	last            time.Time
+	hasCommitted    bool
+	lastClean       bool
+	lastFingerprint string
 
 	summaryCache    map[string]cachedSummaryDB
 	trajectoryCache map[string]cachedTrajectoryDB
+	annotationCache map[string]cachedAnnotation
+	transcriptCache map[string]cachedTranscript
 }
 
 func NewCollector(writer SnapshotWriter, config Config) (*Collector, error) {
@@ -82,6 +100,8 @@ func NewCollector(writer SnapshotWriter, config Config) (*Collector, error) {
 		config:          config,
 		summaryCache:    make(map[string]cachedSummaryDB),
 		trajectoryCache: make(map[string]cachedTrajectoryDB),
+		annotationCache: make(map[string]cachedAnnotation),
+		transcriptCache: make(map[string]cachedTranscript),
 	}, nil
 }
 
@@ -100,25 +120,131 @@ func (c *Collector) RefreshIfDue(ctx context.Context) (bool, error) {
 	if !c.last.IsZero() && now.Sub(c.last) < c.config.MinimumRefresh {
 		return false, nil
 	}
-	snapshot, allSourcesLocked, err := c.collect(ctx, now.UnixMilli())
+	fingerprint, fpErr := c.computeInputFingerprint(ctx)
+	if fpErr != nil {
+		return true, fpErr
+	}
+	if c.hasCommitted && c.lastClean && fingerprint == c.lastFingerprint {
+		c.last = now
+		return false, nil
+	}
+	snapshot, allSourcesLocked, clean, err := c.collect(ctx, now.UnixMilli())
 	if err != nil {
+		c.lastClean = false
 		return true, err
 	}
 	if err := ctx.Err(); err != nil {
+		c.lastClean = false
 		return true, err
 	}
 	if allSourcesLocked && c.hasCommitted {
+		c.lastClean = false
 		// 宿主锁定或瞬时 I/O 失败时保留上一份已提交快照，不覆写为未知或空。
 		return true, fmt.Errorf("%w: all agy databases temporarily locked", ErrCollector)
 	}
 	if err := providercontrol.WriteWithCommit(ctx, func() error {
 		return c.writer.ReplaceAGYSnapshot(ctx, snapshot)
 	}); err != nil {
+		c.lastClean = false
 		return true, fmt.Errorf("%w: persist snapshot: %w", ErrCollector, err)
 	}
 	c.last = now
 	c.hasCommitted = true
+	c.lastClean = clean
+	c.lastFingerprint = fingerprint
 	return true, nil
+}
+
+func (c *Collector) computeInputFingerprint(ctx context.Context) (string, error) {
+	hasher := sha256.New()
+	for _, product := range ProductDirectories {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		productRoot := filepath.Join(c.config.BaseRoot, product)
+		info, err := os.Lstat(productRoot)
+		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			_, _ = fmt.Fprintf(hasher, "p:%s:missing\n", product)
+			continue
+		}
+		sumDBPath := filepath.Join(productRoot, "conversation_summaries.db")
+		if sig, exists := platformfs.SQLiteWALSignature(sumDBPath); exists {
+			_, _ = fmt.Fprintf(hasher, "s:%s:%s\n", product, sig)
+		}
+		convDir := filepath.Join(productRoot, "conversations")
+		if entries, err := readDirSafe(convDir); err == nil {
+			names := make([]string, 0, len(entries))
+			byName := make(map[string]os.DirEntry, len(entries))
+			for _, entry := range entries {
+				if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
+					continue
+				}
+				names = append(names, entry.Name())
+				byName[entry.Name()] = entry
+			}
+			sort.Strings(names)
+			for _, rawName := range names {
+				lower := strings.ToLower(rawName)
+				fullPath := filepath.Join(convDir, rawName)
+				switch {
+				case strings.HasSuffix(lower, ".db"):
+					cid := strings.TrimSuffix(lower, ".db")
+					if uuidPattern.MatchString(cid) {
+						if sig, ok := platformfs.SQLiteWALSignature(fullPath); ok {
+							_, _ = fmt.Fprintf(hasher, "db:%s:%s:%s\n", product, rawName, sig)
+						}
+					}
+				case strings.HasSuffix(lower, ".pb"):
+					cid := strings.TrimSuffix(lower, ".pb")
+					if uuidPattern.MatchString(cid) {
+						if fi, err := byName[rawName].Info(); err == nil {
+							_, _ = fmt.Fprintf(hasher, "pb:%s:%s:%d:%d\n", product, rawName, fi.Size(), fi.ModTime().UnixNano())
+						}
+					}
+				}
+			}
+		}
+		brainDir := filepath.Join(productRoot, "brain")
+		if entries, err := readDirSafe(brainDir); err == nil {
+			names := make([]string, 0, len(entries))
+			for _, entry := range entries {
+				if entry.IsDir() && entry.Type()&os.ModeSymlink == 0 && uuidPattern.MatchString(strings.ToLower(strings.TrimSpace(entry.Name()))) {
+					names = append(names, entry.Name())
+				}
+			}
+			sort.Strings(names)
+			for _, dirName := range names {
+				logsDir := filepath.Join(brainDir, dirName, ".system_generated", "logs")
+				if tp := resolveTranscriptFile(logsDir); tp != "" {
+					if fi, err := os.Lstat(tp); err == nil && fi.Mode().IsRegular() {
+						_, _ = fmt.Fprintf(hasher, "tr:%s:%s:%s:%d:%d\n", product, dirName, filepath.Base(tp), fi.Size(), fi.ModTime().UnixNano())
+					}
+				}
+			}
+		}
+		annDir := filepath.Join(productRoot, "annotations")
+		if entries, err := readDirSafe(annDir); err == nil {
+			names := make([]string, 0, len(entries))
+			byName := make(map[string]os.DirEntry, len(entries))
+			for _, entry := range entries {
+				if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
+					continue
+				}
+				lower := strings.ToLower(entry.Name())
+				if strings.HasSuffix(lower, ".pbtxt") && uuidPattern.MatchString(strings.TrimSuffix(lower, ".pbtxt")) {
+					names = append(names, entry.Name())
+					byName[entry.Name()] = entry
+				}
+			}
+			sort.Strings(names)
+			for _, rawName := range names {
+				if fi, err := byName[rawName].Info(); err == nil {
+					_, _ = fmt.Fprintf(hasher, "an:%s:%s:%d:%d\n", product, rawName, fi.Size(), fi.ModTime().UnixNano())
+				}
+			}
+		}
+	}
+	return hex.EncodeToString(hasher.Sum(nil)), nil
 }
 
 type summaryRecord struct {
@@ -187,11 +313,15 @@ type productCandidate struct {
 	AnnotationPath string
 }
 
-func (c *Collector) collect(ctx context.Context, atMS int64) (store.AGYSnapshot, bool, error) {
+func (c *Collector) collect(ctx context.Context, atMS int64) (store.AGYSnapshot, bool, bool, error) {
 	snapshot := store.AGYSnapshot{
 		Generation:    atMS,
 		CollectedAtMS: atMS,
 	}
+	liveSummaries := make(map[string]struct{})
+	liveTrajectories := make(map[string]struct{})
+	liveAnnotations := make(map[string]struct{})
+	liveTranscripts := make(map[string]struct{})
 	summaryStatus := store.CursorSourceStatus{
 		Provider: "agy", SourceKey: SourceSummaries, SourceType: "sqlite",
 		State: "unavailable", CoverageState: "unknown", CheckpointKind: "snapshot",
@@ -226,7 +356,7 @@ func (c *Collector) collect(ctx context.Context, atMS int64) (store.AGYSnapshot,
 
 	for _, product := range ProductDirectories {
 		if err := ctx.Err(); err != nil {
-			return store.AGYSnapshot{}, false, err
+			return store.AGYSnapshot{}, false, false, err
 		}
 		productRoot := filepath.Join(c.config.BaseRoot, product)
 		info, err := os.Lstat(productRoot)
@@ -236,7 +366,8 @@ func (c *Collector) collect(ctx context.Context, atMS int64) (store.AGYSnapshot,
 
 		// 1. 扫描 conversation_summaries.db
 		sumDBPath := filepath.Join(productRoot, "conversation_summaries.db")
-		if sig, exists := sqliteWalSignature(sumDBPath); exists {
+		if sig, exists := platformfs.SQLiteWALSignature(sumDBPath); exists {
+			liveSummaries[sumDBPath] = struct{}{}
 			summaryDBFound++
 			recs, parents, readErr := c.readSummaryDB(ctx, sumDBPath, product, sig)
 			if readErr != nil {
@@ -381,7 +512,7 @@ func (c *Collector) collect(ctx context.Context, atMS int64) (store.AGYSnapshot,
 	assembled := make(map[string]*assembledSession, len(sortedIDs))
 	for _, cid := range sortedIDs {
 		if err := ctx.Err(); err != nil {
-			return store.AGYSnapshot{}, false, err
+			return store.AGYSnapshot{}, false, false, err
 		}
 		sum, hasSum := summaries[cid]
 		cands := candidates[cid]
@@ -397,12 +528,16 @@ func (c *Collector) collect(ctx context.Context, atMS int64) (store.AGYSnapshot,
 		)
 
 		for _, cand := range cands {
-			if annotationTitle == "" && cand.AnnotationPath != "" {
-				annotationTitle = readAnnotationFileTitle(cand.AnnotationPath)
+			if cand.AnnotationPath != "" {
+				liveAnnotations[cand.AnnotationPath] = struct{}{}
+				if annotationTitle == "" {
+					annotationTitle = c.readAnnotationFileTitleCached(cand.AnnotationPath)
+				}
 			}
 			if cand.DBPath != "" {
+				liveTrajectories[cand.DBPath] = struct{}{}
 				trajDBFound++
-				sig, exists := sqliteWalSignature(cand.DBPath)
+				sig, exists := platformfs.SQLiteWALSignature(cand.DBPath)
 				if !exists {
 					continue
 				}
@@ -450,7 +585,8 @@ func (c *Collector) collect(ctx context.Context, atMS int64) (store.AGYSnapshot,
 				if cand.TranscriptPath == "" {
 					continue
 				}
-				parsed, ok := parseTranscriptFallback(cand.TranscriptPath, cid)
+				liveTranscripts[cand.TranscriptPath] = struct{}{}
+				parsed, ok := c.parseTranscriptFallbackCached(cand.TranscriptPath, cid)
 				if !ok {
 					continue
 				}
@@ -595,16 +731,24 @@ func (c *Collector) collect(ctx context.Context, atMS int64) (store.AGYSnapshot,
 						lastActivity = step.OccurredAtMS
 					}
 				}
-				// 精确纳秒差 >= 0.5s 才纳入有效测速（过滤极短步时钟抖动）
-				if step.OutputTokens > 0 && step.StartedNS > 0 && step.EndedNS > step.StartedNS &&
-					(step.EndedNS-step.StartedNS) >= minSpeedDurationNS {
+				// 精确纳秒差 >= 0.5s 才纳入有效测速；ambiguousTiming / <0.5s / 缺失时长但有输出的步骤
+				// 显式计入 ExcludedTurns（保留 OutputObserved=true 避免污染后续 turn 的 counterGap），
+				// 确保吞吐完整度不再误报 ExcludedTurns=0 / complete。
+				if step.OutputTokens > 0 {
 					turnID := strconv.FormatInt(step.StepIndex, 10)
-					sMS := step.StartedNS / 1_000_000
-					eMS := step.EndedNS / 1_000_000
 					outTok := step.OutputTokens
-					tpAcc.Add(throughput.Event{Kind: "start", TurnID: &turnID, AtMS: &sMS, TimeSource: "step_metadata"})
-					tpAcc.Add(throughput.Event{Kind: "usage", TurnID: &turnID, AtMS: &eMS, OutputDelta: &outTok, OutputObserved: true})
-					tpAcc.Add(throughput.Event{Kind: "complete", TurnID: &turnID, AtMS: &eMS, TimeSource: "step_metadata"})
+					if step.StartedNS > 0 && step.EndedNS > step.StartedNS &&
+						(step.EndedNS-step.StartedNS) >= minSpeedDurationNS {
+						sMS := step.StartedNS / 1_000_000
+						eMS := step.EndedNS / 1_000_000
+						tpAcc.Add(throughput.Event{Kind: "start", TurnID: &turnID, AtMS: &sMS, TimeSource: "step_metadata"})
+						tpAcc.Add(throughput.Event{Kind: "usage", TurnID: &turnID, AtMS: &eMS, OutputDelta: &outTok, OutputObserved: true})
+						tpAcc.Add(throughput.Event{Kind: "complete", TurnID: &turnID, AtMS: &eMS, TimeSource: "step_metadata"})
+					} else {
+						tpAcc.Add(throughput.Event{Kind: "start", TurnID: &turnID, TimeSource: "step_metadata"})
+						tpAcc.Add(throughput.Event{Kind: "usage", TurnID: &turnID, OutputDelta: &outTok, OutputObserved: true})
+						tpAcc.Add(throughput.Event{Kind: "complete", TurnID: &turnID, TimeSource: "step_metadata"})
+					}
 				}
 			}
 			stats, turns := tpAcc.Result()
@@ -772,7 +916,22 @@ func (c *Collector) collect(ctx context.Context, atMS int64) (store.AGYSnapshot,
 		summaryDBSucceeded == 0 && trajDBSucceeded == 0 && transcriptUsedCount == 0 &&
 		(summaryDBFailed > 0 || trajDBFailed > 0)
 
-	return snapshot, allLocked, nil
+	// Mark-and-sweep 驱逐已删除或离线消失路径的缓存，防止长时间运行内存泄漏。
+	sweepCache(c.summaryCache, liveSummaries)
+	sweepCache(c.trajectoryCache, liveTrajectories)
+	sweepCache(c.annotationCache, liveAnnotations)
+	sweepCache(c.transcriptCache, liveTranscripts)
+
+	clean := summaryDBFailed == 0 && trajDBFailed == 0
+	return snapshot, allLocked, clean, nil
+}
+
+func sweepCache[V any](cache map[string]V, live map[string]struct{}) {
+	for path := range cache {
+		if _, ok := live[path]; !ok {
+			delete(cache, path)
+		}
+	}
 }
 
 func (c *Collector) readSummaryDB(
@@ -784,7 +943,7 @@ func (c *Collector) readSummaryDB(
 	if cached, ok := c.summaryCache[dbPath]; ok && cached.walSig == walSig {
 		return cached.rows, cached.parents, nil
 	}
-	db, tx, err := openReadOnlySQLite(ctx, dbPath)
+	db, tx, err := platformfs.OpenReadOnlySQLite(ctx, dbPath)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -793,7 +952,7 @@ func (c *Collector) readSummaryDB(
 		_ = db.Close()
 	}()
 
-	cols := tableColumns(ctx, tx, "conversation_summaries")
+	cols := platformfs.TableColumns(ctx, tx, "conversation_summaries")
 	if !cols["conversation_id"] {
 		return nil, nil, ErrCollector
 	}
@@ -908,7 +1067,7 @@ func (c *Collector) readSummaryDB(
 	}
 
 	parents := make(map[string]string)
-	if pCols := tableColumns(ctx, tx, "conversation_parents"); pCols["conversation_id"] && pCols["parent_id"] {
+	if pCols := platformfs.TableColumns(ctx, tx, "conversation_parents"); pCols["conversation_id"] && pCols["parent_id"] {
 		if pRows, err := tx.QueryContext(ctx, "SELECT conversation_id, parent_id FROM conversation_parents"); err == nil {
 			defer pRows.Close()
 			for pRows.Next() {
@@ -937,7 +1096,7 @@ func (c *Collector) readTrajectoryDB(
 	if cached, ok := c.trajectoryCache[dbPath]; ok && cached.walSig == walSig {
 		return cached.parsed, nil
 	}
-	db, tx, err := openReadOnlySQLite(ctx, dbPath)
+	db, tx, err := platformfs.OpenReadOnlySQLite(ctx, dbPath)
 	if err != nil {
 		return parsedTrajectory{}, err
 	}
@@ -948,7 +1107,7 @@ func (c *Collector) readTrajectoryDB(
 
 	out := parsedTrajectory{CascadeID: cascadeID}
 
-	if cols := tableColumns(ctx, tx, "trajectory_meta"); cols["trajectory_type"] {
+	if cols := platformfs.TableColumns(ctx, tx, "trajectory_meta"); cols["trajectory_type"] {
 		var tType sql.NullInt64
 		var src sql.NullInt64
 		query := "SELECT trajectory_type, 0 FROM trajectory_meta LIMIT 1"
@@ -963,7 +1122,7 @@ func (c *Collector) readTrajectoryDB(
 		}
 	}
 
-	if cols := tableColumns(ctx, tx, "trajectory_metadata_blob"); cols["data"] {
+	if cols := platformfs.TableColumns(ctx, tx, "trajectory_metadata_blob"); cols["data"] {
 		var blob []byte
 		if tx.QueryRowContext(ctx, "SELECT data FROM trajectory_metadata_blob WHERE id = 'main' LIMIT 1").Scan(&blob) == nil && len(blob) > 0 {
 			tm := decodeTrajectoryMetadata(blob)
@@ -978,7 +1137,7 @@ func (c *Collector) readTrajectoryDB(
 		}
 	}
 
-	if cols := tableColumns(ctx, tx, "parent_references"); cols["data"] {
+	if cols := platformfs.TableColumns(ctx, tx, "parent_references"); cols["data"] {
 		if rows, err := tx.QueryContext(ctx, "SELECT data FROM parent_references ORDER BY idx ASC"); err == nil {
 			defer rows.Close()
 			for rows.Next() {
@@ -994,7 +1153,7 @@ func (c *Collector) readTrajectoryDB(
 
 	// 读取 gen_metadata（按 origin cascade_id 过滤克隆记录）
 	genByStep := make(map[int64]*protoGenMeta)
-	if cols := tableColumns(ctx, tx, "gen_metadata"); cols["data"] {
+	if cols := platformfs.TableColumns(ctx, tx, "gen_metadata"); cols["data"] {
 		if rows, err := tx.QueryContext(ctx, "SELECT data FROM gen_metadata ORDER BY idx ASC"); err == nil {
 			defer rows.Close()
 			for rows.Next() {
@@ -1020,7 +1179,7 @@ func (c *Collector) readTrajectoryDB(
 	}
 
 	// 严格白名单读取 steps(idx, step_type, status, metadata) —— 绝不读 step_payload！
-	stepCols := tableColumns(ctx, tx, "steps")
+	stepCols := platformfs.TableColumns(ctx, tx, "steps")
 	if !stepCols["idx"] || !stepCols["metadata"] {
 		return out, ErrCollector
 	}
@@ -1168,6 +1327,45 @@ func resolveTranscriptFile(logsDir string) string {
 	return ""
 }
 
+func (c *Collector) parseTranscriptFallbackCached(path string, cascadeID string) (parsedTrajectory, bool) {
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return parsedTrajectory{}, false
+	}
+	mtimeNS := info.ModTime().UnixNano()
+	size := info.Size()
+	if cached, ok := c.transcriptCache[path]; ok && cached.mtimeNS == mtimeNS && cached.size == size {
+		return cached.parsed, cached.ok
+	}
+	parsed, ok := parseTranscriptFallback(path, cascadeID)
+	c.transcriptCache[path] = cachedTranscript{
+		mtimeNS: mtimeNS,
+		size:    size,
+		parsed:  parsed,
+		ok:      ok,
+	}
+	return parsed, ok
+}
+
+func (c *Collector) readAnnotationFileTitleCached(path string) string {
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return ""
+	}
+	mtimeNS := info.ModTime().UnixNano()
+	size := info.Size()
+	if cached, ok := c.annotationCache[path]; ok && cached.mtimeNS == mtimeNS && cached.size == size {
+		return cached.title
+	}
+	title := readAnnotationFileTitle(path)
+	c.annotationCache[path] = cachedAnnotation{
+		mtimeNS: mtimeNS,
+		size:    size,
+		title:   title,
+	}
+	return title
+}
+
 func parseTranscriptFallback(path string, cascadeID string) (parsedTrajectory, bool) {
 	file, info, err := openRegularFileReadOnly(path)
 	if err != nil {
@@ -1188,6 +1386,12 @@ func parseTranscriptFallback(path string, cascadeID string) (parsedTrajectory, b
 	var lineIdx int64
 	for {
 		line, readErr := readBoundedLine(reader, maxTranscriptLineBytes)
+		if errors.Is(readErr, errLineTooLong) {
+			// 超长单行排空至换行符后跳过并标记 Partial，继续解析后续行而非截断后半对话。
+			out.Partial = true
+			lineIdx++
+			continue
+		}
 		if len(line) > 0 {
 			trimmed := strings.TrimSpace(string(line))
 			if trimmed != "" {
@@ -1271,7 +1475,14 @@ func readBoundedLine(r *bufio.Reader, maxBytes int) ([]byte, error) {
 	for {
 		piece, err := r.ReadSlice('\n')
 		if len(record)+len(piece) > maxBytes {
-			return nil, ErrCollector
+			// 排空超长行剩余字节直到下一个 '\n' 或 EOF，使调用方可跳过该行继续解析后续行。
+			for err == bufio.ErrBufferFull {
+				_, err = r.ReadSlice('\n')
+			}
+			if err != nil && err != io.EOF {
+				return nil, err
+			}
+			return nil, errLineTooLong
 		}
 		record = append(record, piece...)
 		if err == bufio.ErrBufferFull {
@@ -1295,81 +1506,6 @@ func readAnnotationFileTitle(path string) string {
 		return ""
 	}
 	return parseAnnotationTitle(string(raw))
-}
-
-type pinnedSQLite struct {
-	*sql.DB
-	release func()
-}
-
-func (p *pinnedSQLite) Close() error {
-	err := p.DB.Close()
-	if p.release != nil {
-		p.release()
-	}
-	return err
-}
-
-func openReadOnlySQLite(ctx context.Context, path string) (*pinnedSQLite, *sql.Tx, error) {
-	release, err := pinSourceDatabase(path)
-	if err != nil {
-		return nil, nil, err
-	}
-	uriPath := filepath.ToSlash(path)
-	if filepath.VolumeName(path) != "" && !strings.HasPrefix(uriPath, "/") {
-		uriPath = "/" + uriPath
-	}
-	uri := (&url.URL{Scheme: "file", Path: uriPath}).String() + "?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(3000)"
-	db, err := sql.Open("sqlite", uri)
-	if err != nil {
-		release()
-		return nil, nil, err
-	}
-	pinned := &pinnedSQLite{DB: db, release: release}
-	pinned.SetMaxOpenConns(1)
-	if err := pinned.PingContext(ctx); err != nil {
-		_ = pinned.Close()
-		return nil, nil, err
-	}
-	tx, err := pinned.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		_ = pinned.Close()
-		return nil, nil, err
-	}
-	return pinned, tx, nil
-}
-
-func sqliteWalSignature(dbPath string) (string, bool) {
-	mainInfo, err := os.Lstat(dbPath)
-	if err != nil || !mainInfo.Mode().IsRegular() {
-		return "", false
-	}
-	var walSize int64
-	var walMtime int64
-	if walInfo, err := os.Lstat(dbPath + "-wal"); err == nil && walInfo.Mode().IsRegular() {
-		walSize = walInfo.Size()
-		walMtime = walInfo.ModTime().UnixNano()
-	}
-	return fmt.Sprintf("%d:%d|%d:%d", mainInfo.Size(), mainInfo.ModTime().UnixNano(), walSize, walMtime), true
-}
-
-func tableColumns(ctx context.Context, tx *sql.Tx, table string) map[string]bool {
-	rows, err := tx.QueryContext(ctx, "PRAGMA table_info("+table+")")
-	if err != nil {
-		return nil
-	}
-	defer rows.Close()
-	cols := make(map[string]bool)
-	for rows.Next() {
-		var cid int
-		var name, colType string
-		var notNull, pk int
-		var def any
-		if rows.Scan(&cid, &name, &colType, &notNull, &def, &pk) == nil {
-			cols[strings.ToLower(name)] = true
-		}
-	}
-	return cols
 }
 
 func classifySessionRole(

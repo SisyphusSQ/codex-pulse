@@ -21,7 +21,7 @@ afterEach(()=>vi.unstubAllGlobals());
 describe('overview facts',()=>{
   it.each(['0','92'])('displays the Server current streak %s without deriving it from heatmap rows',async current=>{
     const fixture=summaryFixture();fixture.heatmap_activity.current_streak_days=current;
-    fetcher.mockImplementation(async path=>String(path).includes('/devices/status')?success([]):String(path).includes('/source-usage')?success({range:fixture.range,items:[],scope:'collector_copies_may_overlap'}):success(fixture));
+    fetcher.mockImplementation(async path=>String(path).includes('/devices/status')?success([]):String(path).includes('/source-usage')?success({range:fixture.range,items:[],scope:'collector_copies_may_overlap'}):success(String(path).includes('/usage')?usageFrom(fixture):fixture));
     render(<MemoryRouter><QueryClientProvider client={createQueryClient()}><Overview /></QueryClientProvider></MemoryRouter>);
     await screen.findByText('近 365 天 API 等价成本');
     const annual=within(document.querySelector('.annual-totals') as HTMLElement);
@@ -32,7 +32,8 @@ describe('overview facts',()=>{
     render(<MemoryRouter><QueryClientProvider client={createQueryClient()}><Overview /></QueryClientProvider></MemoryRouter>);
     await screen.findByText('当前范围 Token 总量');const user=userEvent.setup();
     await user.click(screen.getByText('7天',{selector:'.ant-segmented-item-label'}));
-    await waitFor(()=>expect(fetcher.mock.calls.some(([path])=>{const u=new URL(String(path),'http://localhost');return u.pathname.endsWith('/totals')&&dayjs(u.searchParams.get('end_date_exclusive')).diff(dayjs(u.searchParams.get('start_date')),'day')===7;})).toBe(true));
+    await waitFor(()=>expect(fetcher.mock.calls.some(([path])=>{const u=new URL(String(path),'http://localhost');return u.pathname.endsWith('/usage')&&dayjs(u.searchParams.get('end_date_exclusive')).diff(dayjs(u.searchParams.get('start_date')),'day')===7;})).toBe(true));
+    expect(fetcher.mock.calls.some(([path])=>String(path).includes('/statistics/totals'))).toBe(false);
     await user.click(screen.getByRole('button',{name:'自定义'}));
     await user.click(await screen.findByPlaceholderText(/Start date|开始日期/));
     // JSDOM has no layout for popup placement; Chrome verifies the visible calendar.
@@ -64,7 +65,7 @@ describe('overview facts',()=>{
     const fixture=summaryFixture();fixture.totals={...unknownTotals};fixture.heatmap_totals={...unknownTotals};
     fixture.heatmap=[{...fixture.heatmap[0],totals:{...unknownTotals}}];
     fixture.heatmap_activity={total_tokens:null,peak_daily_tokens:null,active_days:null,current_streak_days:null,longest_streak_days:null,observed_days:0,unknown_days:365};
-    fetcher.mockImplementation(async path=>String(path).includes('/devices/status')?success([]):String(path).includes('/source-usage')?success({range:fixture.range,items:[],scope:'collector_copies_may_overlap'}):success(fixture));
+    fetcher.mockImplementation(async path=>String(path).includes('/devices/status')?success([]):String(path).includes('/source-usage')?success({range:fixture.range,items:[],scope:'collector_copies_may_overlap'}):success(String(path).includes('/usage')?usageFrom(fixture):fixture));
     render(<MemoryRouter><QueryClientProvider client={createQueryClient()}><Overview /></QueryClientProvider></MemoryRouter>);
     await screen.findByText('近 365 天 Token 总量');
     const annual=within(document.querySelector('.annual-totals') as HTMLElement);
@@ -77,7 +78,7 @@ describe('overview facts',()=>{
   });
   it('keeps unpriced usage as a dash with a short tooltip',async()=>{
     const fixture=summaryFixture();fixture.totals.cost_micro_usd=null;
-    fetcher.mockImplementation(async path=>String(path).includes('/devices/status')?success([]):success(fixture));
+    fetcher.mockImplementation(async path=>String(path).includes('/devices/status')?success([]):success(String(path).includes('/usage')?usageFrom(fixture):fixture));
     render(<MemoryRouter><QueryClientProvider client={createQueryClient()}><Overview /></QueryClientProvider></MemoryRouter>);
     await screen.findByText('当前范围 API 等价成本');
     const cost=screen.getByText('当前范围 API 等价成本').closest('.ant-statistic')!;
@@ -127,6 +128,8 @@ describe('overview facts',()=>{
     expect(screen.getByText(/按版本化公开 API 参考价估算/)).toBeInTheDocument();
     expect(screen.getAllByText('Antigravity').length).toBeGreaterThan(0);
     expect(await screen.findByText('75.0%')).toBeInTheDocument();
+    expect(screen.queryByText('各机器采集的 Codex 用量')).not.toBeInTheDocument();
+    expect(fetcher.mock.calls.some(([path])=>String(path).includes('/source-usage'))).toBe(false);
     const user=userEvent.setup();
     await user.click(screen.getByRole('combobox',{name:'Provider'}));
     const options=[...document.querySelectorAll('.ant-select-item-option-content')].map(el=>el.textContent);
@@ -174,7 +177,7 @@ describe('overview independent and deferred loading', () => {
     expect(await screen.findByText('有效采集机样本',{selector:'.ant-select-item-option-content'})).toBeInTheDocument();
     expect(screen.queryByText('已撤销采集机样本',{selector:'.ant-select-item-option-content'})).not.toBeInTheDocument();
   });
-  it('shows usage totals before summary and defers charts and machine requests', async () => {
+  it('shows usage totals before summary, reuses one usage request without /totals, and defers charts and machine requests', async () => {
     let finish!: (value: Response) => void;
     fetcher.mockImplementation(path => String(path).includes('/annual') ? new Promise(resolve => { finish = resolve; }) : Promise.resolve(response(path)));
     mount();
@@ -182,7 +185,9 @@ describe('overview independent and deferred loading', () => {
     expect(screen.getByText('正在读取全年活动…')).toBeInTheDocument();
     expect(screen.getByText('采集来源', { selector: '.ant-card-head-title' })).toBeInTheDocument();
     expect(fetcher.mock.calls.some(([path]) => String(path).includes('/source-usage'))).toBe(false);
-    expect(fetcher.mock.calls.some(([path]) => String(path).includes('/summary')||String(path).includes('/statistics/usage')||String(path).includes('/activity')||String(path).includes('/top-sessions'))).toBe(false);
+    expect(fetcher.mock.calls.some(([path]) => String(path).includes('/statistics/totals'))).toBe(false);
+    expect(fetcher.mock.calls.some(([path]) => String(path).includes('/summary')||String(path).includes('/activity')||String(path).includes('/top-sessions'))).toBe(false);
+    expect(fetcher.mock.calls.filter(([path]) => String(path).includes('/statistics/usage'))).toHaveLength(1);
     expect(screen.queryByRole('img', { name: '按自然日的用量趋势' })).not.toBeInTheDocument();
     enter('模型用量趋势');
     await screen.findByRole('img', { name: '按自然日的用量趋势' });
@@ -199,7 +204,7 @@ describe('overview independent and deferred loading', () => {
     const user = userEvent.setup();
     await waitFor(() => expect(screen.getByRole('button', { name: '刷新' })).not.toHaveAttribute('aria-busy', 'true'));
     await user.click(screen.getByRole('button', { name: '刷新' }));
-    await waitFor(() => expect(fetcher.mock.calls.filter(([path]) => String(path).includes('/statistics/totals'))).toHaveLength(2));
+    await waitFor(() => expect(fetcher.mock.calls.filter(([path]) => String(path).includes('/statistics/usage'))).toHaveLength(2));
     expect(fetcher.mock.calls.some(([path]) => String(path).includes('/source-usage'))).toBe(false);
     const button = screen.getByRole('button', { name: '加载各机器采集的 Codex 用量' });
     button.focus(); await user.keyboard('{Enter}');
@@ -214,7 +219,7 @@ describe('overview independent and deferred loading', () => {
     fetcher.mockImplementation((path, options) => {
       const url = new URL(String(path), 'http://localhost');
       if (url.pathname.endsWith('/annual')) return Promise.resolve(new Response('', { status: 503 }));
-      if (url.pathname.endsWith('/totals') && !url.searchParams.has('provider')) {
+      if (url.pathname.endsWith('/usage') && !url.searchParams.has('provider')) {
         oldSignal = options?.signal ?? undefined;
         return new Promise((_resolve, reject) => oldSignal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError'))));
       }
@@ -224,18 +229,18 @@ describe('overview independent and deferred loading', () => {
     await screen.findAllByText('数据未能读取');
     const user = userEvent.setup();
     await user.click(screen.getByRole('combobox', { name: 'Provider' }));
-    await user.click(await screen.findByText('Cursor', { selector: '.ant-select-item-option-content' }));
+    await user.click(await screen.findByText('Cursor', { selector:'.ant-select-item-option-content' }));
     await screen.findByText('当前范围 Token 总量');
     expect(oldSignal?.aborted).toBe(true);
-    expect(fetcher.mock.calls.some(([path]) => String(path).includes('/statistics/totals') && new URL(String(path), 'http://localhost').searchParams.get('provider') === 'cursor')).toBe(true);
+    expect(fetcher.mock.calls.some(([path]) => String(path).includes('/statistics/usage') && new URL(String(path), 'http://localhost').searchParams.get('provider') === 'cursor')).toBe(true);
+    expect(screen.queryByRole('button', { name: '加载各机器采集的 Codex 用量' })).not.toBeInTheDocument();
   });
-  it('preserves summary totals when model usage cannot be read', async () => {
+  it('shows error state cleanly when usage cannot be read', async () => {
     fetcher.mockImplementation(path => Promise.resolve(String(path).includes('/statistics/usage')
       ? new Response('', { status: 413 }) : response(path)));
     mount();
-    await screen.findByText('当前范围 Token 总量');
+    await screen.findByText('近 365 天 Token 总量');
     enter('模型用量趋势');
-    await screen.findByText('数据未能读取');
-    expect(document.querySelector('.summary-band')).toHaveTextContent('90071992.5亿');
+    expect((await screen.findAllByText('数据未能读取')).length).toBeGreaterThan(0);
   });
 });

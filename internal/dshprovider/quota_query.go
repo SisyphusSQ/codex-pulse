@@ -14,7 +14,9 @@ func (service *QueryService) QuotaCurrent(ctx context.Context, at int64) (runtim
 	if err != nil {
 		return runtimeinfo.QuotaCurrentResponse{}, err
 	}
-	return runtimeinfo.QuotaCurrentResponse{ProviderContext: contextFor(snapshot), Meta: snapshotMeta(snapshot, nil), Current: quotaquery.CurrentResponse{Version: quotaquery.CurrentContractVersion, AccountScope: store.QuotaAccountScopeDefault, EvaluatedAtMS: at, Windows: []quotaquery.CurrentWindow{}, Sources: []quotaquery.CurrentSource{}}}, nil
+	response := runtimeinfo.QuotaCurrentResponse{ProviderContext: contextFor(snapshot), Meta: snapshotMeta(snapshot, nil), Current: quotaquery.CurrentResponse{Version: quotaquery.CurrentContractVersion, AccountScope: store.QuotaAccountScopeDefault, EvaluatedAtMS: at, Windows: []quotaquery.CurrentWindow{}, Sources: []quotaquery.CurrentSource{}}}
+	runtimeinfo.NormalizeQuotaCurrentResponse(&response)
+	return response, nil
 }
 func (service *QueryService) QuotaPace(ctx context.Context, at int64) (runtimeinfo.QuotaPaceResponse, error) {
 	snapshot, err := service.snapshot(ctx)

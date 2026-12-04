@@ -117,4 +117,5 @@ type Response struct {
 	ActivityCoverageState    CoverageState              `json:"activityCoverageState"`
 	Activity                 []TrendPoint               `json:"activity"`
 	ActivityProviderCoverage []ActivityProviderCoverage `json:"activityProviderCoverage"`
+	ActivitySummary          *usagecost.ActivitySummary `json:"activitySummary,omitempty"`
 }

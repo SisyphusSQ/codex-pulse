@@ -2,10 +2,9 @@ package agyprovider
 
 import (
 	"errors"
-	"os"
-	"path/filepath"
-	"strings"
 	"time"
+
+	"github.com/SisyphusSQ/codex-pulse/internal/providercontrol"
 )
 
 const (
@@ -19,12 +18,7 @@ var (
 	ErrCollector = errors.New("agy provider collector is unavailable")
 
 	// ProductDirectories 覆盖 Antigravity 的 4 个固定产品子目录。
-	ProductDirectories = []string{
-		"antigravity",
-		"antigravity-ide",
-		"antigravity-cli",
-		"antigravity-idea",
-	}
+	ProductDirectories = providercontrol.AGYProductDirectories
 )
 
 // Config 控制 Antigravity 本地只读轨迹采集器的根目录与刷新节流。
@@ -34,9 +28,18 @@ type Config struct {
 	Now            func() time.Time
 }
 
+// ResolveRoot 按 CODEX_PULSE_AGY_HOME -> ANTIGRAVITY_GEMINI_DIR -> $HOME/.gemini 顺序解析根目录。
+func ResolveRoot() (string, error) {
+	baseRoot, err := providercontrol.ResolveAGYRoot()
+	if err != nil {
+		return "", ErrCollector
+	}
+	return baseRoot, nil
+}
+
 // DefaultConfig 按 CODEX_PULSE_AGY_HOME -> ANTIGRAVITY_GEMINI_DIR -> $HOME/.gemini 顺序解析根目录。
 func DefaultConfig() (Config, error) {
-	baseRoot, err := resolveBaseRoot()
+	baseRoot, err := ResolveRoot()
 	if err != nil {
 		return Config{}, err
 	}
@@ -45,21 +48,4 @@ func DefaultConfig() (Config, error) {
 		MinimumRefresh: 15 * time.Second,
 		Now:            time.Now,
 	}, nil
-}
-
-func resolveBaseRoot() (string, error) {
-	for _, envKey := range []string{"CODEX_PULSE_AGY_HOME", "ANTIGRAVITY_GEMINI_DIR"} {
-		if raw := strings.TrimSpace(os.Getenv(envKey)); raw != "" {
-			cleaned := filepath.Clean(raw)
-			if !filepath.IsAbs(cleaned) || cleaned != raw {
-				return "", ErrCollector
-			}
-			return cleaned, nil
-		}
-	}
-	userHome, err := os.UserHomeDir()
-	if err != nil || strings.TrimSpace(userHome) == "" {
-		return "", ErrCollector
-	}
-	return filepath.Join(userHome, ".gemini"), nil
 }

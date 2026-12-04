@@ -26,6 +26,7 @@ type QuotaCurrentWindowSnapshot struct {
 // QuotaCurrentSnapshot is the read-only fact boundary for the M5 quota query.
 // Every field is loaded from one explicit SQLite read transaction.
 type QuotaCurrentSnapshot struct {
+	NextPaidCreditAtMS  *int64
 	PaidCredits         []creditbalance.View
 	Binding             CodexAccountBinding
 	AccountScope        string
@@ -79,6 +80,14 @@ func (repository *Repository) QuotaCurrentSnapshot(
 			if err != nil {
 				return err
 			}
+			// A historical clock can precede the first recorded paid credit.
+			if len(snapshot.PaidCredits) == 0 {
+				if err := transaction.Model(&paidCreditModel{}).Select("MIN(observed_at_ms)").
+					Where("account_scope = ? AND observed_at_ms > ?", scope, evaluatedAtMS).
+					Row().Scan(&snapshot.NextPaidCreditAtMS); err != nil {
+					return err
+				}
+			}
 			associatedHistoryScope, err := quotaAssociatedHistoryScope(ctx, transaction, scope)
 			if err != nil {
 				return err
@@ -104,16 +113,12 @@ func (repository *Repository) QuotaCurrentSnapshot(
 			}
 			snapshot.Windows = make([]QuotaCurrentWindowSnapshot, 0, len(observationKeys))
 			for _, key := range observationKeys {
-				projection, err := repository.readAndVerifyQuotaProjection(ctx, transaction, key)
+				windowSnapshot, retired, err := repository.readQuotaWindowSnapshot(ctx, transaction, key)
 				if err != nil {
 					return err
 				}
-				if retiredCodexQuotaLimit(key.limitID) {
+				if retired {
 					continue
-				}
-				observations, err := quotaQueryWindowObservations(ctx, transaction, key)
-				if err != nil {
-					return err
 				}
 				var associatedObservations []QuotaObservation
 				var associatedEvidence []QuotaArbitrationEvidence
@@ -129,14 +134,11 @@ func (repository *Repository) QuotaCurrentSnapshot(
 						return err
 					}
 				}
-				snapshot.Windows = append(snapshot.Windows, QuotaCurrentWindowSnapshot{
-					Current:                       dynamicallyDegradeQuotaCurrent(projection.Current, evaluatedAtMS),
-					Observations:                  observations,
-					Evidence:                      projection.Evidence,
-					AssociatedHistoryScope:        cloneQuotaString(associatedHistoryScope),
-					AssociatedHistoryObservations: associatedObservations,
-					AssociatedHistoryEvidence:     associatedEvidence,
-				})
+				windowSnapshot.Current = dynamicallyDegradeQuotaCurrent(windowSnapshot.Current, evaluatedAtMS)
+				windowSnapshot.AssociatedHistoryScope = clonePtr(associatedHistoryScope)
+				windowSnapshot.AssociatedHistoryObservations = associatedObservations
+				windowSnapshot.AssociatedHistoryEvidence = associatedEvidence
+				snapshot.Windows = append(snapshot.Windows, windowSnapshot)
 			}
 
 			quotaInstanceID := QuotaSourceInstanceAppServer(scope)
@@ -203,7 +205,7 @@ func quotaAssociatedHistoryScope(
 		model.LinkedAtMS < 0 || model.UpdatedAtMS < model.LinkedAtMS {
 		return nil, invalidRecord("stored quota history association is invalid")
 	}
-	return cloneQuotaString(&model.LegacyAccountScope), nil
+	return clonePtr(&model.LegacyAccountScope), nil
 }
 
 func quotaQueryProjectionKeys(
@@ -236,6 +238,101 @@ func quotaQueryProjectionKeys(
 		keys = append(keys, key)
 	}
 	return keys, nil
+}
+
+func (repository *Repository) readQuotaWindowSnapshot(
+	ctx context.Context,
+	database *gorm.DB,
+	key quotaProjectionKey,
+) (QuotaCurrentWindowSnapshot, bool, error) {
+	var currentModel quotaCurrentModel
+	err := database.WithContext(ctx).Take(
+		&currentModel,
+		"account_scope = ? AND window_kind = ? AND limit_id = ?",
+		key.accountScope, string(key.windowKind), key.limitID,
+	).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return QuotaCurrentWindowSnapshot{}, false, ErrNotFound
+	}
+	if err != nil {
+		return QuotaCurrentWindowSnapshot{}, false, err
+	}
+	current, err := quotaCurrentFromModel(currentModel)
+	if err != nil {
+		return QuotaCurrentWindowSnapshot{}, false, err
+	}
+	if _, found := quotaArbitrationRuleByVersion(current.RuleVersion); !found {
+		return QuotaCurrentWindowSnapshot{}, false, invalidRecord("stored quota projection rule is unsupported")
+	}
+	if err := repository.callQuotaProjectionReadHook("after_current"); err != nil {
+		return QuotaCurrentWindowSnapshot{}, false, err
+	}
+	if retiredCodexQuotaLimit(key.limitID) {
+		return QuotaCurrentWindowSnapshot{}, true, nil
+	}
+
+	observations, err := quotaQueryWindowObservations(ctx, database, key)
+	if err != nil {
+		return QuotaCurrentWindowSnapshot{}, false, err
+	}
+	if len(observations) == 0 {
+		return QuotaCurrentWindowSnapshot{}, false, invalidRecord("stored quota projection has no raw observation")
+	}
+	evidence, err := quotaQueryWindowEvidence(ctx, database, key)
+	if err != nil {
+		return QuotaCurrentWindowSnapshot{}, false, err
+	}
+	if err := validateQuotaWindowSnapshotConsistency(current, observations, evidence); err != nil {
+		return QuotaCurrentWindowSnapshot{}, false, err
+	}
+	return QuotaCurrentWindowSnapshot{
+		Current:      current,
+		Observations: observations,
+		Evidence:     evidence,
+	}, false, nil
+}
+
+func validateQuotaWindowSnapshotConsistency(
+	current QuotaCurrent,
+	observations []QuotaObservation,
+	evidence []QuotaArbitrationEvidence,
+) error {
+	if len(observations) != len(evidence) {
+		return invalidRecord("stored quota projection evidence count differs from observations")
+	}
+	obsByID := make(map[string]QuotaObservation, len(observations))
+	for _, observation := range observations {
+		obsByID[observation.ObservationID] = observation
+	}
+	selectedDispositionMatched := current.ObservationID == nil
+	for _, item := range evidence {
+		if _, found := obsByID[item.ObservationID]; !found {
+			return invalidRecord("stored quota projection evidence references missing observation")
+		}
+		if item.WindowGeneration == nil || *item.WindowGeneration < 0 {
+			return invalidRecord("stored quota projection evidence generation is invalid")
+		}
+		if current.ObservationID != nil && item.ObservationID == *current.ObservationID {
+			if item.Disposition != QuotaEvidenceSelected {
+				return invalidRecord("stored quota projection selected observation is not marked selected")
+			}
+			selectedDispositionMatched = true
+		}
+	}
+	if !selectedDispositionMatched {
+		return invalidRecord("stored quota projection selected observation is missing")
+	}
+	if current.ObservationID != nil {
+		selected, found := obsByID[*current.ObservationID]
+		if !found ||
+			current.EffectiveUsedPercent == nil || *current.EffectiveUsedPercent != selected.UsedPercent ||
+			current.WindowMinutes == nil || *current.WindowMinutes != selected.WindowMinutes ||
+			current.ResetsAtMS == nil || current.WindowGeneration == nil || *current.ResetsAtMS != *current.WindowGeneration ||
+			current.SelectedSource == nil || *current.SelectedSource != selected.Source {
+			return invalidRecord("stored quota projection selected observation differs from current")
+		}
+	}
+	return nil
 }
 
 func quotaQueryWindowObservations(
@@ -286,21 +383,21 @@ func quotaQueryWindowEvidence(
 
 func cloneQuotaQuerySourceState(value SourceState) *SourceState {
 	cloned := value
-	cloned.LastAttemptAtMS = cloneQuotaInt64Pointer(value.LastAttemptAtMS)
-	cloned.LastSuccessAtMS = cloneQuotaInt64Pointer(value.LastSuccessAtMS)
-	cloned.NextDueAtMS = cloneQuotaInt64Pointer(value.NextDueAtMS)
-	cloned.LastErrorClass = cloneRuntimeErrorClass(value.LastErrorClass)
-	cloned.LastFailureCode = cloneSourceFailureCode(value.LastFailureCode)
+	cloned.LastAttemptAtMS = clonePtr(value.LastAttemptAtMS)
+	cloned.LastSuccessAtMS = clonePtr(value.LastSuccessAtMS)
+	cloned.NextDueAtMS = clonePtr(value.NextDueAtMS)
+	cloned.LastErrorClass = clonePtr(value.LastErrorClass)
+	cloned.LastFailureCode = clonePtr(value.LastFailureCode)
 	return &cloned
 }
 
 func cloneQuotaQueryRefreshSchedule(value SourceRefreshSchedule) *SourceRefreshSchedule {
 	cloned := value
-	cloned.NextDueAtMS = cloneQuotaInt64Pointer(value.NextDueAtMS)
-	cloned.LastManualAtMS = cloneQuotaInt64Pointer(value.LastManualAtMS)
-	cloned.ActiveClaimID = cloneQuotaString(value.ActiveClaimID)
-	cloned.ClaimStartedAtMS = cloneQuotaInt64Pointer(value.ClaimStartedAtMS)
-	cloned.ClaimExpiresAtMS = cloneQuotaInt64Pointer(value.ClaimExpiresAtMS)
+	cloned.NextDueAtMS = clonePtr(value.NextDueAtMS)
+	cloned.LastManualAtMS = clonePtr(value.LastManualAtMS)
+	cloned.ActiveClaimID = clonePtr(value.ActiveClaimID)
+	cloned.ClaimStartedAtMS = clonePtr(value.ClaimStartedAtMS)
+	cloned.ClaimExpiresAtMS = clonePtr(value.ClaimExpiresAtMS)
 	if value.ActiveTrigger != nil {
 		trigger := *value.ActiveTrigger
 		cloned.ActiveTrigger = &trigger

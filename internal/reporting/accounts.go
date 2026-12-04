@@ -3,9 +3,9 @@ package reporting
 import (
 	"context"
 	"encoding/hex"
-	"errors"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	reportingv1 "github.com/SisyphusSQ/codex-pulse/api/codexpulse/reporting/v1"
 )
@@ -28,7 +28,81 @@ type AccountIdentitySource interface {
 	ReportingAccountIdentities(context.Context) ([]AccountIdentity, error)
 }
 
+type accountIdentityKey struct {
+	provider   string
+	localScope string
+}
+
+func equalStringPtr(a, b *string) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+func equalAccountIdentity(a, b AccountIdentity) bool {
+	return a.Provider == b.Provider &&
+		a.LocalScope == b.LocalScope &&
+		a.AccountID == b.AccountID &&
+		equalStringPtr(a.Email, b.Email) &&
+		equalStringPtr(a.Plan, b.Plan) &&
+		a.ConfirmedAtMS == b.ConfirmedAtMS &&
+		a.CollectedAtMS == b.CollectedAtMS
+}
+
+func mergeAccountIdentity(previous, value AccountIdentity) (AccountIdentity, bool, error) {
+	if previous.AccountID != "" && previous.AccountID != value.AccountID {
+		return AccountIdentity{}, false, ErrProtocol
+	}
+	if previous.AccountID != "" && previous.CollectedAtMS > value.CollectedAtMS {
+		return previous, false, nil
+	}
+	merged := value
+	if merged.Email == nil {
+		merged.Email = previous.Email
+	}
+	if merged.Plan == nil {
+		merged.Plan = previous.Plan
+	}
+	if previous.ConfirmedAtMS > 0 {
+		merged.ConfirmedAtMS = min(merged.ConfirmedAtMS, previous.ConfirmedAtMS)
+	}
+	if previous.AccountID != "" && equalAccountIdentity(previous, merged) {
+		return previous, false, nil
+	}
+	return merged, true, nil
+}
+
+func loadIdentitiesMap(db *gorm.DB, identities []AccountIdentity) (map[accountIdentityKey]AccountIdentity, error) {
+	byProvider := make(map[string][]string)
+	seen := make(map[accountIdentityKey]struct{}, len(identities))
+	for _, value := range identities {
+		key := accountIdentityKey{provider: value.Provider, localScope: value.LocalScope}
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		byProvider[value.Provider] = append(byProvider[value.Provider], value.LocalScope)
+	}
+	out := make(map[accountIdentityKey]AccountIdentity, len(seen))
+	for provider, scopes := range byProvider {
+		for start := 0; start < len(scopes); start += 500 {
+			var rows []AccountIdentity
+			if err := db.Where("provider = ? AND local_scope IN ?", provider, scopes[start:min(start+500, len(scopes))]).Find(&rows).Error; err != nil {
+				return nil, err
+			}
+			for _, row := range rows {
+				out[accountIdentityKey{provider: row.Provider, localScope: row.LocalScope}] = row
+			}
+		}
+	}
+	return out, nil
+}
+
 func (s *State) RememberIdentities(ctx context.Context, identities []AccountIdentity) error {
+	if len(identities) == 0 {
+		return nil
+	}
 	if len(identities) > 10000 {
 		return ErrQueueFull
 	}
@@ -40,33 +114,61 @@ func (s *State) RememberIdentities(ctx context.Context, identities []AccountIden
 			return ErrProtocol
 		}
 	}
-	return s.db.Write(ctx, func(_ context.Context, db *gorm.DB) error {
+	// 先在只读视图核对是否有实际变更或身份冲突；无变化时跳过写事务。
+	needWrite := false
+	if err := s.db.View(ctx, func(_ context.Context, db *gorm.DB) error {
+		existing, err := loadIdentitiesMap(db, identities)
+		if err != nil {
+			return err
+		}
 		for _, value := range identities {
-			var previous AccountIdentity
-			err := db.Where("provider = ? AND local_scope = ?", value.Provider, value.LocalScope).Take(&previous).Error
-			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			key := accountIdentityKey{provider: value.Provider, localScope: value.LocalScope}
+			merged, changed, err := mergeAccountIdentity(existing[key], value)
+			if err != nil {
 				return err
 			}
-			if previous.AccountID != "" && previous.AccountID != value.AccountID {
-				return ErrProtocol
-			}
-			if previous.CollectedAtMS > value.CollectedAtMS {
-				continue
-			}
-			if value.Email == nil {
-				value.Email = previous.Email
-			}
-			if value.Plan == nil {
-				value.Plan = previous.Plan
-			}
-			if previous.ConfirmedAtMS > 0 {
-				value.ConfirmedAtMS = min(value.ConfirmedAtMS, previous.ConfirmedAtMS)
-			}
-			if err := db.Save(&value).Error; err != nil {
-				return err
+			if changed {
+				existing[key] = merged
+				needWrite = true
 			}
 		}
 		return nil
+	}); err != nil {
+		return err
+	}
+	if !needWrite {
+		return nil
+	}
+	return s.db.Write(ctx, func(_ context.Context, db *gorm.DB) error {
+		existing, err := loadIdentitiesMap(db, identities)
+		if err != nil {
+			return err
+		}
+		dirtyOrder := make([]accountIdentityKey, 0, len(identities))
+		dirtySet := make(map[accountIdentityKey]struct{}, len(identities))
+		for _, value := range identities {
+			key := accountIdentityKey{provider: value.Provider, localScope: value.LocalScope}
+			merged, changed, err := mergeAccountIdentity(existing[key], value)
+			if err != nil {
+				return err
+			}
+			if !changed {
+				continue
+			}
+			existing[key] = merged
+			if _, ok := dirtySet[key]; !ok {
+				dirtySet[key] = struct{}{}
+				dirtyOrder = append(dirtyOrder, key)
+			}
+		}
+		if len(dirtyOrder) == 0 {
+			return nil
+		}
+		toSave := make([]AccountIdentity, 0, len(dirtyOrder))
+		for _, key := range dirtyOrder {
+			toSave = append(toSave, existing[key])
+		}
+		return db.Clauses(clause.OnConflict{UpdateAll: true}).CreateInBatches(toSave, 250).Error
 	})
 }
 func (s *State) Identities(ctx context.Context) (out []AccountIdentity, err error) {

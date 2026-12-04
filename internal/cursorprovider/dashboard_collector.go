@@ -16,7 +16,10 @@ import (
 	"github.com/SisyphusSQ/codex-pulse/internal/store"
 )
 
-const dashboardPageSize int32 = 100
+const (
+	dashboardPageSize      int32 = 100
+	maxDashboardUsagePages int32 = 200
+)
 
 const dashboardInteractiveRefreshInterval = time.Minute
 
@@ -55,65 +58,69 @@ func (collector *DashboardCollector) Refresh(ctx context.Context) error {
 	if collector == nil {
 		return ErrDashboardProtocol
 	}
-	_, err := collector.refresh(
+	res := collector.refreshCore(
 		ctx,
 		min(collector.config.MinimumRefresh, dashboardInteractiveRefreshInterval),
 		true,
 	)
-	return err
+	return res.Err
 }
 
-// RefreshIfDue reports whether a remote attempt was actually performed. This
-// lets the local-first query path avoid invalidation loops when the dashboard
-// collector is still inside its minimum refresh interval.
+// RefreshIfDue reports whether a remote refresh succeeded. On failure it
+// persists failure status when applicable and returns (false, err) instead of
+// silently swallowing the error.
 func (collector *DashboardCollector) RefreshIfDue(ctx context.Context) (bool, error) {
 	if collector == nil {
 		return false, ErrDashboardProtocol
 	}
-	return collector.refresh(ctx, collector.config.MinimumRefresh, false)
+	res := collector.refreshCore(ctx, collector.config.MinimumRefresh, true)
+	if res.Err != nil {
+		return false, res.Err
+	}
+	return res.Attempted, nil
 }
 
-func (collector *DashboardCollector) refresh(
+func (collector *DashboardCollector) refreshCore(
 	ctx context.Context,
 	minimumRefresh time.Duration,
-	reportFailure bool,
-) (bool, error) {
+	recordLocalFailure bool,
+) OnlineRefreshClass {
 	if collector == nil || ctx == nil {
-		return false, ErrDashboardProtocol
+		return OnlineRefreshClass{Err: ErrDashboardProtocol}
 	}
 	if collector.config.Enabled != nil && !collector.config.Enabled() {
-		return false, nil
+		return OnlineRefreshClass{Disabled: true}
 	}
 	collector.mu.Lock()
 	defer collector.mu.Unlock()
 	now := collector.config.Now()
 	if !collector.last.IsZero() && now.Sub(collector.last) < minimumRefresh {
-		return false, nil
+		return OnlineRefreshClass{}
 	}
 	atMS := now.UnixMilli()
 	current, err := collector.client.GetCurrentPeriodUsage(ctx)
 	if err != nil {
-		return collector.handleFailure(ctx, atMS, err, reportFailure)
+		return collector.finishFailure(ctx, atMS, err, recordLocalFailure)
 	}
 	if current.BillingCycleStartMS <= 0 || current.BillingCycleStartMS >= atMS ||
 		current.BillingCycleEndMS <= current.BillingCycleStartMS {
-		return collector.handleFailure(ctx, atMS, ErrDashboardProtocol, reportFailure)
+		return collector.finishFailure(ctx, atMS, ErrDashboardProtocol, recordLocalFailure)
 	}
 	planUsage, err := dashboardPlanUsage(current.PlanUsage)
 	if err != nil {
-		return collector.handleFailure(ctx, atMS, err, reportFailure)
+		return collector.finishFailure(ctx, atMS, err, recordLocalFailure)
 	}
 	quotaWindows, err := dashboardQuotaWindows(current.PlanUsage, current.BillingCycleStartMS, current.BillingCycleEndMS)
 	if err != nil {
-		return collector.handleFailure(ctx, atMS, err, reportFailure)
+		return collector.finishFailure(ctx, atMS, err, recordLocalFailure)
 	}
 
 	events, err := collector.readUsageEvents(ctx, current.BillingCycleStartMS, atMS)
 	if err != nil {
-		return collector.handleFailure(ctx, atMS, err, reportFailure)
+		return collector.finishFailure(ctx, atMS, err, recordLocalFailure)
 	}
 	if err := validateDashboardAggregate(events); err != nil {
-		return collector.handleFailure(ctx, atMS, err, reportFailure)
+		return collector.finishFailure(ctx, atMS, err, recordLocalFailure)
 	}
 	if err := providercontrol.WriteWithCommit(ctx, func() error {
 		return collector.writer.CommitCursorDashboardSnapshot(ctx, store.CursorDashboardSnapshot{
@@ -123,25 +130,30 @@ func (collector *DashboardCollector) refresh(
 			QuotaWindows: quotaWindows, Events: events,
 		})
 	}); err != nil {
-		return true, fmt.Errorf("%w: persist dashboard snapshot", ErrDashboardProtocol)
+		return OnlineRefreshClass{
+			Attempted: true, Remote: true,
+			Err: fmt.Errorf("%w: persist dashboard snapshot", ErrDashboardProtocol),
+		}
 	}
 	collector.last = now
-	return true, nil
+	return OnlineRefreshClass{Attempted: true, Remote: true}
 }
 
-func (collector *DashboardCollector) handleFailure(
+func (collector *DashboardCollector) finishFailure(
 	ctx context.Context,
 	atMS int64,
 	cause error,
-	reportFailure bool,
-) (bool, error) {
-	if err := collector.recordFailure(ctx, atMS, cause); err != nil {
-		return true, err
+	recordLocalFailure bool,
+) OnlineRefreshClass {
+	result := classifyCursorOnlineError(cause)
+	if recordLocalFailure || result.Remote || result.Attempted {
+		if err := collector.recordFailure(ctx, atMS, cause); err != nil {
+			result.Err = err
+			result.Attempted = true
+			return result
+		}
 	}
-	if reportFailure {
-		return true, cause
-	}
-	return true, nil
+	return result
 }
 
 func dashboardQuotaWindows(value *CurrentPlanUsage, cycleStartMS, cycleEndMS int64) ([]store.CursorDashboardQuotaWindow, error) {
@@ -192,6 +204,9 @@ func (collector *DashboardCollector) readUsageEvents(ctx context.Context, startA
 	byFingerprint := make(map[string]store.CursorDashboardUsageEvent)
 	var received int64
 	for pageNumber := int32(1); ; pageNumber++ {
+		if pageNumber > maxDashboardUsagePages {
+			return nil, ErrDashboardProtocol
+		}
 		page, err := collector.client.GetFilteredUsageEvents(ctx, UsageEventsRequest{
 			StartAtMS: startAtMS, EndAtMS: endAtMS, Page: pageNumber, PageSize: dashboardPageSize,
 		})

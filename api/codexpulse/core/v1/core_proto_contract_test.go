@@ -27,7 +27,7 @@ func TestCoreProtoExposesExactRPCSurface(t *testing.T) {
 	sort.Strings(got)
 	want := []string{
 		"APICredentialStatus", "APISubscriptionsCurrent", "AccountSnapshot", "AnalyzeSessionIndexRepair", "Bootstrap", "ConfirmHomeSwitch", "Contracts", "CreateCodexSubscriptionAccount", "DataHealth",
-		"ReportingStatus", "PairReporting", "ConfigureReporting", "SyncReportingNow",
+		"ReportingStatus", "PairReporting", "ConfigureReporting", "SyncReportingNow", "FullSyncReporting",
 		"ListCodexAccountQuotas", "ClearCodexAccountQuotaHistory", "LinkLegacyQuotaHistory", "UnlinkLegacyQuotaHistory",
 		"DashboardSummary", "DeleteCodexSubscriptionAccount",
 		"Handshake", "Health", "HealthProjection", "InvocationUsage", "Job", "LinkCodexSubscriptionAccount", "ListCodexSubscriptionAccounts", "ListHealth", "ListJobs", "ListProjects",
@@ -219,6 +219,63 @@ func TestAPISubscriptionDescriptorCarriesObservedTotalsAndUnifiedCalendar(t *tes
 	day := response.ParentFile().Messages().ByName("APISubscriptionActivityDay")
 	if day == nil || day.Fields().ByName("deep_seek") == nil || day.Fields().ByName("open_code_go") == nil {
 		t.Fatalf("APISubscriptionActivityDay descriptor = %v", day)
+	}
+}
+
+func TestNormalizedPresentationProtoFieldsAreAdditive(t *testing.T) {
+	t.Parallel()
+
+	currentWindow := (&corev1.CurrentWindow{}).ProtoReflect().Descriptor()
+	if f := currentWindow.Fields().ByName("display_remaining_percent"); f == nil || f.Number() != 18 || !f.HasPresence() {
+		t.Fatalf("CurrentWindow.display_remaining_percent = %v", f)
+	}
+	if f := currentWindow.Fields().ByName("is_expired"); f == nil || f.Number() != 19 {
+		t.Fatalf("CurrentWindow.is_expired = %v", f)
+	}
+
+	quotaCurrent := (&corev1.QuotaCurrentResponse{}).ProtoReflect().Descriptor()
+	if f := quotaCurrent.Fields().ByName("display_pools"); f == nil || f.Number() != 4 || !f.IsList() {
+		t.Fatalf("QuotaCurrentResponse.display_pools = %v", f)
+	}
+	if f := quotaCurrent.Fields().ByName("tightest_window_key"); f == nil || f.Number() != 5 || !f.HasPresence() {
+		t.Fatalf("QuotaCurrentResponse.tightest_window_key = %v", f)
+	}
+
+	pool := (&corev1.QuotaDisplayPool{}).ProtoReflect().Descriptor()
+	for name, num := range map[protoreflect.Name]protoreflect.FieldNumber{
+		"pool_key": 1, "label": 2, "window_keys": 3, "tightest_window_key": 4,
+	} {
+		if f := pool.Fields().ByName(name); f == nil || f.Number() != num {
+			t.Fatalf("QuotaDisplayPool.%s = %v, want %d", name, f, num)
+		}
+	}
+
+	activitySummary := (&corev1.ActivitySummary{}).ProtoReflect().Descriptor()
+	for name, num := range map[protoreflect.Name]protoreflect.FieldNumber{
+		"active_days": 1, "current_streak_days": 2, "longest_streak_days": 3, "total_days": 4,
+		"total_tokens": 5, "average_active_day_tokens": 6, "peak_day_date": 7, "peak_day_tokens": 8,
+	} {
+		if f := activitySummary.Fields().ByName(name); f == nil || f.Number() != num {
+			t.Fatalf("ActivitySummary.%s = %v, want %d", name, f, num)
+		}
+	}
+
+	usageCost := (&corev1.UsageCostResponse{}).ProtoReflect().Descriptor()
+	if f := usageCost.Fields().ByName("activity_summary"); f == nil || f.Number() != 20 || !f.HasPresence() {
+		t.Fatalf("UsageCostResponse.activity_summary = %v", f)
+	}
+	if f := usageCost.Fields().ByName("cache_hit_rate"); f == nil || f.Number() != 21 || !f.HasPresence() {
+		t.Fatalf("UsageCostResponse.cache_hit_rate = %v", f)
+	}
+
+	dashboard := (&corev1.DashboardSummaryResponse{}).ProtoReflect().Descriptor()
+	if f := dashboard.Fields().ByName("activity_summary"); f == nil || f.Number() != 17 || !f.HasPresence() {
+		t.Fatalf("DashboardSummaryResponse.activity_summary = %v", f)
+	}
+
+	price := (&corev1.ModelReferencePrice{}).ProtoReflect().Descriptor()
+	if f := price.Fields().ByName("hidden"); f == nil || f.Number() != 6 || !f.HasPresence() {
+		t.Fatalf("ModelReferencePrice.hidden = %v", f)
 	}
 }
 

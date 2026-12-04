@@ -35,7 +35,7 @@ func (repository *Repository) UpsertSourceRefreshSchedule(
 			stored = SourceRefreshSchedule{
 				SourceInstanceID: update.SourceInstanceID, SourceType: update.SourceType, ScopeKey: update.ScopeKey,
 				BindingGeneration: update.BindingGeneration,
-				NextDueAtMS:       cloneQuotaInt64Pointer(update.NextDueAtMS), Reason: update.Reason,
+				NextDueAtMS:       clonePtr(update.NextDueAtMS), Reason: update.Reason,
 				Revision: 1, UpdatedAtMS: update.AtMS,
 			}
 			model := sourceRefreshScheduleModelFromDomain(stored)
@@ -54,7 +54,7 @@ func (repository *Repository) UpsertSourceRefreshSchedule(
 			return invalidRecord("source refresh schedule revision is exhausted")
 		}
 		stored = existing
-		stored.NextDueAtMS = cloneQuotaInt64Pointer(update.NextDueAtMS)
+		stored.NextDueAtMS = clonePtr(update.NextDueAtMS)
 		stored.Reason = update.Reason
 		stored.BindingGeneration = update.BindingGeneration
 		stored.Revision++
@@ -298,7 +298,7 @@ func (repository *Repository) CompleteSourceRefresh(
 			return invalidRecord("source refresh schedule revision is exhausted")
 		}
 		stored = existing
-		stored.NextDueAtMS = cloneQuotaInt64Pointer(completion.NextDueAtMS)
+		stored.NextDueAtMS = clonePtr(completion.NextDueAtMS)
 		stored.Reason = completion.Reason
 		stored.ActiveClaimID = nil
 		stored.ActiveTrigger = nil
@@ -419,7 +419,7 @@ func (repository *Repository) ReleaseExpiredSourceRefreshClaim(
 			return invalidRecord("source refresh schedule revision is exhausted")
 		}
 		recovered = existing
-		recovered.NextDueAtMS = cloneQuotaInt64Pointer(&recovery.AtMS)
+		recovered.NextDueAtMS = clonePtr(&recovery.AtMS)
 		recovered.Reason = RefreshReasonRecovery
 		recovered.ActiveClaimID = nil
 		recovered.ActiveTrigger = nil
@@ -555,11 +555,11 @@ func sourceRefreshScheduleFromModel(model sourceRefreshScheduleModel) (SourceRef
 	value := SourceRefreshSchedule{
 		SourceInstanceID: model.SourceInstanceID, SourceType: model.SourceType, ScopeKey: model.ScopeKey,
 		BindingGeneration: model.BindingGeneration,
-		NextDueAtMS:       cloneQuotaInt64Pointer(model.NextDueAtMS), Reason: SourceRefreshReason(model.Reason),
-		LastManualAtMS:   cloneQuotaInt64Pointer(model.LastManualAtMS),
-		ActiveClaimID:    cloneQuotaString(model.ActiveClaimID),
-		ClaimStartedAtMS: cloneQuotaInt64Pointer(model.ClaimStartedAtMS),
-		ClaimExpiresAtMS: cloneQuotaInt64Pointer(model.ClaimExpiresAtMS),
+		NextDueAtMS:       clonePtr(model.NextDueAtMS), Reason: SourceRefreshReason(model.Reason),
+		LastManualAtMS:   clonePtr(model.LastManualAtMS),
+		ActiveClaimID:    clonePtr(model.ActiveClaimID),
+		ClaimStartedAtMS: clonePtr(model.ClaimStartedAtMS),
+		ClaimExpiresAtMS: clonePtr(model.ClaimExpiresAtMS),
 		Revision:         model.Revision, UpdatedAtMS: model.UpdatedAtMS,
 	}
 	if model.ActiveTrigger != nil {
@@ -597,11 +597,11 @@ func sourceRefreshScheduleModelFromDomain(value SourceRefreshSchedule) sourceRef
 	model := sourceRefreshScheduleModel{
 		SourceInstanceID: value.SourceInstanceID, SourceType: value.SourceType, ScopeKey: value.ScopeKey,
 		BindingGeneration: value.BindingGeneration,
-		NextDueAtMS:       cloneQuotaInt64Pointer(value.NextDueAtMS), Reason: string(value.Reason),
-		LastManualAtMS:   cloneQuotaInt64Pointer(value.LastManualAtMS),
-		ActiveClaimID:    cloneQuotaString(value.ActiveClaimID),
-		ClaimStartedAtMS: cloneQuotaInt64Pointer(value.ClaimStartedAtMS),
-		ClaimExpiresAtMS: cloneQuotaInt64Pointer(value.ClaimExpiresAtMS),
+		NextDueAtMS:       clonePtr(value.NextDueAtMS), Reason: string(value.Reason),
+		LastManualAtMS:   clonePtr(value.LastManualAtMS),
+		ActiveClaimID:    clonePtr(value.ActiveClaimID),
+		ClaimStartedAtMS: clonePtr(value.ClaimStartedAtMS),
+		ClaimExpiresAtMS: clonePtr(value.ClaimExpiresAtMS),
 		Revision:         value.Revision, UpdatedAtMS: value.UpdatedAtMS,
 	}
 	if value.ActiveTrigger != nil {

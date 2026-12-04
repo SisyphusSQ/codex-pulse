@@ -41,7 +41,7 @@ func (reader *SnapshotReader) openZstdSnapshot(ctx context.Context, physical Sna
 	}
 	var encoded bytes.Buffer
 	defer func() { clear(encoded.Bytes()) }()
-	read, err := reader.read(ctx, physical, 0, nil, func(chunk []byte, _ bool) error {
+	read, err := reader.read(ctx, physical, 0, nil, false, func(chunk []byte, _ bool) error {
 		_, err := encoded.Write(chunk)
 		return err
 	})
@@ -100,7 +100,7 @@ func (reader *SnapshotReader) readDecoded(ctx context.Context, snapshot Snapshot
 	if snapshot.Path != v.logical.Path || snapshot.Fingerprint != v.logical.Fingerprint || start < 0 || start > int64(len(v.data)) || int64(len(v.data)) != snapshot.Fingerprint.SizeBytes {
 		return result, ErrInvalidSnapshot
 	}
-	proof, err := v.reader.read(ctx, v.physical, v.physical.Fingerprint.SizeBytes, nil, func([]byte, bool) error { return nil })
+	proof, err := v.reader.read(ctx, v.physical, v.physical.Fingerprint.SizeBytes, nil, false, func([]byte, bool) error { return nil })
 	result.BytesRead = proof.BytesRead + v.readBytes
 	v.readBytes = 0
 	if err != nil {
@@ -133,7 +133,7 @@ func (reader *SnapshotReader) readDecoded(ctx context.Context, snapshot Snapshot
 			return result, err
 		}
 	}
-	proof, err = v.reader.read(ctx, v.physical, v.physical.Fingerprint.SizeBytes, nil, func([]byte, bool) error { return nil })
+	proof, err = v.reader.read(ctx, v.physical, v.physical.Fingerprint.SizeBytes, nil, false, func([]byte, bool) error { return nil })
 	result.BytesRead += proof.BytesRead
 	if err == nil && stopped != nil {
 		err = stopped

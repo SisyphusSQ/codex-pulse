@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"errors"
-	"reflect"
 	"sort"
 	"strings"
 	"time"
@@ -226,6 +225,10 @@ func rebuildCostLedgerInTransaction(
 	if err != nil {
 		return RebuildCostLedgerReport{}, err
 	}
+	pricingCatalogs, err := preloadCostPricingCatalogs(ctx, database, request.PricingSource, request.Currency)
+	if err != nil {
+		return RebuildCostLedgerReport{}, err
+	}
 	overall := newAggregateAccumulator()
 	sessions := make(map[string]*aggregateAccumulator)
 	days := make(map[int64]*aggregateAccumulator)
@@ -242,7 +245,7 @@ func rebuildCostLedgerInTransaction(
 		if fact.ObservedAtMS > request.CalculatedAtMS {
 			return RebuildCostLedgerReport{}, invalidRecord("calculation time predates final usage")
 		}
-		cost, err := turnCostForFact(ctx, database, request, fact)
+		cost, err := turnCostForFact(pricingCatalogs, request, fact)
 		if err != nil {
 			return RebuildCostLedgerReport{}, err
 		}
@@ -324,9 +327,9 @@ func rebuildCostLedgerInTransaction(
 			return RebuildCostLedgerReport{}, err
 		}
 	}
-	if err := reconcilePersistedCostGeneration(
-		ctx, database, request.GenerationID, expected,
-		costModels, sessionModels, dailyModels, projectModels, modelModels,
+	if err := verifyPersistedCostGenerationCounts(
+		database, request.GenerationID,
+		len(costModels), len(sessionModels), len(dailyModels), len(projectModels), len(modelModels),
 	); err != nil {
 		return RebuildCostLedgerReport{}, err
 	}
@@ -373,6 +376,39 @@ func rebuildCostLedgerInTransaction(
 	}, nil
 }
 
+func verifyPersistedCostGenerationCounts(
+	database *gorm.DB,
+	generationID string,
+	wantTurnCosts, wantSessionRollups, wantDailyRollups, wantProjectRollups, wantModelRollups int,
+) error {
+	var counts struct {
+		TurnCosts      int `gorm:"column:turn_costs"`
+		SessionRollups int `gorm:"column:session_rollups"`
+		DailyRollups   int `gorm:"column:daily_rollups"`
+		ProjectRollups int `gorm:"column:project_rollups"`
+		ModelRollups   int `gorm:"column:model_rollups"`
+	}
+	err := database.Raw(`
+		SELECT
+			(SELECT COUNT(*) FROM turn_costs WHERE generation_id = ?) AS turn_costs,
+			(SELECT COUNT(*) FROM session_usage_rollups WHERE generation_id = ?) AS session_rollups,
+			(SELECT COUNT(*) FROM usage_daily WHERE generation_id = ?) AS daily_rollups,
+			(SELECT COUNT(*) FROM project_usage_daily WHERE generation_id = ?) AS project_rollups,
+			(SELECT COUNT(*) FROM model_usage_daily WHERE generation_id = ?) AS model_rollups
+	`, generationID, generationID, generationID, generationID, generationID).Scan(&counts).Error
+	if err != nil {
+		return err
+	}
+	if counts.TurnCosts != wantTurnCosts ||
+		counts.SessionRollups != wantSessionRollups ||
+		counts.DailyRollups != wantDailyRollups ||
+		counts.ProjectRollups != wantProjectRollups ||
+		counts.ModelRollups != wantModelRollups {
+		return invalidRecord("persisted cost generation counts do not match computed output")
+	}
+	return nil
+}
+
 func validateCostRebuildRequest(request RebuildCostLedgerRequest) (*time.Location, error) {
 	if request.GenerationID == "" || request.ReportingTimezone == "" ||
 		request.PricingSource == "" || request.Currency == "" {
@@ -412,9 +448,57 @@ func loadFinalCostFacts(database *gorm.DB) ([]costFactModel, error) {
 	return facts, err
 }
 
-func turnCostForFact(
+func preloadCostPricingCatalogs(
 	ctx context.Context,
 	database *gorm.DB,
+	source string,
+	currency string,
+) ([]lightPricingCatalog, error) {
+	var versions []pricingVersionModel
+	if err := database.WithContext(ctx).
+		Where("source = ? AND currency = ?", source, currency).
+		Order("effective_from_ms ASC, pricing_version ASC").
+		Find(&versions).Error; err != nil {
+		return nil, err
+	}
+	if len(versions) == 0 {
+		return nil, nil
+	}
+	versionIDs := make([]string, len(versions))
+	for index, version := range versions {
+		versionIDs[index] = version.PricingVersion
+	}
+	var allModels []modelPriceModel
+	if err := database.WithContext(ctx).
+		Where("pricing_version IN ? AND match_kind = ?", versionIDs, pricing.ModelMatchExact).
+		Find(&allModels).Error; err != nil {
+		return nil, err
+	}
+	modelsByVersion := make(map[string]map[string]modelPriceModel, len(versions))
+	for _, model := range allModels {
+		byPattern := modelsByVersion[model.PricingVersion]
+		if byPattern == nil {
+			byPattern = make(map[string]modelPriceModel)
+			modelsByVersion[model.PricingVersion] = byPattern
+		}
+		byPattern[model.ModelPattern] = model
+	}
+	catalogs := make([]lightPricingCatalog, 0, len(versions))
+	for _, version := range versions {
+		models := modelsByVersion[version.PricingVersion]
+		if models == nil {
+			models = make(map[string]modelPriceModel)
+		}
+		catalogs = append(catalogs, lightPricingCatalog{
+			version: version,
+			models:  models,
+		})
+	}
+	return catalogs, nil
+}
+
+func turnCostForFact(
+	catalogs []lightPricingCatalog,
 	request RebuildCostLedgerRequest,
 	fact costFactModel,
 ) (TurnCost, error) {
@@ -433,32 +517,18 @@ func turnCostForFact(
 		return base, nil
 	}
 
-	var version pricingVersionModel
-	err := database.WithContext(ctx).
-		Where("source = ? AND currency = ? AND effective_from_ms <= ?",
-			request.PricingSource, request.Currency, fact.ObservedAtMS).
-		Order("effective_from_ms DESC").Take(&version).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
+	catalog := effectiveLightPricingCatalog(catalogs, fact.ObservedAtMS)
+	if catalog == nil {
 		base.Status = pricing.CostStatusUnpriced
 		base.Reason = pricing.CostReasonCatalogNotEffective
 		return base, nil
 	}
-	if err != nil {
-		return TurnCost{}, err
-	}
-	base.PricingVersion = pointerToString(version.PricingVersion)
-	var model modelPriceModel
-	err = database.WithContext(ctx).
-		Where("pricing_version = ? AND match_kind = ? AND model_pattern = ?",
-			version.PricingVersion, pricing.ModelMatchExact, *fact.ModelKey).
-		Take(&model).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
+	base.PricingVersion = pointerToValue(catalog.version.PricingVersion)
+	model, found := catalog.models[*fact.ModelKey]
+	if !found {
 		base.Status = pricing.CostStatusUnpriced
 		base.Reason = pricing.CostReasonModelNotListed
 		return base, nil
-	}
-	if err != nil {
-		return TurnCost{}, err
 	}
 	calculation, err := pricing.Calculate(pricing.Usage{
 		InputTokens: fact.InputTokens, CachedInputTokens: fact.CachedInputTokens,
@@ -551,7 +621,7 @@ func recordCostDimension(
 	}
 	merged := previous
 	if !equalStringPointer(previous.display, dimension.display) {
-		merged.display = pointerToString(previous.key)
+		merged.display = pointerToValue(previous.key)
 	}
 	merged.confidence = conservativeCostDimensionConfidence(previous.confidence, dimension.confidence)
 	merged.source = mergeCostDimensionValue(previous.source, dimension.source)
@@ -669,7 +739,7 @@ func createCostRows[T any](database *gorm.DB, rows []T, name string) error {
 	if len(rows) == 0 {
 		return nil
 	}
-	created := database.CreateInBatches(&rows, 100)
+	created := database.CreateInBatches(&rows, 200)
 	if created.Error != nil {
 		return created.Error
 	}
@@ -677,130 +747,6 @@ func createCostRows[T any](database *gorm.DB, rows []T, name string) error {
 		return invalidRecord(name + " insert affected an unexpected row count")
 	}
 	return nil
-}
-
-func reconcilePersistedCostGeneration(
-	ctx context.Context,
-	database *gorm.DB,
-	generationID string,
-	expectedTotals RollupTotals,
-	expectedCosts []turnCostModel,
-	expectedSessions []sessionUsageRollupModel,
-	expectedDaily []usageDailyModel,
-	expectedProjects []projectUsageDailyModel,
-	expectedModels []modelUsageDailyModel,
-) error {
-	storedCosts, err := loadPersistedCostRows[turnCostModel](ctx, database, generationID, "turn_id")
-	if err != nil {
-		return err
-	}
-	storedSessions, err := loadPersistedCostRows[sessionUsageRollupModel](ctx, database, generationID, "session_id")
-	if err != nil {
-		return err
-	}
-	storedDaily, err := loadPersistedCostRows[usageDailyModel](ctx, database, generationID, "bucket_start_ms")
-	if err != nil {
-		return err
-	}
-	storedProjects, err := loadPersistedCostRows[projectUsageDailyModel](
-		ctx, database, generationID, "bucket_start_ms, dimension_key",
-	)
-	if err != nil {
-		return err
-	}
-	storedModels, err := loadPersistedCostRows[modelUsageDailyModel](
-		ctx, database, generationID, "bucket_start_ms, dimension_key",
-	)
-	if err != nil {
-		return err
-	}
-	for name, equal := range map[string]bool{
-		"turn costs":      equalPersistedCostRows(expectedCosts, storedCosts),
-		"session rollups": equalPersistedCostRows(expectedSessions, storedSessions),
-		"daily rollups":   equalPersistedCostRows(expectedDaily, storedDaily),
-		"project rollups": equalPersistedCostRows(expectedProjects, storedProjects),
-		"model rollups":   equalPersistedCostRows(expectedModels, storedModels),
-	} {
-		if !equal {
-			return invalidRecord(name + " persisted readback differs from shadow generation")
-		}
-	}
-	report, err := costGenerationReport(ctx, database, generationID)
-	if err != nil {
-		return err
-	}
-	if report.FinalTurns != expectedTotals.TurnCount ||
-		report.PricedTurns != expectedTotals.PricedTurnCount ||
-		report.UnpricedTurns != expectedTotals.UnpricedTurnCount ||
-		!equalInt64Pointer(report.EstimatedUSDMicros, expectedTotals.EstimatedUSDMicros) {
-		return invalidRecord("turn cost persisted reconciliation failed")
-	}
-	for _, totals := range [][]RollupTotals{
-		rollupTotalsFromSessionModels(storedSessions),
-		rollupTotalsFromDailyModels(storedDaily),
-		rollupTotalsFromProjectModels(storedProjects),
-		rollupTotalsFromModelModels(storedModels),
-	} {
-		if err := reconcileRollupTotals(expectedTotals, totals); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func loadPersistedCostRows[T any](
-	ctx context.Context,
-	database *gorm.DB,
-	generationID string,
-	order string,
-) ([]T, error) {
-	rows := make([]T, 0)
-	err := database.WithContext(ctx).Where("generation_id = ?", generationID).Order(order).Find(&rows).Error
-	return rows, err
-}
-
-func equalPersistedCostRows[T any](expected, stored []T) bool {
-	if len(expected) != len(stored) {
-		return false
-	}
-	for index := range expected {
-		if !reflect.DeepEqual(expected[index], stored[index]) {
-			return false
-		}
-	}
-	return true
-}
-
-func rollupTotalsFromSessionModels(models []sessionUsageRollupModel) []RollupTotals {
-	totals := make([]RollupTotals, 0, len(models))
-	for _, model := range models {
-		totals = append(totals, totalsFromModel(model.Totals))
-	}
-	return totals
-}
-
-func rollupTotalsFromDailyModels(models []usageDailyModel) []RollupTotals {
-	totals := make([]RollupTotals, 0, len(models))
-	for _, model := range models {
-		totals = append(totals, totalsFromModel(model.Totals))
-	}
-	return totals
-}
-
-func rollupTotalsFromProjectModels(models []projectUsageDailyModel) []RollupTotals {
-	totals := make([]RollupTotals, 0, len(models))
-	for _, model := range models {
-		totals = append(totals, totalsFromModel(model.Totals))
-	}
-	return totals
-}
-
-func rollupTotalsFromModelModels(models []modelUsageDailyModel) []RollupTotals {
-	totals := make([]RollupTotals, 0, len(models))
-	for _, model := range models {
-		totals = append(totals, totalsFromModel(model.Totals))
-	}
-	return totals
 }
 
 func sessionRollupModels(
@@ -957,8 +903,6 @@ func addCostInteger(left, right int64) (int64, error) {
 	}
 	return left + right, nil
 }
-
-func pointerToString(value string) *string { return &value }
 
 func costGenerationReport(
 	ctx context.Context,

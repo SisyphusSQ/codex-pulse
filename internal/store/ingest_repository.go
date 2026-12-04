@@ -426,6 +426,7 @@ func generationCursorFromModels(
 		return GenerationCursor{}, err
 	}
 	return GenerationCursor{
+		UpdatedAtMS:  generation.UpdatedAtMS,
 		SourceFileID: generation.SourceFileID, Generation: generation.Generation,
 		State: GenerationState(generation.State), Fingerprint: sourceFingerprintFromGeneration(generation),
 		ParserVersion: generation.ParserVersion, ReplacesSourceFileID: generation.ReplacesSourceFileID,

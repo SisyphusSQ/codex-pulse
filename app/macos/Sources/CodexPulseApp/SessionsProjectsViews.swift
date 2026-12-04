@@ -137,6 +137,12 @@ private struct SessionsProjectsSplitView<ListPane: View, DetailPane: View>: NSVi
 
 struct SessionsView: View {
     @ObservedObject var model: AppModel
+    @ObservedObject private var sessionsProjectsStore: SessionsProjectsFeatureStore
+
+    init(model: AppModel) {
+        self.model = model
+        self.sessionsProjectsStore = model.sessionsProjectsStore
+    }
     @State private var showsFilters = false
 
     var body: some View {
@@ -597,6 +603,12 @@ private struct SessionThroughputCard: View {
 
 struct ProjectsView: View {
     @ObservedObject var model: AppModel
+    @ObservedObject private var sessionsProjectsStore: SessionsProjectsFeatureStore
+
+    init(model: AppModel) {
+        self.model = model
+        self.sessionsProjectsStore = model.sessionsProjectsStore
+    }
     @State private var showsFilters = false
 
     var body: some View {

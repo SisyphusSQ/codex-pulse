@@ -2,10 +2,9 @@ package dshprovider
 
 import (
 	"errors"
-	"os"
-	"path/filepath"
-	"strings"
 	"time"
+
+	"github.com/SisyphusSQ/codex-pulse/internal/providercontrol"
 )
 
 var ErrCollector = errors.New("dsh local collector unavailable")
@@ -22,27 +21,19 @@ type Config struct {
 	Now            func() time.Time
 }
 
+// ResolveRoot 按 CODEX_PULSE_DSH_HOME -> DSH_HOME -> $HOME/.dsh 及 CODEX_PULSE_DSH_SESSIONS_ROOT 解析目录。
+func ResolveRoot() (homePath, sessionsRoot string, err error) {
+	homePath, sessionsRoot, err = providercontrol.ResolveDSHPaths()
+	if err != nil {
+		return "", "", ErrCollector
+	}
+	return homePath, sessionsRoot, nil
+}
+
 func DefaultConfig() (Config, error) {
-	home := strings.TrimSpace(os.Getenv("CODEX_PULSE_DSH_HOME"))
-	if home == "" {
-		home = strings.TrimSpace(os.Getenv("DSH_HOME"))
+	home, root, err := ResolveRoot()
+	if err != nil {
+		return Config{}, err
 	}
-	if home == "" {
-		userHome, err := os.UserHomeDir()
-		if err != nil {
-			return Config{}, ErrCollector
-		}
-		home = filepath.Join(userHome, ".dsh")
-	}
-	if !filepath.IsAbs(home) {
-		return Config{}, ErrCollector
-	}
-	root := strings.TrimSpace(os.Getenv("CODEX_PULSE_DSH_SESSIONS_ROOT"))
-	if root == "" {
-		root = filepath.Join(home, "sessions")
-	}
-	if !filepath.IsAbs(root) {
-		return Config{}, ErrCollector
-	}
-	return Config{Home: filepath.Clean(home), SessionsRoot: filepath.Clean(root), MinimumRefresh: 15 * time.Second, Now: time.Now}, nil
+	return Config{Home: home, SessionsRoot: root, MinimumRefresh: 15 * time.Second, Now: time.Now}, nil
 }

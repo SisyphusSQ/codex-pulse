@@ -170,6 +170,22 @@ func snapshotMatchesStat(snapshot Snapshot, info platformfs.WindowsFileInfo) boo
 		snapshot.Fingerprint.MTimeNS == metadata.mtimeNS
 }
 
+func snapshotAllowsPureTailAppend(snapshot Snapshot, info platformfs.WindowsFileInfo) bool {
+	metadata, err := windowsMetadata(info)
+	return err == nil && metadata.regular && snapshot.Fingerprint.DeviceID == metadata.deviceID &&
+		snapshot.Fingerprint.Inode == metadata.inode &&
+		metadata.sizeBytes > snapshot.Fingerprint.SizeBytes &&
+		metadata.mtimeNS >= snapshot.Fingerprint.MTimeNS
+}
+
+func sameFileTailAppended(before, after platformfs.WindowsFileInfo) bool {
+	left, leftErr := windowsMetadata(before)
+	right, rightErr := windowsMetadata(after)
+	return leftErr == nil && rightErr == nil && left.regular && right.regular &&
+		left.deviceID == right.deviceID && left.inode == right.inode &&
+		right.sizeBytes > left.sizeBytes && right.mtimeNS >= left.mtimeNS
+}
+
 func classifyRootOpenError(_ string, err error) error {
 	if errors.Is(err, platformfs.ErrUnsafe) {
 		return ErrUnsafeHome

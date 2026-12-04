@@ -61,7 +61,7 @@ func TestWindowsGrokFileStoreQueryAndLockedLastGood(t *testing.T) {
 			t.Fatal(err)
 		}
 		// This test drives collection explicitly; no background scan may race teardown.
-		service.localRefreshing = true
+		service.cache.SetRefreshing("local", true)
 		value, err := service.UsageCost(ctx, usagecost.UsageCostRequest{ExactRange: &basequery.UTCTimeRange{StartAtMS: 1793059200000, EndAtMS: 1793232000000, TimeZone: "Asia/Shanghai"}, Granularity: usagecost.TrendDay})
 		if err != nil || value.Totals.TotalTokens.Value == nil || *value.Totals.TotalTokens.Value != 120 || value.ReportedUSDMicros == nil || value.ReportedUSDMicros.Value == nil || *value.ReportedUSDMicros.Value != 150 {
 			t.Fatalf("closed loop: %+v %v", value, err)

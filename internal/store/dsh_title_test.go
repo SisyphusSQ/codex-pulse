@@ -61,7 +61,7 @@ func TestDSHTitleBackfillWithUnchangedDigestAndReportingIdentity(t *testing.T) {
 
 func TestDSHTitleMigrationPreservesV36FactsAndChecksum(t *testing.T) {
 	const frozenV36 = "0e83c4b1708adc579ccc2997ce2ba095d2096dcdc362c64ce8c81841898aedf1"
-	if applicationSchemaV36Checksum() != frozenV36 {
+	if applicationSchemaChecksum(36) != frozenV36 {
 		t.Fatal("v36 checksum changed")
 	}
 	database, r := seedDSHTitleV36(t)
@@ -71,7 +71,7 @@ func TestDSHTitleMigrationPreservesV36FactsAndChecksum(t *testing.T) {
 	}
 	runner := dshTitleUpgradeRunner(database)
 	report, err := runner.run(t.Context())
-	if err != nil || !equalInts(report.AppliedVersions, []int{37, 38, 39, 40}) {
+	if err != nil || !equalInts(report.AppliedVersions, []int{37, 38, 39, 40, 41}) {
 		t.Fatal("title migration failed", report, err)
 	}
 	after, err := r.DSHSnapshot(t.Context())

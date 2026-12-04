@@ -26,18 +26,9 @@ func decodeThroughputLifecycle(timestamp string, raw json.RawMessage, offset int
 	if json.Unmarshal(raw, &header) != nil {
 		return throughput.Event{}, false
 	}
-	kind := ""
-	switch header.Type {
-	case "task_started", "turn_started":
-		kind = "start"
-	case "task_complete", "turn_complete":
-		kind = "complete"
-	case "turn_aborted":
-		kind = "abort"
-	default:
+	if throughputLifecycleKind(header.Type) == "" {
 		return throughput.Event{}, false
 	}
-	gap := throughput.Event{Kind: "gap", Offset: offset}
 	var payload struct {
 		TurnID      *string `json:"turn_id"`
 		StartedAt   *int64  `json:"started_at"`
@@ -45,11 +36,41 @@ func decodeThroughputLifecycle(timestamp string, raw json.RawMessage, offset int
 		Duration    *int64  `json:"duration_ms"`
 	}
 	if json.Unmarshal(raw, &payload) != nil {
-		return gap, true
+		return throughput.Event{Kind: "gap", Offset: offset}, true
 	}
-	id := safeThroughputID(payload.TurnID)
-	if kind != "abort" && id == nil || payload.TurnID != nil && id == nil {
-		return gap, true
+	return buildThroughputLifecycleEvent(timestamp, header.Type, payload.TurnID, payload.StartedAt, payload.CompletedAt, payload.Duration, offset), true
+}
+
+func throughputLifecycleKind(eventType string) string {
+	switch eventType {
+	case "task_started", "turn_started":
+		return "start"
+	case "task_complete", "turn_complete":
+		return "complete"
+	case "turn_aborted":
+		return "abort"
+	default:
+		return ""
+	}
+}
+
+func buildThroughputLifecycleEvent(
+	timestamp string,
+	eventType string,
+	rawTurnID *string,
+	startedAt *int64,
+	completedAt *int64,
+	duration *int64,
+	offset int64,
+) throughput.Event {
+	kind := throughputLifecycleKind(eventType)
+	gap := throughput.Event{Kind: "gap", Offset: offset}
+	if kind == "" {
+		return gap
+	}
+	id := safeThroughputID(rawTurnID)
+	if kind != "abort" && id == nil || rawTurnID != nil && id == nil {
+		return gap
 	}
 	var at *int64
 	source := "log_timestamp"
@@ -57,19 +78,19 @@ func decodeThroughputLifecycle(timestamp string, raw json.RawMessage, offset int
 		value := parsed.UnixMilli()
 		at = &value
 	}
-	started := throughputSeconds(payload.StartedAt)
+	started := throughputSeconds(startedAt)
 	if at == nil {
 		source = "source_seconds"
 		if kind == "start" {
 			at = started
 		} else {
-			at = throughputSeconds(payload.CompletedAt)
+			at = throughputSeconds(completedAt)
 		}
 	}
-	if payload.Duration != nil && (*payload.Duration < 0 || *payload.Duration > throughput.MaxInteger) {
-		return gap, true
+	if duration != nil && (*duration < 0 || *duration > throughput.MaxInteger) {
+		return gap
 	}
-	return throughput.Event{Kind: kind, Offset: offset, TurnID: id, AtMS: at, TimeSource: source, StartedAtMS: started, DurationMS: payload.Duration}, true
+	return throughput.Event{Kind: kind, Offset: offset, TurnID: id, AtMS: at, TimeSource: source, StartedAtMS: started, DurationMS: duration}
 }
 
 func throughputSeconds(value *int64) *int64 {

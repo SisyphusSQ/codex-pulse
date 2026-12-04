@@ -97,13 +97,14 @@ public enum CodexSubscriptionCivilDate {
         timeZone: TimeZone = .current
     ) -> String {
         guard let date = date(from: iso, timeZone: timeZone) else { return "--" }
-        let formatter = DateFormatter()
-        formatter.calendar = Calendar(identifier: .gregorian)
-        formatter.locale = localization.locale
-        formatter.timeZone = timeZone
-        formatter.dateStyle = .medium
-        formatter.timeStyle = .none
-        return formatter.string(from: date)
+        return FormatterPool.shared.formatDate(
+            date,
+            dateStyle: .medium,
+            timeStyle: .none,
+            locale: localization.locale,
+            timeZone: timeZone,
+            gregorian: true
+        )
     }
 
     public static func dayOfMonth(from iso: String) -> Int? {

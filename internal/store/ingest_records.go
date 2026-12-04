@@ -65,6 +65,7 @@ type GenerationBase struct {
 }
 
 type GenerationCursor struct {
+	UpdatedAtMS          int64
 	SourceFileID         string
 	Generation           int64
 	State                GenerationState

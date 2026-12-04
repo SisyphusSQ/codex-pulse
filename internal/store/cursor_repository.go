@@ -11,6 +11,11 @@ import (
 	"gorm.io/gorm"
 )
 
+const (
+	providerInsertBatchSize = 200
+	providerDeleteBatchSize = 500
+)
+
 // ErrCursorSourceUnavailable means failure observations were saved while the
 // last successful local generation was retained.
 var ErrCursorSourceUnavailable = errors.New("cursor local source snapshot is unavailable")
@@ -208,77 +213,105 @@ func (repository *Repository) ReplaceCursorSnapshot(ctx context.Context, snapsho
 		}).Error; err != nil {
 			return err
 		}
-		for _, source := range snapshot.Sources {
-			model := cursorSourceModel{
-				Provider: source.Provider, SourceKey: source.SourceKey, SourceType: source.SourceType,
-				State: source.State, CoverageState: source.CoverageState, SchemaVersion: source.SchemaVersion,
-				CheckpointKind: source.CheckpointKind, CheckpointValue: source.CheckpointValue,
-				RowCount: source.RowCount, LastAttemptAtMS: source.LastAttemptAtMS,
-				LastSuccessAtMS: source.LastSuccessAtMS, FailureCode: source.FailureCode, UpdatedAtMS: source.UpdatedAtMS,
+		if len(snapshot.Sources) > 0 {
+			sourceModels := make([]cursorSourceModel, 0, len(snapshot.Sources))
+			for _, source := range snapshot.Sources {
+				sourceModels = append(sourceModels, cursorSourceModel{
+					Provider: source.Provider, SourceKey: source.SourceKey, SourceType: source.SourceType,
+					State: source.State, CoverageState: source.CoverageState, SchemaVersion: source.SchemaVersion,
+					CheckpointKind: source.CheckpointKind, CheckpointValue: source.CheckpointValue,
+					RowCount: source.RowCount, LastAttemptAtMS: source.LastAttemptAtMS,
+					LastSuccessAtMS: source.LastSuccessAtMS, FailureCode: source.FailureCode, UpdatedAtMS: source.UpdatedAtMS,
+				})
 			}
-			if err := database.Create(&model).Error; err != nil {
+			if err := database.CreateInBatches(&sourceModels, providerInsertBatchSize).Error; err != nil {
 				return err
 			}
 		}
 		sessionIDs := make(map[string]int64, len(snapshot.Sessions))
-		for _, session := range snapshot.Sessions {
-			model := cursorSessionModel{
-				Provider: "cursor", ExternalSessionID: session.ExternalSessionID,
-				DisplayTitle: session.DisplayTitle, TitleSource: session.TitleSource,
-				ProjectKey: session.ProjectKey, ProjectDisplayName: session.ProjectDisplayName,
-				CreatedAtMS: session.CreatedAtMS, LastActivityAtMS: session.LastActivityAtMS,
-				ModelKey: session.ModelKey, RequestCount: session.RequestCount, ToolCallCount: session.ToolCallCount,
-				AIEditCount: session.AIEditCount, AILinesAdded: session.AILinesAdded, AILinesRemoved: session.AILinesRemoved,
-				LineageConflict: session.LineageConflict, CoverageState: session.CoverageState, UpdatedAtMS: session.UpdatedAtMS,
+		if len(snapshot.Sessions) > 0 {
+			sessionModels := make([]cursorSessionModel, 0, len(snapshot.Sessions))
+			for _, session := range snapshot.Sessions {
+				sessionModels = append(sessionModels, cursorSessionModel{
+					Provider: "cursor", ExternalSessionID: session.ExternalSessionID,
+					DisplayTitle: session.DisplayTitle, TitleSource: session.TitleSource,
+					ProjectKey: session.ProjectKey, ProjectDisplayName: session.ProjectDisplayName,
+					CreatedAtMS: session.CreatedAtMS, LastActivityAtMS: session.LastActivityAtMS,
+					ModelKey: session.ModelKey, RequestCount: session.RequestCount, ToolCallCount: session.ToolCallCount,
+					AIEditCount: session.AIEditCount, AILinesAdded: session.AILinesAdded, AILinesRemoved: session.AILinesRemoved,
+					LineageConflict: session.LineageConflict, CoverageState: session.CoverageState, UpdatedAtMS: session.UpdatedAtMS,
+				})
 			}
-			if err := database.Create(&model).Error; err != nil {
+			if err := database.CreateInBatches(&sessionModels, providerInsertBatchSize).Error; err != nil {
 				return err
 			}
-			sessionIDs[session.ExternalSessionID] = model.ID
-		}
-		for _, lineage := range snapshot.Lineage {
-			sessionID, ok := sessionIDs[lineage.ExternalSessionID]
-			if !ok {
-				return invalidRecord("cursor lineage session is missing")
-			}
-			if err := database.Create(&cursorLineageModel{
-				SessionID: sessionID, SourceKey: lineage.SourceKey, LineageKey: lineage.LineageKey,
-				ContentDigest: lineage.ContentDigest, ObservedAtMS: lineage.ObservedAtMS,
-			}).Error; err != nil {
-				return err
+			for _, model := range sessionModels {
+				sessionIDs[model.ExternalSessionID] = model.ID
 			}
 		}
-		for _, event := range snapshot.UsageEvents {
-			if err := database.Create(&cursorUsageModel{
-				EventID: event.EventID, ExternalSessionID: event.ExternalSessionID, OccurredAtMS: event.OccurredAtMS,
-				ModelKey: event.ModelKey, InputTokens: event.InputTokens, OutputTokens: event.OutputTokens,
-				Provenance: "cursor_state_usage", UpdatedAtMS: event.UpdatedAtMS,
-			}).Error; err != nil {
-				return err
+		if len(snapshot.Lineage) > 0 {
+			lineageModels := make([]cursorLineageModel, 0, len(snapshot.Lineage))
+			for _, lineage := range snapshot.Lineage {
+				sessionID, ok := sessionIDs[lineage.ExternalSessionID]
+				if !ok {
+					return invalidRecord("cursor lineage session is missing")
+				}
+				lineageModels = append(lineageModels, cursorLineageModel{
+					SessionID: sessionID, SourceKey: lineage.SourceKey, LineageKey: lineage.LineageKey,
+					ContentDigest: lineage.ContentDigest, ObservedAtMS: lineage.ObservedAtMS,
+				})
 			}
-		}
-		for _, event := range snapshot.RequestEvents {
-			if err := database.Create(&cursorRequestModel{
-				EventID: event.EventID, ExternalSessionID: event.ExternalSessionID,
-				OccurredAtMS: event.OccurredAtMS, Provenance: "cursor_generation_id", UpdatedAtMS: event.UpdatedAtMS,
-			}).Error; err != nil {
+			if err := database.CreateInBatches(&lineageModels, providerInsertBatchSize).Error; err != nil {
 				return err
 			}
 		}
-		for _, event := range snapshot.ToolEvents {
-			if err := database.Create(&cursorToolModel{
-				EventID: event.EventID, ExternalSessionID: event.ExternalSessionID, OccurredAtMS: event.OccurredAtMS,
-				ToolName: event.ToolName, Outcome: event.Outcome, Provenance: event.Provenance, UpdatedAtMS: event.UpdatedAtMS,
-			}).Error; err != nil {
+		if len(snapshot.UsageEvents) > 0 {
+			usageModels := make([]cursorUsageModel, 0, len(snapshot.UsageEvents))
+			for _, event := range snapshot.UsageEvents {
+				usageModels = append(usageModels, cursorUsageModel{
+					EventID: event.EventID, ExternalSessionID: event.ExternalSessionID, OccurredAtMS: event.OccurredAtMS,
+					ModelKey: event.ModelKey, InputTokens: event.InputTokens, OutputTokens: event.OutputTokens,
+					Provenance: "cursor_state_usage", UpdatedAtMS: event.UpdatedAtMS,
+				})
+			}
+			if err := database.CreateInBatches(&usageModels, providerInsertBatchSize).Error; err != nil {
 				return err
 			}
 		}
-		for _, event := range snapshot.AIEditEvents {
-			if err := database.Create(&cursorAIEditModel{
-				EventID: event.EventID, ExternalSessionID: event.ExternalSessionID, OccurredAtMS: event.OccurredAtMS,
-				ModelKey: event.ModelKey, EditCount: event.EditCount,
-				Provenance: "cursor_ai_tracking", UpdatedAtMS: event.UpdatedAtMS,
-			}).Error; err != nil {
+		if len(snapshot.RequestEvents) > 0 {
+			requestModels := make([]cursorRequestModel, 0, len(snapshot.RequestEvents))
+			for _, event := range snapshot.RequestEvents {
+				requestModels = append(requestModels, cursorRequestModel{
+					EventID: event.EventID, ExternalSessionID: event.ExternalSessionID,
+					OccurredAtMS: event.OccurredAtMS, Provenance: "cursor_generation_id", UpdatedAtMS: event.UpdatedAtMS,
+				})
+			}
+			if err := database.CreateInBatches(&requestModels, providerInsertBatchSize).Error; err != nil {
+				return err
+			}
+		}
+		if len(snapshot.ToolEvents) > 0 {
+			toolModels := make([]cursorToolModel, 0, len(snapshot.ToolEvents))
+			for _, event := range snapshot.ToolEvents {
+				toolModels = append(toolModels, cursorToolModel{
+					EventID: event.EventID, ExternalSessionID: event.ExternalSessionID, OccurredAtMS: event.OccurredAtMS,
+					ToolName: event.ToolName, Outcome: event.Outcome, Provenance: event.Provenance, UpdatedAtMS: event.UpdatedAtMS,
+				})
+			}
+			if err := database.CreateInBatches(&toolModels, providerInsertBatchSize).Error; err != nil {
+				return err
+			}
+		}
+		if len(snapshot.AIEditEvents) > 0 {
+			editModels := make([]cursorAIEditModel, 0, len(snapshot.AIEditEvents))
+			for _, event := range snapshot.AIEditEvents {
+				editModels = append(editModels, cursorAIEditModel{
+					EventID: event.EventID, ExternalSessionID: event.ExternalSessionID, OccurredAtMS: event.OccurredAtMS,
+					ModelKey: event.ModelKey, EditCount: event.EditCount,
+					Provenance: "cursor_ai_tracking", UpdatedAtMS: event.UpdatedAtMS,
+				})
+			}
+			if err := database.CreateInBatches(&editModels, providerInsertBatchSize).Error; err != nil {
 				return err
 			}
 		}
@@ -333,16 +366,19 @@ func (repository *Repository) CommitCursorDashboardSnapshot(ctx context.Context,
 		if err := database.Exec("DELETE FROM cursor_dashboard_usage_events").Error; err != nil {
 			return err
 		}
-		for _, event := range snapshot.Events {
-			model := cursorDashboardUsageModel{
-				EventFingerprint: event.EventFingerprint, OccurrenceCount: event.OccurrenceCount,
-				ExternalSessionID: event.ExternalSessionID, OccurredAtMS: event.OccurredAtMS,
-				ModelKey: event.ModelKey, Kind: event.Kind, TokenBased: event.TokenBased, InputTokens: event.InputTokens,
-				OutputTokens: event.OutputTokens, CacheWriteTokens: event.CacheWriteTokens,
-				CacheReadTokens: event.CacheReadTokens, ReportedChargeMicros: event.ReportedChargeMicros,
-				CursorTokenFeeMicros: event.CursorTokenFeeMicros, UpdatedAtMS: event.UpdatedAtMS,
+		if len(snapshot.Events) > 0 {
+			eventModels := make([]cursorDashboardUsageModel, 0, len(snapshot.Events))
+			for _, event := range snapshot.Events {
+				eventModels = append(eventModels, cursorDashboardUsageModel{
+					EventFingerprint: event.EventFingerprint, OccurrenceCount: event.OccurrenceCount,
+					ExternalSessionID: event.ExternalSessionID, OccurredAtMS: event.OccurredAtMS,
+					ModelKey: event.ModelKey, Kind: event.Kind, TokenBased: event.TokenBased, InputTokens: event.InputTokens,
+					OutputTokens: event.OutputTokens, CacheWriteTokens: event.CacheWriteTokens,
+					CacheReadTokens: event.CacheReadTokens, ReportedChargeMicros: event.ReportedChargeMicros,
+					CursorTokenFeeMicros: event.CursorTokenFeeMicros, UpdatedAtMS: event.UpdatedAtMS,
+				})
 			}
-			if err := database.Create(&model).Error; err != nil {
+			if err := database.CreateInBatches(&eventModels, providerInsertBatchSize).Error; err != nil {
 				return err
 			}
 		}

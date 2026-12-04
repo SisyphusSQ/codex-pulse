@@ -100,14 +100,8 @@ func cloneResetCreditsSnapshot(value *ResetCreditsSnapshot) *ResetCreditsSnapsho
 	cloned.Credits = make([]ResetCredit, len(value.Credits))
 	for index, credit := range value.Credits {
 		cloned.Credits[index] = credit
-		if credit.ExpiresAtMS != nil {
-			expiresAt := *credit.ExpiresAtMS
-			cloned.Credits[index].ExpiresAtMS = &expiresAt
-		}
-		if credit.RedeemedAtMS != nil {
-			redeemedAt := *credit.RedeemedAtMS
-			cloned.Credits[index].RedeemedAtMS = &redeemedAt
-		}
+		cloned.Credits[index].ExpiresAtMS = clonePtr(credit.ExpiresAtMS)
+		cloned.Credits[index].RedeemedAtMS = clonePtr(credit.RedeemedAtMS)
 	}
 	return &cloned
 }

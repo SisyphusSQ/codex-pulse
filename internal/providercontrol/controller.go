@@ -14,11 +14,13 @@ type Controller struct {
 	preferences PreferencesReader
 	probes      ProbeSet
 
-	mu        sync.Mutex
-	sealed    bool
-	catalog   uint64
-	providers map[string]*providerRuntime
-	settled   func()
+	transitionMu sync.Mutex
+	mu           sync.Mutex
+	sealed       bool
+	catalog      uint64
+	lastRevision uint64
+	providers    map[string]*providerRuntime
+	settled      func()
 }
 
 type providerRuntime struct {
@@ -166,16 +168,23 @@ func (controller *Controller) RefreshDiscovery(ctx context.Context, _ string) ([
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	intents, homes, err := controller.loadIntents(ctx)
+	controller.transitionMu.Lock()
+	transitionHeld := true
+	defer func() {
+		if transitionHeld {
+			controller.transitionMu.Unlock()
+		}
+	}()
+
+	intents, homes, rev, err := controller.loadIntents(ctx)
 	if err != nil {
 		return nil, err
 	}
-	probes := map[string]ProbeResult{
-		agentprovider.Codex:  controller.probes.Codex(ctx, homes),
-		agentprovider.Cursor: controller.probes.Cursor(ctx),
-		agentprovider.Grok:   controller.probes.Grok(ctx),
-		agentprovider.DSH:    controller.probes.DSH(ctx),
-		agentprovider.AGY:    controller.probes.AGY(ctx),
+	probes := controller.runProbes(ctx, homes)
+	// 探测完成后复读最新偏好，防止探测期间落盘的 Disabled 意图被旧快照覆盖复活。
+	if latestIntents, _, latestRev, latestErr := controller.loadIntents(ctx); latestErr == nil && latestRev >= rev {
+		intents = latestIntents
+		rev = latestRev
 	}
 	var drains []disableDrain
 	controller.mu.Lock()
@@ -183,28 +192,13 @@ func (controller *Controller) RefreshDiscovery(ctx context.Context, _ string) ([
 		controller.mu.Unlock()
 		return nil, ErrSealed
 	}
-	for _, name := range providerOrder {
-		runtime := controller.providers[name]
-		intent := intentOf(intents, name)
-		probe := probes[name]
-		if runtime.snapshot.Effective == EffectiveDisabling {
-			continue
-		}
-		previous := runtime.snapshot
-		nextEffective, reason := effectiveForProbe(intent, probe)
-		if previous.Effective == EffectiveEnabled && nextEffective != EffectiveEnabled {
-			drains = append(drains, controller.prepareDisableLocked(
-				runtime, intent, probe.State, EffectiveUnavailable, reason,
-			))
-			continue
-		}
-		if previous.Effective != EffectiveEnabled && nextEffective == EffectiveEnabled {
-			controller.enableLocked(runtime, intent, probe.State, reason)
-			continue
-		}
-		controller.updateSnapshotLocked(runtime, intent, probe.State, nextEffective, reason)
+	if rev > controller.lastRevision {
+		controller.lastRevision = rev
 	}
+	drains, _ = controller.applyTransitionsLocked(intents, probes)
 	controller.mu.Unlock()
+	controller.transitionMu.Unlock()
+	transitionHeld = false
 	for _, drain := range drains {
 		if err := waitDrain(ctx, drain); err != nil {
 			controller.continueDrain(drain)
@@ -228,24 +222,19 @@ func (controller *Controller) Apply(ctx context.Context, update preferences.Prov
 	if !preferencesIntentValid(update) {
 		return TransitionResult{}, ErrInvalidProvider
 	}
-	_, homes, err := controller.loadIntents(ctx)
+	controller.transitionMu.Lock()
+	transitionHeld := true
+	defer func() {
+		if transitionHeld {
+			controller.transitionMu.Unlock()
+		}
+	}()
+
+	_, homes, rev, err := controller.loadIntents(ctx)
 	if err != nil {
 		return TransitionResult{}, err
 	}
-	probes := map[string]ProbeResult{
-		agentprovider.Codex:  controller.probes.Codex(ctx, homes),
-		agentprovider.Cursor: controller.probes.Cursor(ctx),
-		agentprovider.Grok:   controller.probes.Grok(ctx),
-		agentprovider.DSH:    controller.probes.DSH(ctx),
-		agentprovider.AGY:    controller.probes.AGY(ctx),
-	}
-	intents := map[string]preferences.ProviderIntent{
-		agentprovider.Codex:  update.Codex.Intent,
-		agentprovider.Cursor: update.Cursor.Intent,
-		agentprovider.Grok:   update.Grok.Intent,
-		agentprovider.DSH:    update.DSH.Intent,
-		agentprovider.AGY:    update.AGY.Intent,
-	}
+	probes := controller.runProbes(ctx, homes)
 	var drains []disableDrain
 	reconcilePending := false
 	controller.mu.Lock()
@@ -253,9 +242,49 @@ func (controller *Controller) Apply(ctx context.Context, update preferences.Prov
 		controller.mu.Unlock()
 		return TransitionResult{}, ErrSealed
 	}
+	if rev > controller.lastRevision {
+		controller.lastRevision = rev
+	}
+	drains, reconcilePending = controller.applyTransitionsLocked(update, probes)
+	controller.mu.Unlock()
+	controller.transitionMu.Unlock()
+	transitionHeld = false
+	result := TransitionResult{Applied: !reconcilePending, ReconcileRequired: reconcilePending}
+	for _, drain := range drains {
+		if err := waitDrain(ctx, drain); err != nil {
+			result.Applied = false
+			result.ReconcileRequired = true
+			controller.continueDrain(drain)
+			continue
+		}
+		controller.finishDisable(drain)
+	}
+	result.Snapshots = controller.Snapshots()
+	return result, nil
+}
+
+func (controller *Controller) runProbes(
+	ctx context.Context,
+	homes *preferences.CodexHomePreferences,
+) map[string]ProbeResult {
+	return map[string]ProbeResult{
+		agentprovider.Codex:  controller.probes.Codex(ctx, homes),
+		agentprovider.Cursor: controller.probes.Cursor(ctx),
+		agentprovider.Grok:   controller.probes.Grok(ctx),
+		agentprovider.DSH:    controller.probes.DSH(ctx),
+		agentprovider.AGY:    controller.probes.AGY(ctx),
+	}
+}
+
+func (controller *Controller) applyTransitionsLocked(
+	intents preferences.ProviderPreferences,
+	probes map[string]ProbeResult,
+) ([]disableDrain, bool) {
+	var drains []disableDrain
+	reconcilePending := false
 	for _, name := range providerOrder {
 		runtime := controller.providers[name]
-		intent := intents[name]
+		intent := intentOf(intents, name)
 		probe := probes[name]
 		if runtime.snapshot.Effective == EffectiveDisabling {
 			reconcilePending = true
@@ -272,25 +301,13 @@ func (controller *Controller) Apply(ctx context.Context, update preferences.Prov
 			))
 			continue
 		}
-		if nextEffective == EffectiveEnabled && runtime.snapshot.Effective != EffectiveEnabled {
+		if runtime.snapshot.Effective != EffectiveEnabled && nextEffective == EffectiveEnabled {
 			controller.enableLocked(runtime, intent, probe.State, reason)
 			continue
 		}
 		controller.updateSnapshotLocked(runtime, intent, probe.State, nextEffective, reason)
 	}
-	controller.mu.Unlock()
-	result := TransitionResult{Applied: !reconcilePending, ReconcileRequired: reconcilePending}
-	for _, drain := range drains {
-		if err := waitDrain(ctx, drain); err != nil {
-			result.Applied = false
-			result.ReconcileRequired = true
-			controller.continueDrain(drain)
-			continue
-		}
-		controller.finishDisable(drain)
-	}
-	result.Snapshots = controller.Snapshots()
-	return result, nil
+	return drains, reconcilePending
 }
 
 func (controller *Controller) Begin(ctx context.Context, provider string) (Operation, error) {
@@ -486,12 +503,12 @@ func WriteWithCommit(ctx context.Context, write func() error) error {
 
 func (controller *Controller) loadIntents(
 	ctx context.Context,
-) (preferences.ProviderPreferences, *preferences.CodexHomePreferences, error) {
+) (preferences.ProviderPreferences, *preferences.CodexHomePreferences, uint64, error) {
 	snapshot, err := controller.preferences.LoadPreferences(ctx)
 	if err != nil {
-		return preferences.ProviderPreferences{}, nil, err
+		return preferences.ProviderPreferences{}, nil, 0, err
 	}
-	return snapshot.Providers, snapshot.CodexHome, nil
+	return snapshot.Providers, snapshot.CodexHome, snapshot.Revision, nil
 }
 
 func (controller *Controller) prepareDisableLocked(

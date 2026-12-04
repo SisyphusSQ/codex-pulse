@@ -29,6 +29,7 @@ type apiSubscriptionSamplingRuntime struct {
 	cancel     context.CancelFunc
 	workerDone chan struct{}
 	stopTicker func()
+	wake       chan struct{}
 
 	closeOnce sync.Once
 }
@@ -60,6 +61,7 @@ func startAPISubscriptionSamplingRuntime(
 	runCtx, cancel := context.WithCancel(ctx)
 	runtime := &apiSubscriptionSamplingRuntime{
 		cancel: cancel, workerDone: make(chan struct{}), stopTicker: stopTicker,
+		wake: make(chan struct{}, 1),
 	}
 	go func() {
 		defer close(runtime.workerDone)
@@ -68,6 +70,8 @@ func startAPISubscriptionSamplingRuntime(
 			select {
 			case <-runCtx.Done():
 				return
+			case <-runtime.wake:
+				_, _ = config.Source.Current(runCtx, config.Now().UnixMilli())
 			case tick, ok := <-ticks:
 				if !ok {
 					return
@@ -77,6 +81,17 @@ func startAPISubscriptionSamplingRuntime(
 		}
 	}()
 	return runtime, nil
+}
+
+// Trigger 立即唤醒后台采样循环（用于 API 凭据热更新后无需重启 Helper 即可生效）。
+func (runtime *apiSubscriptionSamplingRuntime) Trigger() {
+	if runtime == nil || runtime.wake == nil {
+		return
+	}
+	select {
+	case runtime.wake <- struct{}{}:
+	default:
+	}
 }
 
 func (runtime *apiSubscriptionSamplingRuntime) Close(ctx context.Context) error {

@@ -67,10 +67,13 @@ public enum QuotaRefreshFeedback {
         }
         var result = "\(title)本次未更新：\(explanation)"
         if let nextDueAtMS, nextDueAtMS > 0 {
-            let formatter = DateFormatter()
-            formatter.dateStyle = .short
-            formatter.timeStyle = .short
-            result += "；下次可于 \(formatter.string(from: Date(timeIntervalSince1970: Double(nextDueAtMS) / 1_000))) 重试"
+            let formatted = FormatterPool.shared.formatDate(
+                Date(timeIntervalSince1970: Double(nextDueAtMS) / 1_000),
+                dateStyle: .short,
+                timeStyle: .short,
+                locale: Locale.current
+            )
+            result += "；下次可于 \(formatted) 重试"
         }
         return result
     }
@@ -418,37 +421,25 @@ public func failedLoadState<Value: Sendable>(
 }
 
 public enum FeatureResponseMerge {
+    public static func merge<Response, Item, ID: Hashable>(
+        _ previous: Response?,
+        _ next: Response,
+        append: Bool,
+        items: WritableKeyPath<Response, [Item]>,
+        id: KeyPath<Item, ID>
+    ) -> Response {
+        guard append, let previous else { return next }
+        var result = next
+        result[keyPath: items] = appendUnique(previous[keyPath: items], next[keyPath: items], id: id)
+        return result
+    }
+
     public static func sessions(
         _ previous: Codexpulse_Core_V1_SessionListResponse?,
         _ next: Codexpulse_Core_V1_SessionListResponse,
         append: Bool
     ) -> Codexpulse_Core_V1_SessionListResponse {
-        guard append, let previous else { return next }
-        var result = next
-        result.items = appendUnique(previous.items, next.items, id: \.sessionID)
-        return result
-    }
-
-    public static func sessionDetail(
-        _ previous: Codexpulse_Core_V1_SessionDetailResponse?,
-        _ next: Codexpulse_Core_V1_SessionDetailResponse,
-        append: Bool
-    ) -> Codexpulse_Core_V1_SessionDetailResponse {
-        guard append, let previous else { return next }
-        var result = next
-        result.turns = appendUnique(previous.turns, next.turns, id: \.timelineKey)
-        return result
-    }
-
-    public static func projects(
-        _ previous: Codexpulse_Core_V1_ProjectListResponse?,
-        _ next: Codexpulse_Core_V1_ProjectListResponse,
-        append: Bool
-    ) -> Codexpulse_Core_V1_ProjectListResponse {
-        guard append, let previous else { return next }
-        var result = next
-        result.items = appendUnique(previous.items, next.items, id: \.dimensionKey)
-        return result
+        merge(previous, next, append: append, items: \.items, id: \.sessionID)
     }
 
     public static func projectDetail(
@@ -460,52 +451,32 @@ public enum FeatureResponseMerge {
     ) -> Codexpulse_Core_V1_ProjectDetailResponse {
         guard append, let previous else { return next }
         var result = next
-        if appendSessions {
-            result.sessions = appendUnique(previous.sessions, next.sessions, id: \.sessionID)
+        mergeOptionalPage(
+            previous: previous, next: next, into: &result,
+            append: appendSessions, items: \.sessions, page: \.sessionPage, id: \.sessionID
+        )
+        mergeOptionalPage(
+            previous: previous, next: next, into: &result,
+            append: appendModels, items: \.models, page: \.modelPage, id: \.dimensionKey
+        )
+        return result
+    }
+
+    private static func mergeOptionalPage<Response, Item, Page, ID: Hashable>(
+        previous: Response,
+        next: Response,
+        into result: inout Response,
+        append: Bool,
+        items: WritableKeyPath<Response, [Item]>,
+        page: WritableKeyPath<Response, Page>,
+        id: KeyPath<Item, ID>
+    ) {
+        if append {
+            result[keyPath: items] = appendUnique(previous[keyPath: items], next[keyPath: items], id: id)
         } else {
-            result.sessions = previous.sessions
-            result.sessionPage = previous.sessionPage
+            result[keyPath: items] = previous[keyPath: items]
+            result[keyPath: page] = previous[keyPath: page]
         }
-        if appendModels {
-            result.models = appendUnique(previous.models, next.models, id: \.dimensionKey)
-        } else {
-            result.models = previous.models
-            result.modelPage = previous.modelPage
-        }
-        return result
-    }
-
-    public static func sources(
-        _ previous: Codexpulse_Core_V1_SourceListResponse?,
-        _ next: Codexpulse_Core_V1_SourceListResponse,
-        append: Bool
-    ) -> Codexpulse_Core_V1_SourceListResponse {
-        guard append, let previous else { return next }
-        var result = next
-        result.items = appendUnique(previous.items, next.items, id: \.sourceKey)
-        return result
-    }
-
-    public static func jobs(
-        _ previous: Codexpulse_Core_V1_JobListResponse?,
-        _ next: Codexpulse_Core_V1_JobListResponse,
-        append: Bool
-    ) -> Codexpulse_Core_V1_JobListResponse {
-        guard append, let previous else { return next }
-        var result = next
-        result.items = appendUnique(previous.items, next.items, id: \.jobID)
-        return result
-    }
-
-    public static func health(
-        _ previous: Codexpulse_Core_V1_HealthListResponse?,
-        _ next: Codexpulse_Core_V1_HealthListResponse,
-        append: Bool
-    ) -> Codexpulse_Core_V1_HealthListResponse {
-        guard append, let previous else { return next }
-        var result = next
-        result.items = appendUnique(previous.items, next.items, id: \.eventID)
-        return result
     }
 
     private static func appendUnique<Value, ID: Hashable>(

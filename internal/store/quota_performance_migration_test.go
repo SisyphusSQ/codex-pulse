@@ -13,12 +13,12 @@ import (
 
 func TestApplicationSchemaV15AddsQuotaProjectionPerformanceIndex(t *testing.T) {
 	t.Parallel()
-	if applicationSchemaVersion != applicationSchemaV40Version {
-		t.Fatalf("applicationSchemaVersion = %d, want 34", applicationSchemaVersion)
+	if applicationSchemaVersion != applicationSchemaV41Version {
+		t.Fatalf("applicationSchemaVersion = %d, want %d", applicationSchemaVersion, applicationSchemaV41Version)
 	}
 	const wantChecksum = "e0d74e9fea57fd72ee4a96e45f60ebb60db2d1dd291168fd7b2fcf74021e10f2"
-	if got := applicationSchemaV15Checksum(); got != wantChecksum {
-		t.Fatalf("applicationSchemaV15Checksum() = %q, want frozen %q", got, wantChecksum)
+	if got := applicationSchemaChecksum(15); got != wantChecksum {
+		t.Fatalf("applicationSchemaChecksum(15) = %q, want frozen %q", got, wantChecksum)
 	}
 
 	database := openTestDatabase(t)

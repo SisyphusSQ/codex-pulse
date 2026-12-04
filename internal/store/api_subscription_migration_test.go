@@ -34,31 +34,31 @@ func TestApplicationMigrationAddsAPISubscriptionBalanceHistory(t *testing.T) {
 func TestApplicationSchemaV28ChecksumIsFrozen(t *testing.T) {
 	t.Parallel()
 	const want = "d032f66d5729aaf113f8a3d296c8f6d898108e679fdeb6972aba2df8cfd16552"
-	if got := applicationSchemaV28Checksum(); got != want {
-		t.Fatalf("applicationSchemaV28Checksum() = %q, want frozen %q", got, want)
+	if got := applicationSchemaChecksum(28); got != want {
+		t.Fatalf("applicationSchemaChecksum(28) = %q, want frozen %q", got, want)
 	}
 }
 
 func TestApplicationSchemaV29ChecksumIsFrozen(t *testing.T) {
 	t.Parallel()
 	const want = "40481592995465335fc080b2de3b7b98818fa0db68edf5376418a9e5988376bb"
-	if got := applicationSchemaV29Checksum(); got != want {
-		t.Fatalf("applicationSchemaV29Checksum() = %q, want frozen %q", got, want)
+	if got := applicationSchemaChecksum(29); got != want {
+		t.Fatalf("applicationSchemaChecksum(29) = %q, want frozen %q", got, want)
 	}
 }
 
 func TestApplicationSchemaV30ChecksumIsFrozen(t *testing.T) {
 	t.Parallel()
 	const want = "1dff5679bb5c23d03a8c585805f10c73fe82b8af536a90e57ea6c8d2fd5229c4"
-	if got := applicationSchemaV30Checksum(); got != want {
-		t.Fatalf("applicationSchemaV30Checksum() = %q, want frozen %q", got, want)
+	if got := applicationSchemaChecksum(30); got != want {
+		t.Fatalf("applicationSchemaChecksum(30) = %q, want frozen %q", got, want)
 	}
 }
 
 func TestApplicationSchemaV31ChecksumIsFrozen(t *testing.T) {
 	t.Parallel()
 	const want = "2ad86dfc7e17ca34217875545af500d9cd0607bfd4da36859f7b5e184757bc63"
-	if got := applicationSchemaV31Checksum(); got != want {
-		t.Fatalf("applicationSchemaV31Checksum() = %q, want frozen %q", got, want)
+	if got := applicationSchemaChecksum(31); got != want {
+		t.Fatalf("applicationSchemaChecksum(31) = %q, want frozen %q", got, want)
 	}
 }

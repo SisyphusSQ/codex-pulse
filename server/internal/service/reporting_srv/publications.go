@@ -101,6 +101,7 @@ func (s *Reporting) runPublications(ctx context.Context) {
 	defer timer.Stop()
 	interval := time.Second
 	collection := versionCollectionSchedule{interval: 5 * time.Minute}
+	var fallbackNext time.Time
 	for {
 		select {
 		case <-ctx.Done():
@@ -120,9 +121,17 @@ func (s *Reporting) runPublications(ctx context.Context) {
 		} else {
 			interval = min(2*interval, 5*time.Second)
 		}
-		if ctx.Err() == nil && !time.Now().Before(collection.next) {
+		if now := time.Now(); ctx.Err() == nil && !now.Before(collection.next) {
 			c, stop = context.WithTimeout(ctx, 5*time.Second)
-			err = s.repository.CollectVersions(c)
+			// 仅启动首次与 30 分钟低频兜底扫描历史孤儿；稳态切代全部走按键精准回收。
+			if fallbackNext.IsZero() || !now.Before(fallbackNext) {
+				err = s.repository.CollectVersions(c)
+				if err == nil {
+					fallbackNext = time.Now().Add(30 * time.Minute)
+				}
+			} else {
+				err = s.repository.CollectRetiredVersions(c)
+			}
 			stop()
 			collection.completed(time.Now(), err)
 			if err != nil && ctx.Err() == nil && log.Logger != nil {
@@ -202,7 +211,7 @@ func (s *Reporting) ProcessPublication(ctx context.Context) (processed bool, err
 	if err = json.Unmarshal([]byte(job.Body), &batch, json.RejectUnknownMembers(true)); err != nil {
 		return true, utils.ErrBadParamInput
 	}
-	if batch.Validate() != nil || batch.ID != job.BatchID || len(batch.Sessions) != 1 || len(batch.Accounts)+len(batch.Bindings)+len(batch.Quotas)+len(batch.Credits)+len(batch.Status)+len(batch.AccountUsage) != 0 {
+	if batch.Validate() != nil || batch.ID != job.BatchID || !isSingleSessionOnlyBatch(batch) {
 		return true, utils.ErrBadParamInput
 	}
 	_, bodyDigest, e := jsonDigest(batch)
@@ -317,7 +326,7 @@ func (s *Reporting) ProcessPublication(ctx context.Context) (processed bool, err
 		return true, err
 	}
 	var machineUsage *reporting_do.MachineUsageSource
-	if !stale && snapshot.Provider == "codex" {
+	if !stale {
 		machineUsage, err = sessionmerge.MachineUsageSource(key, job.ClientID, sources)
 		if err != nil {
 			return true, err
@@ -376,42 +385,20 @@ func (s *Reporting) ProcessPublication(ctx context.Context) (processed bool, err
 			return ErrPublicationPending
 		}
 		if !stale {
-			if e = s.repository.SaveSource(ctx, source); e != nil {
+			if e = s.applySessionCommit(ctx, sessionCommit{
+				clientID:         job.ClientID,
+				sessionKey:       key,
+				snapshot:         snapshot,
+				source:           &source,
+				sourceCapsule:    &sourceCapsule,
+				updateProject:    true,
+				updateMachine:    true,
+				machineUsage:     machineUsage,
+				plan:             plan,
+				canonicalPayload: manifest,
+				stagedGeneration: generation,
+			}); e != nil {
 				return e
-			}
-			if snapshot.Provider == "codex" {
-				if e = s.repository.SaveMachineUsageSource(ctx, key, job.ClientID, machineUsage); e != nil {
-					return e
-				}
-			}
-			if e = s.repository.SaveCapsule(ctx, sourceCapsule); e != nil {
-				return e
-			}
-			projectID := reportingv1.Key(job.ClientID, snapshot.Provider, snapshot.ProjectID)
-			project, e := s.repository.Project(ctx, projectID)
-			if errors.Is(e, gorm.ErrRecordNotFound) {
-				project = reporting_do.Project{ID: projectID, GroupID: projectID, ClientID: job.ClientID, Provider: snapshot.Provider, LocalID: snapshot.ProjectID}
-			} else if e != nil {
-				return e
-			}
-			if snapshot.CollectedAtMS >= project.UpdatedAtMS {
-				project.Name = snapshot.ProjectName
-				project.UpdatedAtMS = snapshot.CollectedAtMS
-				if e = s.repository.SaveProject(ctx, project); e != nil {
-					return e
-				}
-			}
-			if plan.Changed {
-				if plan.FlagsOnly {
-					e = s.repository.SaveSessionFlags(ctx, plan.Session)
-				} else {
-					if e = s.repository.SaveCapsule(ctx, plan.Capsule); e == nil {
-						e = s.repository.Publish(ctx, plan.Session, generation, manifest)
-					}
-				}
-				if e != nil {
-					return e
-				}
 			}
 		}
 		received := time.Now().UnixMilli()
