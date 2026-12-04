@@ -1,5 +1,8 @@
 ## Unreleased
 
+#### note:
+1. [TOO-754] 本地 Helper 和中心 Server 的最低 Go 版本统一为 1.27.4，中心服务的 Docker 构建镜像也使用该版本。
+
 ## v0.19.5 - 2026-12-04
 
 #### bugFix:
