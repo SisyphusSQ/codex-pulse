@@ -1884,13 +1884,105 @@ func TestLightTokenPendingRebuildKeepsOldActiveReadable(t *testing.T) {
 	}
 	active, err := repository.ActiveLightTokenScan(context.Background(), "one")
 	if err != nil || active.Generation != generation || active.Checkpoint.InputTokens != 100 ||
-		active.ParserVersion != "parser-v1" {
-		t.Fatalf("old active disappeared during rebuild: %#v, %v", active, err)
+		active.ParserVersion != "parser-v1" || active.State != "active" || !active.Checkpoint.Complete ||
+		active.Identity != identity {
+		t.Fatalf("old active disappeared or dirtied during rebuild: %#v (want identity %#v), %v", active, identity, err)
 	}
 	pending, err := repository.PendingLightTokenScan(context.Background(), "one")
 	if err != nil || pending.Generation != nextGeneration || pending.ParserVersion != "parser-v4" ||
 		pending.Checkpoint.InputTokens != 0 {
 		t.Fatalf("new pending = %#v, %v", pending, err)
+	}
+}
+
+func TestLightTokenAppendDoesNotDirtyActiveAndTruncateRollbackPreservesOriginalIdentity(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	repository := lightIndexRepositoryFixture(t)
+	identity := lightRolloutFixture()
+	generation, err := repository.StartLightTokenRebuild(ctx, "one", identity, "parser-v1", 2_000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repository.CommitLightTokenBatch(ctx, storelight.LightTokenBatch{
+		SessionID: "one", Generation: generation, UpdatedAtMS: 2_100, Activate: true,
+		Checkpoint: storelight.LightTokenCheckpoint{DurableOffset: identity.SizeBytes, Complete: true, InputTokens: 100},
+		TimedDeltas: []storelight.LightTokenTimedDelta{{
+			SourceOffset: 4_000, ObservedAtMS: 100, InputTokens: 100,
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	grown := identity
+	grown.SizeBytes += 2_048
+	grown.MTimeNS += 10
+	grown.FingerprintSHA256 = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+	if _, err := repository.StartLightTokenAppend(ctx, "one", grown, "parser-v1", 3_000); err != nil {
+		t.Fatalf("StartLightTokenAppend() error = %v", err)
+	}
+
+	// Active scan must remain completely clean while append is pending.
+	activeDuringAppend, err := repository.ActiveLightTokenScan(ctx, "one")
+	if err != nil || activeDuringAppend.State != "active" || !activeDuringAppend.Checkpoint.Complete ||
+		activeDuringAppend.Identity != identity {
+		t.Fatalf("active scan dirtied by StartLightTokenAppend: got=%#v want identity=%#v err=%v", activeDuringAppend, identity, err)
+	}
+	pendingDuringAppend, err := repository.PendingLightTokenScan(ctx, "one")
+	if err != nil || pendingDuringAppend.State != "building" || pendingDuringAppend.Checkpoint.Complete ||
+		pendingDuringAppend.Identity != grown {
+		t.Fatalf("pending scan during append = %#v want identity=%#v err=%v", pendingDuringAppend, grown, err)
+	}
+
+	// Simulate truncation: file shrinks below original size with new prefix/fingerprint.
+	truncated := identity
+	truncated.SizeBytes = 1_024
+	truncated.MTimeNS += 20
+	truncated.PrefixBytes = 1_024
+	truncated.PrefixSHA256 = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+	truncated.FingerprintSHA256 = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+	nextGeneration, err := repository.RestartLightTokenPendingRebuild(ctx, "one", grown, truncated, "parser-v1", 4_000)
+	if err != nil || nextGeneration != generation+1 {
+		t.Fatalf("RestartLightTokenPendingRebuild(truncated) = %d, %v", nextGeneration, err)
+	}
+
+	// Active scan must retain exact original Complete/SizeBytes/MTimeNS/Prefix/Fingerprint.
+	activeAfterRollback, err := repository.ActiveLightTokenScan(ctx, "one")
+	if err != nil || activeAfterRollback.State != "active" || !activeAfterRollback.Checkpoint.Complete ||
+		activeAfterRollback.Identity != identity {
+		t.Fatalf("active scan after truncate rollback = %#v want identity=%#v err=%v", activeAfterRollback, identity, err)
+	}
+	pendingAfterRollback, err := repository.PendingLightTokenScan(ctx, "one")
+	if err != nil || pendingAfterRollback.Generation != nextGeneration || pendingAfterRollback.Identity != truncated {
+		t.Fatalf("pending scan after truncate rollback = %#v err=%v", pendingAfterRollback, err)
+	}
+
+	// Verify multi-batch bulk insert (>200 rows) commits cleanly and reconciles on activation.
+	const totalDeltas = 250
+	timed := make([]storelight.LightTokenTimedDelta, 0, totalDeltas)
+	for i := int64(1); i <= totalDeltas; i++ {
+		timed = append(timed, storelight.LightTokenTimedDelta{
+			SourceOffset: i * 4,
+			ObservedAtMS: 1_000 + i,
+			InputTokens:  10,
+		})
+	}
+	if err := repository.CommitLightTokenBatch(ctx, storelight.LightTokenBatch{
+		SessionID: "one", Generation: nextGeneration, UpdatedAtMS: 4_100, Activate: true,
+		Checkpoint: storelight.LightTokenCheckpoint{
+			DurableOffset: truncated.SizeBytes,
+			Complete:      true,
+			InputTokens:   totalDeltas * 10,
+		},
+		DailyDeltas: []storelight.LightTokenDailyDelta{{DayStartMS: 0, InputTokens: totalDeltas * 10}},
+		TimedDeltas: timed,
+	}); err != nil {
+		t.Fatalf("CommitLightTokenBatch(250 deltas) error = %v", err)
+	}
+	usage, err := repository.LightSessionTokenUsage(ctx, "one")
+	if err != nil || usage.Generation != nextGeneration || usage.InputTokens != totalDeltas*10 || !usage.Complete {
+		t.Fatalf("bulk usage = %#v, %v", usage, err)
 	}
 }
 

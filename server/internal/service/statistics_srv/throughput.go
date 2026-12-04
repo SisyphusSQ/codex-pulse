@@ -3,7 +3,6 @@ package statistics_srv
 import (
 	"context"
 	"encoding/json/v2"
-	"reflect"
 	"strconv"
 
 	reportingv1 "github.com/SisyphusSQ/codex-pulse/api/codexpulse/reporting/v1"
@@ -37,7 +36,7 @@ func throughputView(m reportingv1.ThroughputMeasures) statistics_vo.ThroughputVi
 	return v
 }
 
-// attachThroughput 只读取返回页的生命周期 capsule；日期/模型不进入平均计算。
+// attachLegacyThroughput 在旧库尚未补齐轻量胶囊时回退读取返回页的完整快照；与 attachThroughput 共享视图构建逻辑。
 func (s *Statistics) attachLegacyThroughput(ctx context.Context, q statistics_dto.StatisticsQuery, items []statistics_vo.StatisticsSession, metadata map[string]reporting_do.Session, recent bool) (statistics_vo.ThroughputTurnsView, error) {
 	limit := q.ThroughputLimit
 	if limit == 0 {
@@ -87,12 +86,6 @@ func (s *Statistics) attachLegacyThroughput(ctx context.Context, q statistics_dt
 	}
 	for i := range items {
 		item := &items[i]
-		reason := "unsupported_provider"
-		if supportsLifecycleCapsules(item.Provider) {
-			reason = "not_reported"
-		}
-		view := throughputView(reportingv1.ThroughputMeasures{Status: "unavailable", Reason: reason})
-		item.Throughput = &view
 		chosen := canonical[item.ID]
 		owner := ""
 		for _, source := range sources[item.ID] {
@@ -104,38 +97,14 @@ func (s *Statistics) attachLegacyThroughput(ctx context.Context, q statistics_dt
 			decision := sessionmerge.DecideSnapshot(sources[item.ID], nil)
 			chosen, owner = decision.Source.Snapshot, decision.Source.ClientID
 		}
-		if item.Provider == "agy" {
-			item.SessionRole = sessionRolePointer(chosen.SessionRole)
-		}
-		item.CacheHitRate = cacheHitRateView(chosen, owner, item.Provider, sources[item.ID])
-		capsule := chosen.Throughput
-		if capsule == nil {
-			continue
-		}
-		view = throughputView(capsule.Measures)
-		if owner != "" {
-			view.SourceClientID = new(owner)
-		}
-		// 同一 Token 事实的两个完整 TPS 证据相异时保留已接受值并显式标冲突。
+		peers := make([]lifecyclePeer, 0, len(sources[item.ID]))
 		for _, source := range sources[item.ID] {
-			other := source.Snapshot
-			if other.Throughput == nil || other.Throughput.Measures.Status != "complete" || capsule.Measures.Status != "complete" || !sameThroughputFacts(chosen, other) {
-				continue
-			}
-			if !reflect.DeepEqual(capsule.Measures, other.Throughput.Measures) {
-				view.Conflict, view.Status, view.Reason = true, "partial", "source_conflict"
-			}
+			peers = append(peers, lifecyclePeer{
+				snapshot:  source.Snapshot,
+				sameFacts: sameThroughputFacts(chosen, source.Snapshot),
+			})
 		}
-		item.Throughput = &view
-		if recent {
-			if capsule.Measures.CoverageKnown {
-				result.Total = new(strconv.FormatInt(capsule.TurnsTotal, 10))
-			}
-			result.Truncated = capsule.TurnsTotal > int64(min(limit, len(capsule.RecentTurns)))
-			for _, turn := range capsule.RecentTurns[:min(limit, len(capsule.RecentTurns))] {
-				result.Items = append(result.Items, statistics_vo.ThroughputTurnView{Key: turn.Key, StartedAtMS: turn.StartedAtMS, EndedAtMS: turn.EndedAtMS, Throughput: throughputView(turn.Measures)})
-			}
-		}
+		applySessionLifecycleView(item, chosen, owner, peers, recent, limit, &result)
 	}
 	return result, nil
 }

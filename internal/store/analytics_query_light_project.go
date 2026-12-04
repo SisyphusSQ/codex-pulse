@@ -2,6 +2,8 @@ package store
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"time"
 
@@ -10,25 +12,178 @@ import (
 	"github.com/SisyphusSQ/codex-pulse/internal/attribution"
 )
 
-type lightProjectDeltaProjection struct {
-	SessionID       string  `gorm:"column:session_id"`
-	ThreadName      *string `gorm:"column:thread_name"`
-	CWD             string  `gorm:"column:cwd"`
-	ObservedAtMS    int64   `gorm:"column:observed_at_ms"`
-	ModelKey        *string `gorm:"column:model_key"`
-	ModelSource     string  `gorm:"column:model_source"`
-	InputTokens     int64   `gorm:"column:input_tokens"`
-	CachedInput     int64   `gorm:"column:cached_input_tokens"`
-	OutputTokens    int64   `gorm:"column:output_tokens"`
-	ReasoningTokens int64   `gorm:"column:reasoning_tokens"`
-}
-
 type lightProjectGroup struct {
 	record         ProjectAnalyticsRecord
 	sessions       map[string]struct{}
 	daily          map[int64]*RollupTotals
 	pricing        map[lightCostGroupKey]*lightCostGroup
 	costIncomplete bool
+}
+
+type lightProjectSessionTotals struct {
+	name   *string
+	totals RollupTotals
+}
+
+type lightProjectSummary struct {
+	source, currency string
+	versions         []string
+	records          []ProjectAnalyticsRecord
+	incomplete       map[string]bool
+	global           RollupTotals
+	target           *lightProjectGroup
+	sessions         map[string]*lightProjectSessionTotals
+	models           map[string]*lightRollupAccumulator
+	dimensions       map[string]safeDimension
+}
+
+// Both pages use one grouped SQL scan and the same rounded cost per project,
+// bucket, model and price version. Session and model detail is scoped to target.
+func loadLightProjectSummary(database *gorm.DB, period AnalyticsRange, target string) (lightProjectSummary, error) {
+	var summary lightProjectSummary
+	location, err := time.LoadLocation(period.ReportingTimezone)
+	if err != nil {
+		return summary, err
+	}
+	catalogs, err := loadLightPricingCatalogs(database, period.EndAtMS)
+	if err != nil {
+		return summary, err
+	}
+	rows, err := loadLightTimedModelAggregates(database.Statement.Context, database, period, location, catalogs, true)
+	if err != nil {
+		return summary, err
+	}
+	if len(rows) == 0 {
+		if target != "" {
+			return summary, ErrNotFound
+		}
+		summary.versions = []string{}
+		summary.global, err = sumLightProjectRecords(nil, nil)
+		return summary, err
+	}
+	resolver, err := lightProjectIdentityResolver(database)
+	if err != nil {
+		return summary, err
+	}
+	groups := make(map[string]*lightProjectGroup)
+	byCWD := make(map[string]*lightProjectGroup)
+	if target != "" {
+		summary.sessions = make(map[string]*lightProjectSessionTotals)
+		summary.models = make(map[string]*lightRollupAccumulator)
+		summary.dimensions = make(map[string]safeDimension)
+	}
+	catalogByVersion := make(map[string]lightPricingCatalog, len(catalogs))
+	for _, catalog := range catalogs {
+		catalogByVersion[catalog.version.PricingVersion] = catalog
+	}
+	versions := make(map[string]struct{})
+	for _, row := range rows {
+		group := byCWD[row.CWD]
+		if group == nil {
+			decision := lightProjectDecision(resolver, row.CWD)
+			key := decision.ProjectID
+			if key == "" {
+				key = "unknown|" + string(decision.Confidence) + "|" + string(decision.Source) + "|" + string(decision.Reason)
+			}
+			group = groups[key]
+			if group == nil {
+				group = &lightProjectGroup{
+					record: ProjectAnalyticsRecord{
+						DimensionKey: key, ProjectID: cloneStringIfPresent(decision.ProjectID),
+						ProjectDisplayName:    cloneStringIfPresent(decision.DisplayName),
+						AttributionConfidence: string(decision.Confidence), AttributionSource: string(decision.Source),
+						AttributionReason: string(decision.Reason), Trend: []ProjectUsageDaily{},
+					},
+					pricing:  make(map[lightCostGroupKey]*lightCostGroup),
+					sessions: make(map[string]struct{}), daily: make(map[int64]*RollupTotals),
+				}
+				groups[key] = group
+			}
+			byCWD[row.CWD] = group
+			if key == target {
+				summary.target = group
+			}
+		}
+		group.sessions[row.SessionID] = struct{}{}
+		if err := addLightProjectDelta(&group.record.Totals, row); err != nil {
+			return summary, err
+		}
+		if target == "" || group == summary.target {
+			day := group.daily[row.BucketStartMS]
+			if day == nil {
+				day = &RollupTotals{}
+				group.daily[row.BucketStartMS] = day
+			}
+			if err := addLightProjectDelta(day, row); err != nil {
+				return summary, err
+			}
+		}
+		dimension := lightModelDimension(row.ModelKey, row.ModelSource)
+		key := lightCostGroupKey{row.BucketStartMS, dimension.key, row.PricingVersion}
+		if err := addLightCostGroup(group.pricing, key, dimension, row.InputTokens, row.CachedInputTokens, row.OutputTokens, row.ReasoningTokens); err != nil {
+			return summary, err
+		}
+		if row.PricingVersion != "" {
+			versions[row.PricingVersion] = struct{}{}
+		}
+		if group == summary.target {
+			session := summary.sessions[row.SessionID]
+			if session == nil {
+				session = &lightProjectSessionTotals{name: row.ThreadName}
+				summary.sessions[row.SessionID] = session
+			}
+			if err := addLightProjectDelta(&session.totals, row); err != nil {
+				return summary, err
+			}
+		}
+	}
+	if target != "" && len(summary.sessions) == 0 {
+		return summary, ErrNotFound
+	}
+	summary.incomplete = make(map[string]bool)
+	for _, group := range groups {
+		group.record.SessionCount = int64(len(group.sessions))
+		dayUnknown := make(map[int64]bool, len(group.daily))
+		for key, pricingGroup := range group.pricing {
+			cost, err := calculateLightGroupCost(pricingGroup, catalogByVersion, key.pricingVersion)
+			if err != nil {
+				return summary, err
+			}
+			if err := applyLightCalculatedCost(&group.record.Totals, cost, &group.costIncomplete); err != nil {
+				return summary, err
+			}
+			if day := group.daily[key.bucketStartMS]; day != nil {
+				unknown := dayUnknown[key.bucketStartMS]
+				if err := applyLightCalculatedCost(day, cost, &unknown); err != nil {
+					return summary, err
+				}
+				dayUnknown[key.bucketStartMS] = unknown
+			}
+			if group == summary.target {
+				summary.dimensions[key.dimensionKey] = pricingGroup.dimension
+				if err := accumulatorForLight(summary.models, key.dimensionKey).add(pricingGroup, cost); err != nil {
+					return summary, err
+				}
+			}
+		}
+		if group.costIncomplete {
+			summary.incomplete[group.record.DimensionKey] = true
+		}
+		buckets := slices.Sorted(maps.Keys(group.daily))
+		for _, bucket := range buckets[max(0, len(buckets)-30):] {
+			group.record.Trend = append(group.record.Trend, lightProjectDaily(group.record, bucket, *group.daily[bucket], period.ReportingTimezone))
+		}
+		summary.records = append(summary.records, group.record)
+	}
+	summary.global, err = sumLightProjectRecords(summary.records, summary.incomplete)
+	summary.versions = slices.Sorted(maps.Keys(versions))
+	if summary.versions == nil {
+		summary.versions = []string{}
+	}
+	if len(rows) > 0 && len(catalogs) > 0 {
+		summary.source, summary.currency = "openai-api", "USD"
+	}
+	return summary, err
 }
 
 func listLightProjectAnalytics(
@@ -42,137 +197,18 @@ func listLightProjectAnalytics(
 	if !available {
 		return ProjectAnalyticsPage{}, false, nil
 	}
-	location, err := time.LoadLocation(filter.Range.ReportingTimezone)
+	summary, err := loadLightProjectSummary(database, filter.Range, "")
 	if err != nil {
 		return ProjectAnalyticsPage{}, true, err
 	}
-	var rows []lightProjectDeltaProjection
-	err = database.Table("light_token_timed AS timed").
-		Select(`session.session_id, session.cwd, timed.observed_at_ms,
-			timed.model_key, timed.model_source,
-			timed.input_tokens, timed.cached_input_tokens, timed.output_tokens, timed.reasoning_tokens`).
-		Joins(`JOIN light_sessions AS session ON session.session_id = timed.session_id
-			AND session.active_token_generation = timed.generation`).
-		Where("timed.observed_at_ms >= ? AND timed.observed_at_ms < ?", filter.Range.StartAtMS, filter.Range.EndAtMS).
-		Order("timed.observed_at_ms, timed.session_id, timed.source_offset").Find(&rows).Error
-	if err != nil {
-		return ProjectAnalyticsPage{}, true, err
-	}
-	catalogs, err := loadLightPricingCatalogs(database, filter.Range.EndAtMS)
-	if err != nil {
-		return ProjectAnalyticsPage{}, true, err
-	}
-	catalogByVersion := make(map[string]lightPricingCatalog, len(catalogs))
-	for _, catalog := range catalogs {
-		catalogByVersion[catalog.version.PricingVersion] = catalog
-	}
-	usedVersions := make(map[string]struct{})
-	projectResolver, err := lightProjectIdentityResolver(database)
-	if err != nil {
-		return ProjectAnalyticsPage{}, true, err
-	}
-	groups := make(map[string]*lightProjectGroup)
-	for _, row := range rows {
-		decision := lightProjectDecision(projectResolver, row.CWD)
-		dimensionKey := decision.ProjectID
-		if dimensionKey == "" {
-			dimensionKey = "unknown|" + string(decision.Confidence) + "|" + string(decision.Source) + "|" + string(decision.Reason)
-		}
-		group := groups[dimensionKey]
-		if group == nil {
-			group = &lightProjectGroup{
-				record: ProjectAnalyticsRecord{
-					DimensionKey: dimensionKey, ProjectID: cloneStringIfPresent(decision.ProjectID),
-					ProjectDisplayName:    cloneStringIfPresent(decision.DisplayName),
-					AttributionConfidence: string(decision.Confidence), AttributionSource: string(decision.Source),
-					AttributionReason: string(decision.Reason), Trend: make([]ProjectUsageDaily, 0),
-				},
-				sessions: make(map[string]struct{}), daily: make(map[int64]*RollupTotals),
-				pricing: make(map[lightCostGroupKey]*lightCostGroup),
-			}
-			groups[dimensionKey] = group
-		}
-		group.sessions[row.SessionID] = struct{}{}
-		if err := addLightProjectDelta(&group.record.Totals, row); err != nil {
-			return ProjectAnalyticsPage{}, true, err
-		}
-		bucket := analyticsBucketStart(row.ObservedAtMS, filter.Range, location)
-		if group.daily[bucket] == nil {
-			group.daily[bucket] = &RollupTotals{}
-		}
-		if err := addLightProjectDelta(group.daily[bucket], row); err != nil {
-			return ProjectAnalyticsPage{}, true, err
-		}
-		dimension := lightModelDimension(row.ModelKey, row.ModelSource)
-		catalog := effectiveLightPricingCatalog(catalogs, row.ObservedAtMS)
-		pricingVersion := ""
-		if catalog != nil {
-			pricingVersion = catalog.version.PricingVersion
-			usedVersions[pricingVersion] = struct{}{}
-		}
-		pricingKey := lightCostGroupKey{
-			bucketStartMS: bucket, dimensionKey: dimension.key, pricingVersion: pricingVersion,
-		}
-		pricingGroup := group.pricing[pricingKey]
-		if pricingGroup == nil {
-			pricingGroup = &lightCostGroup{dimension: dimension}
-			group.pricing[pricingKey] = pricingGroup
-		}
-		if err := addLightTokens(
-			pricingGroup, row.InputTokens, row.CachedInput, row.OutputTokens, row.ReasoningTokens,
-		); err != nil {
-			return ProjectAnalyticsPage{}, true, err
-		}
-	}
-	all := make([]ProjectAnalyticsRecord, 0, len(groups))
-	incompleteProjects := make(map[string]bool)
-	for _, group := range groups {
-		dailyUnknown := make(map[int64]bool, len(group.daily))
-		for key, pricingGroup := range group.pricing {
-			cost, err := calculateLightGroupCost(
-				pricingGroup, catalogByVersion, key.pricingVersion,
-			)
-			if err != nil {
-				return ProjectAnalyticsPage{}, true, err
-			}
-			if err := applyLightCalculatedCost(&group.record.Totals, cost, &group.costIncomplete); err != nil {
-				return ProjectAnalyticsPage{}, true, err
-			}
-			dayUnknown := dailyUnknown[key.bucketStartMS]
-			if err := applyLightCalculatedCost(group.daily[key.bucketStartMS], cost, &dayUnknown); err != nil {
-				return ProjectAnalyticsPage{}, true, err
-			}
-			dailyUnknown[key.bucketStartMS] = dayUnknown
-		}
-		if group.costIncomplete {
-			incompleteProjects[group.record.DimensionKey] = true
-		}
-		group.record.SessionCount = int64(len(group.sessions))
-		buckets := make([]int64, 0, len(group.daily))
-		for bucket := range group.daily {
-			buckets = append(buckets, bucket)
-		}
-		sort.Slice(buckets, func(left, right int) bool { return buckets[left] < buckets[right] })
-		if len(buckets) > 30 {
-			buckets = buckets[len(buckets)-30:]
-		}
-		for _, bucket := range buckets {
-			group.record.Trend = append(group.record.Trend, lightProjectDaily(group.record, bucket, *group.daily[bucket], filter.Range.ReportingTimezone))
-		}
-		all = append(all, group.record)
-	}
-	global, err := sumLightProjectRecords(all, incompleteProjects)
-	if err != nil {
-		return ProjectAnalyticsPage{}, true, err
-	}
-	matched := make([]ProjectAnalyticsRecord, 0, len(all))
-	for _, record := range all {
+	matched := make([]ProjectAnalyticsRecord, 0, len(summary.records))
+	for _, record := range summary.records {
 		if lightProjectRecordMatches(record, filter) {
 			matched = append(matched, record)
 		}
 	}
 	sortLightProjectRecords(matched, filter)
-	matchedTotals, err := sumLightProjectRecords(matched, incompleteProjects)
+	matchedTotals, err := sumLightProjectRecords(matched, summary.incomplete)
 	if err != nil {
 		return ProjectAnalyticsPage{}, true, err
 	}
@@ -190,22 +226,15 @@ func listLightProjectAnalytics(
 	if hasMore {
 		matched = matched[:filter.Limit]
 	}
-	pageTotals, err := sumLightProjectRecords(matched, incompleteProjects)
+	pageTotals, err := sumLightProjectRecords(matched, summary.incomplete)
 	if err != nil {
 		return ProjectAnalyticsPage{}, true, err
 	}
 	page := ProjectAnalyticsPage{
 		Mode: AnalyticsReadLightIndex, Records: matched, MatchedCount: matchedCount,
-		GlobalTotals: global, MatchedTotals: matchedTotals, PageTotals: pageTotals,
-		PricingVersions: make([]string, 0, len(usedVersions)),
+		GlobalTotals: summary.global, MatchedTotals: matchedTotals, PageTotals: pageTotals,
+		PricingVersions: summary.versions, PricingSource: summary.source, Currency: summary.currency,
 	}
-	if len(rows) > 0 && len(catalogs) > 0 {
-		page.PricingSource, page.Currency = "openai-api", "USD"
-	}
-	for version := range usedVersions {
-		page.PricingVersions = append(page.PricingVersions, version)
-	}
-	sort.Strings(page.PricingVersions)
 	if hasMore && len(matched) > 0 {
 		page.NextCursor = lightProjectCursor(matched[len(matched)-1], filter.SortField)
 	}
@@ -216,12 +245,12 @@ func lightProjectAnalytics(
 	database *gorm.DB,
 	filter ProjectAnalyticsDetailFilter,
 ) (ProjectAnalyticsSnapshot, bool, error) {
-	page, handled, err := listLightProjectAnalytics(database, ProjectAnalyticsFilter{
-		Range: filter.Range, DimensionKeys: []string{filter.DimensionKey}, Limit: 1,
-		SortField: ProjectAnalyticsSortTotalTokens, SortDirection: AnalyticsSortDescending,
-	})
-	if err != nil || !handled {
-		return ProjectAnalyticsSnapshot{}, handled, err
+	available, err := hasLightAnalyticsSnapshot(database)
+	if err != nil {
+		return ProjectAnalyticsSnapshot{}, false, err
+	}
+	if !available {
+		return ProjectAnalyticsSnapshot{}, false, nil
 	}
 	cursorGeneration, err := lightProjectCursorGeneration(database)
 	if err != nil {
@@ -231,82 +260,13 @@ func lightProjectAnalytics(
 		(filter.ModelCursor != nil && filter.ModelCursor.GenerationID != cursorGeneration) {
 		return ProjectAnalyticsSnapshot{}, true, invalidRecord("light project cursor generation is stale")
 	}
-	if len(page.Records) != 1 {
-		return ProjectAnalyticsSnapshot{}, true, ErrNotFound
-	}
-	var rows []lightProjectDeltaProjection
-	if err := database.Table("light_token_timed AS timed").
-		Select(`session.session_id, session.thread_name, session.cwd, timed.observed_at_ms,
-			timed.model_key, timed.model_source,
-			timed.input_tokens, timed.cached_input_tokens, timed.output_tokens, timed.reasoning_tokens`).
-		Joins(`JOIN light_sessions AS session ON session.session_id = timed.session_id
-			AND session.active_token_generation = timed.generation`).
-		Where("timed.observed_at_ms >= ? AND timed.observed_at_ms < ?", filter.Range.StartAtMS, filter.Range.EndAtMS).
-		Order("timed.observed_at_ms, timed.session_id, timed.source_offset").Find(&rows).Error; err != nil {
-		return ProjectAnalyticsSnapshot{}, true, err
-	}
-	projectResolver, err := lightProjectIdentityResolver(database)
+	summary, err := loadLightProjectSummary(database, filter.Range, filter.DimensionKey)
 	if err != nil {
 		return ProjectAnalyticsSnapshot{}, true, err
 	}
-	location, err := time.LoadLocation(filter.Range.ReportingTimezone)
-	if err != nil {
-		return ProjectAnalyticsSnapshot{}, true, err
-	}
-	type sessionTotals struct {
-		name   *string
-		totals RollupTotals
-	}
-	bySession := make(map[string]*sessionTotals)
-	catalogs, err := loadLightPricingCatalogs(database, filter.Range.EndAtMS)
-	if err != nil {
-		return ProjectAnalyticsSnapshot{}, true, err
-	}
-	catalogByVersion := make(map[string]lightPricingCatalog, len(catalogs))
-	for _, catalog := range catalogs {
-		catalogByVersion[catalog.version.PricingVersion] = catalog
-	}
-	modelPricing := make(map[lightCostGroupKey]*lightCostGroup)
-	for _, row := range rows {
-		decision := lightProjectDecision(projectResolver, row.CWD)
-		dimensionKey := decision.ProjectID
-		if dimensionKey == "" {
-			dimensionKey = "unknown|" + string(decision.Confidence) + "|" + string(decision.Source) + "|" + string(decision.Reason)
-		}
-		if dimensionKey != filter.DimensionKey {
-			continue
-		}
-		session := bySession[row.SessionID]
-		if session == nil {
-			session = &sessionTotals{name: row.ThreadName}
-			bySession[row.SessionID] = session
-		}
-		if err := addLightProjectDelta(&session.totals, row); err != nil {
-			return ProjectAnalyticsSnapshot{}, true, err
-		}
-		bucket := analyticsBucketStart(row.ObservedAtMS, filter.Range, location)
-		modelDimension := lightModelDimension(row.ModelKey, row.ModelSource)
-		catalog := effectiveLightPricingCatalog(catalogs, row.ObservedAtMS)
-		pricingVersion := ""
-		if catalog != nil {
-			pricingVersion = catalog.version.PricingVersion
-		}
-		pricingKey := lightCostGroupKey{
-			bucketStartMS: bucket, dimensionKey: modelDimension.key, pricingVersion: pricingVersion,
-		}
-		pricingGroup := modelPricing[pricingKey]
-		if pricingGroup == nil {
-			pricingGroup = &lightCostGroup{dimension: modelDimension}
-			modelPricing[pricingKey] = pricingGroup
-		}
-		if err := addLightTokens(
-			pricingGroup, row.InputTokens, row.CachedInput, row.OutputTokens, row.ReasoningTokens,
-		); err != nil {
-			return ProjectAnalyticsSnapshot{}, true, err
-		}
-	}
-	items := make([]ProjectSessionAnalyticsRecord, 0, len(bySession))
-	for sessionID, session := range bySession {
+	targetRecord := summary.target.record
+	items := make([]ProjectSessionAnalyticsRecord, 0, len(summary.sessions))
+	for sessionID, session := range summary.sessions {
 		title := attribution.NormalizeSessionTitle(sessionID)
 		if session.name != nil && *session.name != "" {
 			title.DisplayTitle = *session.name
@@ -342,27 +302,13 @@ func lightProjectAnalytics(
 	if hasMore {
 		items = items[:filter.SessionLimit]
 	}
-	modelTotals := make(map[string]*lightRollupAccumulator)
-	modelDimensions := make(map[string]safeDimension)
-	for key, pricingGroup := range modelPricing {
-		cost, err := calculateLightGroupCost(
-			pricingGroup, catalogByVersion, key.pricingVersion,
-		)
-		if err != nil {
-			return ProjectAnalyticsSnapshot{}, true, err
-		}
-		modelDimensions[key.dimensionKey] = pricingGroup.dimension
-		if err := accumulatorForLight(modelTotals, key.dimensionKey).add(pricingGroup, cost); err != nil {
-			return ProjectAnalyticsSnapshot{}, true, err
-		}
-	}
-	models := make([]ProjectModelAnalyticsRecord, 0, len(modelTotals))
-	for dimensionKey, totals := range modelTotals {
-		dimension := modelDimensions[dimensionKey]
+	models := make([]ProjectModelAnalyticsRecord, 0, len(summary.models))
+	for dimensionKey, totals := range summary.models {
+		dimension := summary.dimensions[dimensionKey]
 		models = append(models, ProjectModelAnalyticsRecord{
 			DimensionKey: dimensionKey,
 			Model: ModelAttribution{
-				ModelKey: cloneLightString(dimension.identity), DisplayName: cloneLightString(dimension.display),
+				ModelKey: clonePtr(dimension.identity), DisplayName: clonePtr(dimension.display),
 				Confidence: attribution.Confidence(dimension.confidence),
 				Source:     attribution.Source(dimension.source), Reason: attribution.Reason(dimension.reason),
 			},
@@ -395,13 +341,12 @@ func lightProjectAnalytics(
 	if modelsHaveMore {
 		models = models[:filter.ModelLimit]
 	}
-	record := page.Records[0]
 	result := ProjectAnalyticsSnapshot{
-		Mode: AnalyticsReadLightIndex, PricingSource: page.PricingSource, Currency: page.Currency,
-		Record: record,
-		Daily:  append([]ProjectUsageDaily(nil), record.Trend...), Sessions: items,
-		Models: models, GlobalTotals: page.GlobalTotals,
-		PricingVersions: append([]string(nil), page.PricingVersions...),
+		Mode: AnalyticsReadLightIndex, PricingSource: summary.source, Currency: summary.currency,
+		Record: targetRecord,
+		Daily:  append([]ProjectUsageDaily(nil), targetRecord.Trend...), Sessions: items,
+		Models: models, GlobalTotals: summary.global,
+		PricingVersions: summary.versions,
 	}
 	if hasMore && len(items) > 0 {
 		last := items[len(items)-1]
@@ -415,7 +360,7 @@ func lightProjectAnalytics(
 		result.NextModelCursor = &ProjectModelAnalyticsCursor{
 			GenerationID: cursorGeneration, DimensionKey: filter.DimensionKey,
 			ModelDimensionKey: last.DimensionKey, Null: last.Totals.TotalTokens == nil,
-			TotalTokens: cloneInt64Pointer(last.Totals.TotalTokens),
+			TotalTokens: clonePtr(last.Totals.TotalTokens),
 		}
 	}
 	return result, true, nil
@@ -432,12 +377,12 @@ func lightProjectCursorGeneration(database *gorm.DB) (string, error) {
 	return fmt.Sprintf("light:%d:%d", state.MetadataGeneration, state.TokenScanGeneration), nil
 }
 
-func addLightProjectDelta(total *RollupTotals, row lightProjectDeltaProjection) error {
+func addLightProjectDelta(total *RollupTotals, row lightTimedModelAggregateProjection) error {
 	values := []struct {
 		target **int64
 		value  int64
 	}{
-		{&total.InputTokens, row.InputTokens}, {&total.CachedInputTokens, row.CachedInput},
+		{&total.InputTokens, row.InputTokens}, {&total.CachedInputTokens, row.CachedInputTokens},
 		{&total.OutputTokens, row.OutputTokens}, {&total.ReasoningTokens, row.ReasoningTokens},
 	}
 	for _, value := range values {
@@ -459,11 +404,11 @@ func addLightProjectDelta(total *RollupTotals, row lightProjectDeltaProjection) 
 		return err
 	}
 	total.TotalTokens = &totalValue
-	if total.FirstActivityAtMS == 0 || row.ObservedAtMS < total.FirstActivityAtMS {
-		total.FirstActivityAtMS = row.ObservedAtMS
+	if total.FirstActivityAtMS == 0 || row.FirstObservedAtMS < total.FirstActivityAtMS {
+		total.FirstActivityAtMS = row.FirstObservedAtMS
 	}
-	if row.ObservedAtMS > total.LastActivityAtMS {
-		total.LastActivityAtMS = row.ObservedAtMS
+	if row.LastObservedAtMS > total.LastActivityAtMS {
+		total.LastActivityAtMS = row.LastObservedAtMS
 	}
 	total.UpdatedAtMS = total.LastActivityAtMS
 	return nil
@@ -488,7 +433,7 @@ func addLightProjectEstimatedCost(total *RollupTotals, estimated *int64) error {
 func lightProjectDaily(record ProjectAnalyticsRecord, bucket int64, totals RollupTotals, timezone string) ProjectUsageDaily {
 	return ProjectUsageDaily{
 		BucketStartMS: bucket, ReportingTimezone: timezone, DimensionKey: record.DimensionKey,
-		ProjectID: cloneStringPointerStore(record.ProjectID), ProjectDisplayName: cloneStringPointerStore(record.ProjectDisplayName),
+		ProjectID: clonePtr(record.ProjectID), ProjectDisplayName: clonePtr(record.ProjectDisplayName),
 		AttributionConfidence: record.AttributionConfidence, AttributionSource: record.AttributionSource,
 		AttributionReason: record.AttributionReason, RollupTotals: totals,
 	}
@@ -528,8 +473,8 @@ func sumLightProjectRecords(
 ) (RollupTotals, error) {
 	zero := int64(0)
 	result := RollupTotals{
-		InputTokens: &zero, CachedInputTokens: cloneInt64Pointer(&zero), OutputTokens: cloneInt64Pointer(&zero),
-		ReasoningTokens: cloneInt64Pointer(&zero), TotalTokens: cloneInt64Pointer(&zero),
+		InputTokens: &zero, CachedInputTokens: clonePtr(&zero), OutputTokens: clonePtr(&zero),
+		ReasoningTokens: clonePtr(&zero), TotalTokens: clonePtr(&zero),
 	}
 	costIncomplete := false
 	for _, record := range records {
@@ -655,9 +600,9 @@ func lightProjectModelAfterCursor(
 func lightProjectCursor(record ProjectAnalyticsRecord, field ProjectAnalyticsSortField) *ProjectAnalyticsCursor {
 	cursor := &ProjectAnalyticsCursor{DimensionKey: record.DimensionKey}
 	if field == ProjectAnalyticsSortDisplayName {
-		cursor.TextValue = cloneStringPointerStore(record.ProjectDisplayName)
+		cursor.TextValue = clonePtr(record.ProjectDisplayName)
 	} else {
-		cursor.NumericValue = cloneInt64Pointer(lightProjectSortNumeric(record, field))
+		cursor.NumericValue = clonePtr(lightProjectSortNumeric(record, field))
 	}
 	cursor.Null = cursor.NumericValue == nil && cursor.TextValue == nil
 	return cursor

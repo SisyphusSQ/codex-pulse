@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"uuid"
 
+	reportingv1 "github.com/SisyphusSQ/codex-pulse/api/codexpulse/reporting/v1"
 	quota_dto "github.com/SisyphusSQ/codex-pulse/server/internal/models/dto/quota_dto"
 	"github.com/SisyphusSQ/codex-pulse/server/utils"
 )
@@ -52,7 +53,7 @@ func ParseQuery(values url.Values) (quota_dto.Query, error) {
 		return q, utils.ErrBadParamInput
 	}
 	q.Provider, q.AccountKey, q.ClientID = values.Get("provider"), values.Get("account_key"), values.Get("client_id")
-	if q.Provider != "" && !slices.Contains([]string{"codex", "cursor", "grok", "dsh", "agy"}, q.Provider) {
+	if q.Provider != "" && !reportingv1.ValidProvider(q.Provider) {
 		return q, utils.ErrBadParamInput
 	}
 	if q.AccountKey != "" {

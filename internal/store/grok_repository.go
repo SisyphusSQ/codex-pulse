@@ -142,66 +142,87 @@ func (repository *Repository) ReplaceGrokSnapshot(ctx context.Context, snapshot 
 		}).Error; err != nil {
 			return err
 		}
+		sourceModels := make([]cursorSourceModel, 0, len(snapshot.Sources))
 		for _, source := range snapshot.Sources {
 			if source.SourceKey == grokBillingSourceKey {
 				continue
 			}
-			if err := database.Create(&cursorSourceModel{
+			sourceModels = append(sourceModels, cursorSourceModel{
 				Provider: source.Provider, SourceKey: source.SourceKey, SourceType: source.SourceType,
 				State: source.State, CoverageState: source.CoverageState, SchemaVersion: source.SchemaVersion,
 				CheckpointKind: source.CheckpointKind, CheckpointValue: source.CheckpointValue,
 				RowCount: source.RowCount, LastAttemptAtMS: source.LastAttemptAtMS,
 				LastSuccessAtMS: source.LastSuccessAtMS, FailureCode: source.FailureCode, UpdatedAtMS: source.UpdatedAtMS,
-			}).Error; err != nil {
+			})
+		}
+		if len(sourceModels) > 0 {
+			if err := database.CreateInBatches(&sourceModels, providerInsertBatchSize).Error; err != nil {
 				return err
 			}
 		}
 		sessionIDs := make(map[string]int64, len(snapshot.Sessions))
-		for _, session := range snapshot.Sessions {
-			model := grokSessionModel{
-				Provider: "grok", ExternalSessionID: session.ExternalSessionID,
-				DisplayTitle: session.DisplayTitle, TitleSource: session.TitleSource,
-				ProjectKey: session.ProjectKey, ProjectDisplayName: session.ProjectDisplayName,
-				CreatedAtMS: session.CreatedAtMS, LastActivityAtMS: session.LastActivityAtMS,
-				ModelKey: session.ModelKey, RequestCount: session.RequestCount,
-				ToolCallCount: session.ToolCallCount, LineageConflict: session.LineageConflict,
-				CoverageState: session.CoverageState, UpdatedAtMS: session.UpdatedAtMS,
+		if len(snapshot.Sessions) > 0 {
+			sessionModels := make([]grokSessionModel, 0, len(snapshot.Sessions))
+			for _, session := range snapshot.Sessions {
+				sessionModels = append(sessionModels, grokSessionModel{
+					Provider: "grok", ExternalSessionID: session.ExternalSessionID,
+					DisplayTitle: session.DisplayTitle, TitleSource: session.TitleSource,
+					ProjectKey: session.ProjectKey, ProjectDisplayName: session.ProjectDisplayName,
+					CreatedAtMS: session.CreatedAtMS, LastActivityAtMS: session.LastActivityAtMS,
+					ModelKey: session.ModelKey, RequestCount: session.RequestCount,
+					ToolCallCount: session.ToolCallCount, LineageConflict: session.LineageConflict,
+					CoverageState: session.CoverageState, UpdatedAtMS: session.UpdatedAtMS,
+				})
 			}
-			if err := database.Create(&model).Error; err != nil {
+			if err := database.CreateInBatches(&sessionModels, providerInsertBatchSize).Error; err != nil {
 				return err
 			}
-			sessionIDs[session.ExternalSessionID] = model.ID
-		}
-		for _, lineage := range snapshot.Lineage {
-			sessionID, ok := sessionIDs[lineage.ExternalSessionID]
-			if !ok {
-				return invalidRecord("grok lineage session is missing")
-			}
-			if err := database.Create(&grokLineageModel{
-				SessionID: sessionID, SourceKey: lineage.SourceKey, LineageKey: lineage.LineageKey,
-				ContentDigest: lineage.ContentDigest, ObservedAtMS: lineage.ObservedAtMS,
-			}).Error; err != nil {
-				return err
+			for _, model := range sessionModels {
+				sessionIDs[model.ExternalSessionID] = model.ID
 			}
 		}
-		for _, event := range snapshot.UsageEvents {
-			if err := database.Create(&grokUsageModel{
-				EventID: event.EventID, ExternalSessionID: event.ExternalSessionID, OccurredAtMS: event.OccurredAtMS,
-				ModelKey: event.ModelKey, InputTokens: event.InputTokens, OutputTokens: event.OutputTokens,
-				CachedReadTokens: event.CachedReadTokens, CacheCreationTokens: event.CacheCreationTokens,
-				ReasoningTokens: event.ReasoningTokens, TotalTokens: event.TotalTokens,
-				ReportedCostMicros: event.ReportedCostMicros, Provenance: "grok_turn_completed",
-				UpdatedAtMS: event.UpdatedAtMS,
-			}).Error; err != nil {
+		if len(snapshot.Lineage) > 0 {
+			lineageModels := make([]grokLineageModel, 0, len(snapshot.Lineage))
+			for _, lineage := range snapshot.Lineage {
+				sessionID, ok := sessionIDs[lineage.ExternalSessionID]
+				if !ok {
+					return invalidRecord("grok lineage session is missing")
+				}
+				lineageModels = append(lineageModels, grokLineageModel{
+					SessionID: sessionID, SourceKey: lineage.SourceKey, LineageKey: lineage.LineageKey,
+					ContentDigest: lineage.ContentDigest, ObservedAtMS: lineage.ObservedAtMS,
+				})
+			}
+			if err := database.CreateInBatches(&lineageModels, providerInsertBatchSize).Error; err != nil {
 				return err
 			}
 		}
-		for _, event := range snapshot.ToolEvents {
-			if err := database.Create(&grokToolModel{
-				EventID: event.EventID, ExternalSessionID: event.ExternalSessionID, OccurredAtMS: event.OccurredAtMS,
-				ToolName: event.ToolName, Outcome: event.Outcome, Provenance: "grok_updates",
-				UpdatedAtMS: event.UpdatedAtMS,
-			}).Error; err != nil {
+		if len(snapshot.UsageEvents) > 0 {
+			usageModels := make([]grokUsageModel, 0, len(snapshot.UsageEvents))
+			for _, event := range snapshot.UsageEvents {
+				usageModels = append(usageModels, grokUsageModel{
+					EventID: event.EventID, ExternalSessionID: event.ExternalSessionID, OccurredAtMS: event.OccurredAtMS,
+					ModelKey: event.ModelKey, InputTokens: event.InputTokens, OutputTokens: event.OutputTokens,
+					CachedReadTokens: event.CachedReadTokens, CacheCreationTokens: event.CacheCreationTokens,
+					ReasoningTokens: event.ReasoningTokens, TotalTokens: event.TotalTokens,
+					ReportedCostMicros: event.ReportedCostMicros, Provenance: "grok_turn_completed",
+					UpdatedAtMS: event.UpdatedAtMS,
+				})
+			}
+			if err := database.CreateInBatches(&usageModels, providerInsertBatchSize).Error; err != nil {
+				return err
+			}
+		}
+		if len(snapshot.ToolEvents) > 0 {
+			toolModels := make([]grokToolModel, 0, len(snapshot.ToolEvents))
+			for _, event := range snapshot.ToolEvents {
+				toolModels = append(toolModels, grokToolModel{
+					EventID: event.EventID, ExternalSessionID: event.ExternalSessionID, OccurredAtMS: event.OccurredAtMS,
+					ToolName: event.ToolName, Outcome: event.Outcome, Provenance: "grok_updates",
+					UpdatedAtMS: event.UpdatedAtMS,
+				})
+			}
+			if err := database.CreateInBatches(&toolModels, providerInsertBatchSize).Error; err != nil {
 				return err
 			}
 		}

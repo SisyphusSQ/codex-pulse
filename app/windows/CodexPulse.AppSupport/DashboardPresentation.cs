@@ -7,7 +7,7 @@ namespace CodexPulse.AppSupport;
 public sealed record ChartSegment(string Label, long Value, string Key);
 public sealed record ChartDatum(string Label, long? Value, IReadOnlyList<ChartSegment> Segments, string? Detail = null, string? AxisLabel = null);
 public sealed record CalendarDay(DateOnly Date, long? Tokens, long? Turns = null);
-public sealed record CalendarStatistics(long? Total, long? Peak, int ActiveDays, int CurrentStreak, int LongestStreak, bool Complete);
+public sealed record CalendarStatistics(long? Total, long? Peak, int ActiveDays, int CurrentStreak, int LongestStreak, bool Complete, long? AverageActiveDay = null, string? PeakDate = null);
 public sealed record OverviewRange(UTCTimeRange Exact, string Granularity, bool Fallback);
 
 // Presentation transforms only: values remain generated Helper facts. Integer sums
@@ -61,11 +61,23 @@ public static class DashboardPresentation
         return items.Aggregate(BigInteger.Zero, (sum, item) => sum + item!.Value) == total ? items.Select(item => item!).ToArray() : [];
     }
 
-    public static IReadOnlyList<ChartDatum> UsageTrend(UsageCostResponse response)
+    public static IReadOnlyList<ChartDatum> UsageTrend(UsageCostResponse response, Localization localization)
     {
         return response.Trend.Select(point =>
         {
             var total = Value(point.Totals?.TotalTokens);
+            if (point.ModelBreakdown is { } breakdown)
+            {
+                var segmentsFromHelper = breakdown.Available
+                    ? breakdown.Segments.Select(segment => new ChartSegment(
+                        string.IsNullOrWhiteSpace(segment.DisplayName)
+                            ? localization.Text("其他模型", "Other models")
+                            : segment.DisplayName,
+                        segment.Tokens, segment.ModelKey)).ToArray()
+                    : Array.Empty<ChartSegment>();
+                return new ChartDatum(point.Key, total, segmentsFromHelper);
+            }
+            // Older Helpers return per-model buckets without an explicit breakdown.
             var segments = Reconciled(total, response.Models.Select(model =>
             {
                 var matches = model.Trend.Where(bucket => bucket.Key == point.Key && bucket.StartAtMs?.Value == point.StartAtMs?.Value && bucket.EndAtMs?.Value == point.EndAtMs?.Value).ToArray();
@@ -95,21 +107,50 @@ public static class DashboardPresentation
         }).ToArray();
     }
 
+    public static double? CacheHitRate(UsageCostResponse? response) =>
+        response is { HasCacheHitRate: true } && double.IsFinite(response.CacheHitRate) && response.CacheHitRate is >= 0 and <= 100
+            ? response.CacheHitRate
+            : null;
+    public static string CacheHitRateText(UsageCostResponse? response, Localization l) =>
+        CacheHitRate(response) is { } rate ? rate.ToString("N1", l.Culture) + "%" : "—";
+
+    public static CalendarStatistics Statistics(ActivitySummary? summary, IReadOnlyList<CalendarDay> days, bool complete, long? expectedTotal = null)
+    {
+        if (summary is not null)
+        {
+            long? total = summary.HasTotalTokens && summary.TotalTokens >= 0 ? summary.TotalTokens : null;
+            long? peak = summary.HasPeakDayTokens && summary.PeakDayTokens >= 0 ? summary.PeakDayTokens : null;
+            long? average = summary.HasAverageActiveDayTokens && summary.AverageActiveDayTokens >= 0 ? summary.AverageActiveDayTokens : null;
+            var peakDate = summary.HasPeakDayDate && !string.IsNullOrWhiteSpace(summary.PeakDayDate) ? summary.PeakDayDate : null;
+            return new(total, peak, summary.ActiveDays, summary.CurrentStreakDays, summary.LongestStreakDays, complete, average, peakDate);
+        }
+        return Statistics(days, expectedTotal);
+    }
+
     public static CalendarStatistics Statistics(IReadOnlyList<CalendarDay> days, long? expectedTotal = null)
     {
         var complete = days.Count == 365 && days.All(day => day.Tokens is not null);
-        if(!days.Any(day=>day.Tokens is not null)) return new(null,null,0,0,0,false);
+        if (!days.Any(day => day.Tokens is not null)) return new(null, null, 0, 0, 0, false);
         var sum = days.Aggregate(BigInteger.Zero, (total, day) => total + (day.Tokens ?? 0));
-        var reconciles = expectedTotal is null || sum == expectedTotal;
-        if (!reconciles) return new(null, null, 0, 0, 0, false);
-        var streak = 0; var longest = 0;
-        foreach (var day in days) { streak = day.Tokens > 0 ? streak + 1 : 0; longest = Math.Max(longest, streak); }
+        if (expectedTotal is not null && sum != expectedTotal) return new(null, null, 0, 0, 0, false);
+        var streak = 0; var longest = 0; var activeDays = 0;
+        long? peak = null; DateOnly? peakDay = null;
+        foreach (var day in days)
+        {
+            if (day.Tokens is { } tokens)
+            {
+                if (peak is null || tokens > peak) { peak = tokens; peakDay = tokens > 0 ? day.Date : peakDay; }
+                if (tokens > 0) { activeDays++; streak++; longest = Math.Max(longest, streak); continue; }
+            }
+            streak = 0;
+        }
         var last = days.Count - 1;
         if (last >= 0 && days[last].Tokens == 0) last--;
         var current = 0;
         while (last >= 0 && days[last--].Tokens > 0) current++;
-        return new(sum <= long.MaxValue ? (long)sum : null, days.Where(day => day.Tokens is not null).Select(day => day.Tokens).DefaultIfEmpty(null).Max(),
-            days.Count(day => day.Tokens > 0), current, longest, complete);
+        long? total = sum <= long.MaxValue ? (long)sum : null;
+        long? average = activeDays > 0 && total is { } knownTotal ? knownTotal / activeDays : null;
+        return new(total, peak, activeDays, current, longest, complete, average, peakDay?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
     }
 
     public static bool ActivityReconciles(UsageCostResponse response)

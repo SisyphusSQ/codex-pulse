@@ -107,7 +107,7 @@ internal sealed class QuotaPage:FeaturePage
         }
         if(provider=="agy")
         {
-            var pools=QuotaPresentation.AgyPools(response.Current,L);
+            var pools=QuotaPresentation.AgyPools(response,L);
             if(pools.Count==0)current.Children.Add(Text(L.Text("尚未获得可展示的额度窗口。","No quota windows are available yet.")));
             else
             {
@@ -204,10 +204,18 @@ internal sealed class QuotaPage:FeaturePage
     }
     private void RenderUsage(StackPanel panel,UsageCostResponse response)
     {
-        panel.Children.Add(PresentationControls.MetricStrip(("Token",L.Tokens(response.Totals?.TotalTokens)),(L.Text("API 等价估算","API-equivalent estimate"),L.Money(response.Totals?.EstimatedUsdMicros)),(L.Text("未定价轮数","Unpriced turns"),L.Number(response.Totals?.UnpricedTurnCount))));
+        var metrics=new List<(string Label,string Value)>
+        {
+            ("Token",L.Tokens(response.Totals?.TotalTokens)),
+            (L.Text("API 等价估算","API-equivalent estimate"),L.Money(response.Totals?.EstimatedUsdMicros))
+        };
+        if(DashboardPresentation.CacheHitRate(response) is not null)
+            metrics.Add((L.Text("缓存命中率","Cache hit rate"),DashboardPresentation.CacheHitRateText(response,L)));
+        metrics.Add((L.Text("未定价轮数","Unpriced turns"),L.Number(response.Totals?.UnpricedTurnCount)));
+        panel.Children.Add(PresentationControls.MetricStrip(metrics.ToArray()));
         panel.Children.Add(Text(L.Text("此处为所选范围的 Home 用量，与账号订阅资料和在线额度分别统计。估算不等于订阅账单。","Home usage for the selected range is independent of subscription profiles and online quota. Estimates are not subscription bills.")));
         if(response.ReportedUsdMicros?.HasValue==true)panel.Children.Add(Text(L.Text("官方报告金额：","Reported amount: ")+L.Money(response.ReportedUsdMicros)+" · "+response.ReportedCostSource));
-        panel.Children.Add(Charts.Bars(DashboardPresentation.UsageTrend(response),L,"Token",true,continuous:true));
+        panel.Children.Add(Charts.Bars(DashboardPresentation.UsageTrend(response,L),L,"Token",true,continuous:true));
         panel.Children.Add(PresentationControls.Table([L.Text("模型","Model"),"Token",L.Text("API 等价估算","API estimate")],response.Models.Select(item=>new[]{DashboardPresentation.Name(item.Model,L.Text("未归类","Unattributed")),L.Tokens(item.Totals?.TotalTokens),L.Money(item.Totals?.EstimatedUsdMicros)})));
     }
     private void RenderPrices(StackPanel panel,PricingCatalogCurrentResponse response)
@@ -215,7 +223,7 @@ internal sealed class QuotaPage:FeaturePage
         if(response.ProviderContext?.EffectiveProvider!=provider){panel.Children.Add(Text(L.Text("参考价客户端不一致，暂不展示。","Reference-price client differs; prices withheld.")));return;}
         panel.Children.Add(Text((provider=="codex"?"OpenAI API Standard":MainWindow.ProviderName(provider))+L.Text(" · 基础文本参考价 · "," · Basic text reference prices · ")+response.Currency+" / "+L.Tokens(response.UnitTokens)+" Token"));
         panel.Children.Add(Text(L.Text("仅用于 API 等价估算；不代表订阅账单。缓存写入、长上下文、Batch、Flex、Fast mode 和区域处理可能适用不同费率。","For API-equivalent estimates; not subscription bills. Cache-write, long-context, Batch, Flex, Fast mode and regional processing may use different rates.")));
-        panel.Children.Add(PresentationControls.Table(provider=="cursor"?[L.Text("模型","Model"),L.Text("输入","Input"),L.Text("缓存读取","Cache read"),L.Text("缓存写入","Cache write"),L.Text("输出","Output")]:[L.Text("模型","Model"),L.Text("输入","Input"),L.Text("缓存输入","Cached input"),L.Text("输出","Output")],response.Items.Where(item=>provider!="codex" || QuotaPresentation.ReferenceModelVisible(item.ModelId)).OrderBy(item=>item.ModelId).Select(item=>provider=="cursor"?new[]{item.ModelId,L.Money(item.InputMicros),L.Money(item.CachedInputMicros),L.Money(item.CacheWriteMicros),L.Money(item.OutputMicros)}:new[]{item.ModelId,L.Money(item.InputMicros),L.Money(item.CachedInputMicros),L.Money(item.OutputMicros)})));
+        panel.Children.Add(PresentationControls.Table(provider=="cursor"?[L.Text("模型","Model"),L.Text("输入","Input"),L.Text("缓存读取","Cache read"),L.Text("缓存写入","Cache write"),L.Text("输出","Output")]:[L.Text("模型","Model"),L.Text("输入","Input"),L.Text("缓存输入","Cached input"),L.Text("输出","Output")],response.Items.Where(QuotaPresentation.ReferenceModelVisible).OrderBy(item=>item.ModelId).Select(item=>provider=="cursor"?new[]{item.ModelId,L.Money(item.InputMicros),L.Money(item.CachedInputMicros),L.Money(item.CacheWriteMicros),L.Money(item.OutputMicros)}:new[]{item.ModelId,L.Money(item.InputMicros),L.Money(item.CachedInputMicros),L.Money(item.OutputMicros)})));
         panel.Children.Add(Text(L.Text("来源：","Source: ")+response.Source+" · "+response.PricingVersion+L.Text(" · 核验时间 "," · Verified ")+L.Timestamp(response.VerifiedAtMs?.HasValue==true?response.VerifiedAtMs.Value:null)));
         if(response.HasSourceUrl && Uri.TryCreate(response.SourceUrl,UriKind.Absolute,out var uri) && uri.Scheme=="https")panel.Children.Add(new HyperlinkButton{Content=L.Text("查看定价来源","View pricing source"),NavigateUri=uri});
     }

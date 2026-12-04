@@ -114,7 +114,10 @@ public enum AGYQuotaPoolResolver {
         _ window: QuotaWindowPresentation,
         evaluatedAtMS: Int64
     ) -> Bool {
-        guard let remaining = window.remainingPercent, remaining.isFinite else {
+        guard !window.isExpired else {
+            return false
+        }
+        guard let remaining = window.displayRemainingPercent, remaining.isFinite else {
             return false
         }
         guard ["fresh", "stale", "suspicious"].contains(window.freshness) else {
@@ -131,12 +134,19 @@ public enum AGYQuotaPoolResolver {
 
     public static func tightestNonExpiredWindow(
         from windows: [QuotaWindowPresentation],
+        tightestWindowKey: String? = nil,
         evaluatedAtMS: Int64
     ) -> QuotaWindowPresentation? {
+        if let tightestWindowKey, !tightestWindowKey.isEmpty,
+           let matched = windows.first(where: { $0.id == tightestWindowKey }),
+           isValidNonExpired(matched, evaluatedAtMS: evaluatedAtMS)
+        {
+            return matched
+        }
         let candidates = windows.filter { isValidNonExpired($0, evaluatedAtMS: evaluatedAtMS) }
         return candidates.min { lhs, rhs in
-            let lhsRemaining = lhs.remainingPercent ?? .infinity
-            let rhsRemaining = rhs.remainingPercent ?? .infinity
+            let lhsRemaining = lhs.displayRemainingPercent ?? .infinity
+            let rhsRemaining = rhs.displayRemainingPercent ?? .infinity
             if lhsRemaining != rhsRemaining {
                 return lhsRemaining < rhsRemaining
             }
@@ -158,8 +168,42 @@ public enum AGYQuotaPoolResolver {
     }
 
     public static func groupPools(
-        _ windows: [QuotaWindowPresentation]
+        _ windows: [QuotaWindowPresentation],
+        displayPools: [Codexpulse_Core_V1_QuotaDisplayPool] = []
     ) -> [AGYQuotaPoolGroup] {
+        if !displayPools.isEmpty {
+            let windowsByID = Dictionary(
+                windows.map { ($0.id, $0) },
+                uniquingKeysWith: { first, _ in first }
+            )
+            var matchedGroups: [AGYQuotaPoolGroup] = []
+            matchedGroups.reserveCapacity(displayPools.count)
+            for pool in displayPools {
+                let poolWindows = pool.windowKeys.compactMap { windowsByID[$0] }
+                guard !poolWindows.isEmpty else { continue }
+                let primary = poolWindows.first {
+                    isPrimaryWindow(windowKind: $0.windowKind, windowMinutes: $0.windowMinutes)
+                }
+                let secondary = poolWindows.first {
+                    !isPrimaryWindow(windowKind: $0.windowKind, windowMinutes: $0.windowMinutes)
+                }
+                let label = pool.label.trimmingCharacters(in: .whitespacesAndNewlines)
+                let fallbackName = poolWindows.compactMap(\.limitName).first(where: { !$0.isEmpty })
+                matchedGroups.append(AGYQuotaPoolGroup(
+                    id: pool.poolKey,
+                    limitID: pool.poolKey,
+                    displayName: label.isEmpty
+                        ? displayPoolName(limitID: pool.poolKey, limitName: fallbackName)
+                        : label,
+                    compactName: compactPoolName(limitID: pool.poolKey, limitName: label.isEmpty ? fallbackName : label),
+                    primaryWindow: primary,
+                    secondaryWindow: secondary
+                ))
+            }
+            if !matchedGroups.isEmpty {
+                return matchedGroups
+            }
+        }
         var grouped: [String: (name: String?, primary: QuotaWindowPresentation?, secondary: QuotaWindowPresentation?)] = [:]
         for window in windows {
             var entry = grouped[window.limitID] ?? (window.limitName, nil, nil)

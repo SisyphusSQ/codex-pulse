@@ -1,13 +1,13 @@
 # 中心数据库结构
 
-结构版本为 10，SQL 为唯一事实源，运行时直接嵌入这些文件。
+结构版本为 11，SQL 为唯一事实源，运行时直接嵌入这些文件。
 
 - [MySQL 8.x 结构](center_mysql.sql)：InnoDB、utf8mb4，身份字段区分大小写；目标实例版本、SQL mode 和排序规则在真实联调前读回。
 - [SQLite 开发结构](center_sqlite.sql)：与 MySQL 相同业务字段和唯一性契约，独立于本机 App 的 SQLite。
 
 时间使用 UTC 整数毫秒以保留既有观测语义；金额用整数微美元，配额比例用 MySQL DECIMAL，未知保留 NULL。凭证只存摘要，快照 payload 仅包含 typed 白名单业务事实，不含原始事件或内容。
 
-HTTP 启动在监听前初始化空库，或将已登记 v1–v9 升级到 v10，再校验版本、摘要与字段。当前版本重复启动只做结构检查。`db init`、`db upgrade` 和 `db check` 保留为运维工具。MySQL 在同一连接持有库级迁移锁，先完成所需 DDL 与读回，再用事务提交派生数据与版本标记。迁移结束后从持锁连接显式释放命名锁，释放操作有独立的 15 秒预算。SQLite 初始化与升级保留事务。[MySQL 锁语义](https://dev.mysql.com/doc/refman/8.4/en/locking-functions.html)
+HTTP 启动在监听前初始化空库，或将已登记 v1–v10 升级到 v11，再校验版本、摘要与字段。当前版本重复启动只做结构检查。`db init`、`db upgrade` 和 `db check` 保留为运维工具。MySQL 在同一连接持有库级迁移锁，先完成所需 DDL 与读回，再用事务提交派生数据与版本标记。迁移结束后从持锁连接显式释放命名锁，释放操作有独立的 15 秒预算。SQLite 初始化与升级保留事务。[MySQL 锁语义](https://dev.mysql.com/doc/refman/8.4/en/locking-functions.html)
 
 现有 SQL 字节内容及头部历史说明保留，避免仅因执行方式变化就改写既有数据库使用的 checksum；当前调度规则以本页和启动迁移器为准。本次 TOO-523 以独立 [MySQL v3](v3_mysql.sql) / [SQLite v3](v3_sqlite.sql) 新增分片暂存和设备同步状态表；v3 完整结构为原 center_*.sql 加相应 v3 文件；当前 v4 继续追加 v4 文件，旧 SQL 字节不变。版本标记只在新增表与全部字段读回成功后更新。后续新增结构由开发者交付独立版本 SQL 与验证证据，用户无需关心执行步骤。
 
@@ -49,3 +49,15 @@ TOO-724 使用 [v9 切换 SQL](v9_usage_cutover.sql)。部署前停止同库的�
 TOO-725 在 `pulse_machine_usage_sources` 保存每个 Codex 会话、每台机器选中的来源、计时事实的最早和最晚时间，以及无时间事实的分模型计数。时间索引与表结构由迁移器创建并读回。部署前停止使用同库的旧中心写入并保存一致备份。[MySQL](v10_mysql.sql) [SQLite](v10_sqlite.sql)
 
 迁移按会话分批读取内联和已发布分片来源，在同一事务中补建数据并提交 v10 标记。来源、采集确认和 v9 发布指针持续作为历史数据保留。回填失败时事务回滚并保留旧标记，MySQL 已成功的 DDL 可在下次启动复用。需要回退时，用对应 v9 备份和二进制启动独立实例。
+
+## v11 字符集对齐、五 Provider 机器索引与按键版本回收
+
+TOO-752 追加 [MySQL v11](v11_mysql.sql) / [SQLite v11](v11_sqlite.sql)：
+
+- MySQL 对齐 `pulse_device_sync.provider`、`pulse_retired_observations.(id, digest)`、`pulse_session_capsules.(id, session_key, client_id, facts_digest)`、`pulse_account_token_facts/sources/periods` 与 `pulse_paid_credits.provider` 的字符集与排序规则，避免跨表联查隐式转码导致索引失效。
+- 为 `pulse_session_capsules` 新增可空 `session_role` 列，消除 AGY 会话列表对大快照正文的二次解码。
+- 为 `pulse_machine_usage_sources` 新增 `provider` 列（默认 `'codex'`）及 `(client_id, provider, last_observed_at_ms, first_observed_at_ms)` 索引，扩展覆盖全部 5 Provider，并在升级事务内补建非 Codex 会话投影。
+- 为 `pulse_quota_observations` 补 `(provider, account_key, limit_id, window_kind, observed_at_ms)` 索引。
+- 新增 `pulse_retired_versions` 记录切代和换主产生的旧 `generation`/`payload_key`，供后台按键精准回收。
+
+所有历史 SQL 文件字节保持不变。升级前保留一致备份，由启动迁移器按已登记 v1..v10 摘要自动升级并读回字段、索引与版本标记。

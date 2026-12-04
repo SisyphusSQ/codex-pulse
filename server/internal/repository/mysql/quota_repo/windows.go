@@ -39,11 +39,21 @@ func (r *Quota) windowQuery(ctx context.Context, q quota_dto.Query, w quota_dto.
 
 // Headers 读取每种 reset/source 的实际首末与非零证据，供共享仲裁规则选择周期。
 func (r *Quota) Headers(ctx context.Context, q quota_dto.Query, w quota_dto.WindowScope, nowMS, clockSkewMS int64) (out []reporting_do.QuotaObservation, err error) {
+	return r.headersFrom(ctx, r.windowQuery(ctx, q, w), "", nowMS, clockSkewMS)
+}
+
+// BatchHeaders 单条查询读取当前筛选范围下全部窗口的首末与非零证据，消除按窗口循环的 N+1 分析 SQL。
+func (r *Quota) BatchHeaders(ctx context.Context, q quota_dto.Query, nowMS, clockSkewMS int64) (out []reporting_do.QuotaObservation, err error) {
+	base := r.quotaWindowsQuery(ctx, q).Model(&reporting_do.QuotaObservation{})
+	return r.headersFrom(ctx, base, "provider,account_key,limit_id,window_kind,window_minutes,", nowMS, clockSkewMS)
+}
+
+func (r *Quota) headersFrom(ctx context.Context, scopeQuery *gorm.DB, windowPrefix string, nowMS, clockSkewMS int64) (out []reporting_do.QuotaObservation, err error) {
 	// 不让未来时间或无效 reset 排挤最后有效值；零值与正用量的首末保留锚点转变。
-	partition := "client_id,local_scope,source,history_origin,validity,resets_at_ms,CASE WHEN used_percent > 0 THEN 1 ELSE 0 END,CASE WHEN observed_at_ms <= ? AND resets_at_ms > observed_at_ms AND resets_at_ms-observed_at_ms <= window_minutes*60000+? THEN 1 ELSE 0 END"
+	partition := windowPrefix + "client_id,local_scope,source,history_origin,validity,resets_at_ms,CASE WHEN used_percent > 0 THEN 1 ELSE 0 END,CASE WHEN observed_at_ms <= ? AND resets_at_ms > observed_at_ms AND resets_at_ms-observed_at_ms <= window_minutes*60000+? THEN 1 ELSE 0 END"
 	window := fmt.Sprintf("PARTITION BY %s ORDER BY observed_at_ms,id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING", partition)
 	selectSQL := fmt.Sprintf("id,ROW_NUMBER() OVER (%s) AS first_rank,COUNT(*) OVER (%s) AS group_count", window, window)
-	base := r.windowQuery(ctx, q, w).Select(selectSQL, nowMS+clockSkewMS, clockSkewMS, nowMS+clockSkewMS, clockSkewMS)
+	base := scopeQuery.Select(selectSQL, nowMS+clockSkewMS, clockSkewMS, nowMS+clockSkewMS, clockSkewMS)
 	endpoints := r.engine.DB(ctx).Table("(?) AS headers", base).Select("id").Where("first_rank=1 OR first_rank=group_count").Limit(100001)
 	// SeekDB 高估端点数量会选择全扫，用端点驱动主键回读；SQLite 忽略优化器提示。
 	err = r.engine.DB(ctx).Table("(?) AS endpoints", endpoints).

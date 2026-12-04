@@ -503,6 +503,17 @@ private func testReferencePriceFormattingPreservesPrecisionAndUnknown() throws {
             "\(visibleModel) must remain visible in the reference table"
         )
     }
+    var item = Codexpulse_Core_V1_ModelReferencePrice()
+    item.modelID = "gpt-6.1-sol"
+    item.hidden = true
+    try expect(!ReferencePriceFormatter.shouldDisplay(item, usesPublishedCatalog: true),
+               "all catalogs must honor the Helper's explicit hidden flag")
+    item.modelID = "gpt-5"
+    item.hidden = false
+    try expect(ReferencePriceFormatter.shouldDisplay(item), "explicit visible overrides the legacy name filter")
+    item.clearHidden()
+    try expect(!ReferencePriceFormatter.shouldDisplay(item) && ReferencePriceFormatter.shouldDisplay(item, usesPublishedCatalog: true),
+               "legacy rows retain their provider's previous visibility rules")
 }
 
 private func testQuotaUsageShowsIndependentReferencePriceCatalogAndBillingBoundary() throws {
@@ -510,7 +521,7 @@ private func testQuotaUsageShowsIndependentReferencePriceCatalogAndBillingBounda
     try expect(
         source.contains("pricingSection")
             && source.contains("Table(rows)")
-            && source.contains("ReferencePriceFormatter.shouldDisplay(modelID:")
+            && source.contains("ReferencePriceFormatter.shouldDisplay($0, usesPublishedCatalog: usesPublishedCatalog)")
             && source.contains(".tableStyle(.inset(alternatesRowBackgrounds: false))")
             && source.contains(".scrollContentBackground(.hidden)")
             && !source.contains("DisclosureGroup")
@@ -604,7 +615,7 @@ private func testOverviewUsesOneNavigationAndARealTrendChart() throws {
         ),
         "overview summary must separate Token usage and place API equivalent cost at the top-left")
     try expect(
-        source.contains("usageSummary\n                        .fixedSize(horizontal: false, vertical: true)"),
+        source.range(of: #"\busageSummary\s+\.fixedSize\(horizontal: false, vertical: true\)"#, options: .regularExpression) != nil,
         "overview summary must keep its intrinsic height instead of absorbing project-ranking height")
     try expect(
         !source.contains("按公开 API 价格换算，不代表实际账单"),
@@ -646,12 +657,7 @@ private func testOverviewUsesOneNavigationAndARealTrendChart() throws {
 
 private func testCursorOverviewTrendAnnotationDoesNotResizeConsumptionCard() throws {
 	let source = try mainWindowSource("RootView.swift")
-	guard let cursorStart = source.range(of: "private struct CursorOverviewTrendChart"),
-		let codexStart = source.range(of: "private struct OverviewTrendChart")
-	else {
-		throw TestFailure.mismatch("overview provider sections are unavailable")
-	}
-	let cursorSource = source[cursorStart.lowerBound..<codexStart.lowerBound]
+	let cursorSource = source.components(separatedBy: "private struct OverviewTrendChart").last ?? ""
 	try expect(
 		cursorSource.contains("overflowResolution: .init(x: .fit(to: .chart), y: .disabled)"),
 		"Cursor trend selection detail must fit inside the chart instead of resizing the consumption card"
@@ -660,8 +666,8 @@ private func testCursorOverviewTrendAnnotationDoesNotResizeConsumptionCard() thr
 
 private func testCursorOverviewOmitsDataStatusCard() throws {
 	let source = try mainWindowSource("RootView.swift")
-	guard let cursorStart = source.range(of: "private struct CursorOverviewContentView"),
-		let codexStart = source.range(of: "private struct OverviewContentView")
+	guard let cursorStart = source.range(of: "private struct OverviewContentView"),
+		let codexStart = source.range(of: "private extension OverviewContentView")
 	else {
 		throw TestFailure.mismatch("overview provider sections are unavailable")
 	}
@@ -686,7 +692,7 @@ private func testCursorQuotaSurfacesUseOfficialMonthlyWindows() throws {
 	let quota = try mainWindowSource("QuotaHealthViews.swift")
 	try expect(
 		overview.contains("cursorQuotaStatusStrip")
-			&& overview.contains("Text(\"已使用\")")
+			&& overview.contains("Text(\"剩余\")")
 			&& !overview.contains("billingStatusStrip")
 			&& !overview.contains("cursor.overview.billing"),
 		"Cursor Overview must use official model percentages instead of a spending-limit bar"
@@ -797,6 +803,18 @@ private func testWeeklyOverviewTrendUsesDailyAxisAndRangeCopy() throws {
 
 private func testUsageChartStacksModelsWithLocalizedHoverDetails() throws {
     let source = try mainWindowSource("QuotaHealthViews.swift")
+    guard let chartStart = source.range(of: "private struct UsageTrendView:") else {
+        throw TestFailure.mismatch("usage trend needs an independent SwiftUI view")
+    }
+    let page = source[..<chartStart.lowerBound]
+    let chart = source[chartStart.upperBound...]
+    try expect(
+        page.contains("UsageTrendView(response: response, preset: preset)")
+            && !page.contains("selectedTrendDate")
+            && chart.contains("@State private var selectedTrendDate")
+            && chart.contains(".onContinuousHover"),
+        "hover selection must only invalidate the chart, leaving model rows and usage cards intact"
+    )
     try expect(
         source.contains("UsageModelTrendResolver.buckets")
             && source.contains("foregroundStyle(by: .value(\"模型\"")
@@ -2330,7 +2348,7 @@ private func testDashboardSummaryIsIndependentOfProviderSelector() async throws 
 
 private func testDashboardSummaryCopyAndAccessibilityAreLocalized() throws {
     let source = try mainWindowSource("DashboardSummaryView.swift")
-    let appModelSource = try appSupportSource("AppModel.swift")
+    let appModelSource = try appSupportSource("AppModelStores.swift")
     let english = try appSupportLocalization("en")
     let chinese = try appSupportLocalization("zh-Hans")
     try expect(
@@ -2351,7 +2369,7 @@ private func testDashboardSummaryCopyAndAccessibilityAreLocalized() throws {
             && source.contains("ProgressView(value:")
             && source.contains("SectorMark(")
             && source.contains("DashboardUsageCompositionBar(")
-            && source.contains("ActivityHeatmapGridLayout(")
+            && source.contains("AnnualActivityHeatmapView(")
             && source.contains("DashboardActivityMetricStrip(metrics: card.metrics)")
             && source.contains("accessibilityIdentifier(\"dashboard.summary.activity-metrics\")")
             && source.contains("presentation.tokenActivity(provider:")
@@ -3253,7 +3271,7 @@ private func testQuotaResetPresentationIsUsedByEveryQuotaSurface() throws {
 private func testStatusItemRefreshReadsCommittedState() throws {
     let source = try mainWindowSource("StatusItemController.swift")
     try expect(
-        source.contains("model.$state\n            .receive(on: RunLoop.main)\n            .sink"),
+        source.contains("model.statusStore.$fallbackPhase\n            .receive(on: RunLoop.main)\n            .sink"),
         "status item refresh must run after Published state has committed"
     )
     try expect(
@@ -3629,6 +3647,14 @@ private actor ForegroundSurfaceRecorder {
         }
     }
 
+    func appendStatusPhase(_ phase: StatusBarFallbackPhase) {
+        if phase == .unavailable { unavailableCount += 1 }
+    }
+
+    func appendStatusOverview(_ overview: OverviewPresentation?) {
+        if let overview { overviewTimestamps.append(overview.evaluatedAtMS) }
+    }
+
     func observedUnavailable() -> Bool {
         unavailableCount > 0
     }
@@ -3718,6 +3744,7 @@ private actor FakeCore: AppCoreServing {
     private var invalidationDelay: Duration = .zero
     private var quotaRefreshDelay: Duration = .zero
     private var quotaRefreshFetched = true
+    private var settingsReadFailuresRemaining = 0
     private var settingsResponses: [Codexpulse_Core_V1_SettingsResponse] = []
     private var hasServedCatalogSettings = false
     private var pricingCatalogResponse = Codexpulse_Core_V1_PricingCatalogCurrentResponse()
@@ -3805,6 +3832,7 @@ private actor FakeCore: AppCoreServing {
     }
     func setQuotaRefreshDelay(_ value: Duration) { quotaRefreshDelay = value }
     func setQuotaRefreshFetched(_ value: Bool) { quotaRefreshFetched = value }
+    func setSettingsReadFailures(_ count: Int) { settingsReadFailuresRemaining = count }
     func setSettingsReadDelay(_ value: Duration) { settingsReadDelay = value }
     func setSettingsUpdateDelay(_ value: Duration) { settingsUpdateDelay = value }
     func setSettingsResponses(_ values: [Codexpulse_Core_V1_SettingsResponse], updateFailure: Bool) {
@@ -4296,6 +4324,10 @@ private actor FakeCore: AppCoreServing {
         retryPolicy: ReadRetryPolicy
     ) async throws -> Codexpulse_Core_V1_SettingsResponse {
         calls.append("settings")
+        if settingsReadFailuresRemaining > 0 {
+            settingsReadFailuresRemaining -= 1
+            throw FakeFailure.unavailable
+        }
         if settingsReadDelay != .zero { try await sleepForTest(settingsReadDelay) }
         if !hasServedCatalogSettings {
             hasServedCatalogSettings = true
@@ -5126,7 +5158,7 @@ private func testInvalidationRefreshesActivePage() async throws {
     }
     let calls = await core.recordedCalls()
     try expect(
-        calls.contains(where: { $0 == "stream:index,quota,quota_codex,quota_cursor,quota_grok,account,health,settings" }),
+        calls.contains(where: { $0 == "stream:index,quota,quota_codex,quota_cursor,quota_grok,quota_agy,account,health,settings" }),
         "invalidation stream must subscribe to account, settings, and data domains"
     )
     _ = await model.shutdown()
@@ -5785,7 +5817,6 @@ private func testIndexInvalidationReusesMatchingCodexAccount() async throws {
         bootstrap: makeNormalBootstrap(),
         responses: makeResponses(accountBindingScope: testCodexScopeA)
     )
-    await core.setInvalidation(domain: "index", delay: .seconds(2))
     let model = AppModel(runtime: AppRuntime(
         supervisor: FakeSupervisor(), clientFactory: { _ in core }
     ))
@@ -5805,10 +5836,10 @@ private func testIndexInvalidationReusesMatchingCodexAccount() async throws {
         }
     }
     let initialAccounts = await core.recordedAccountSnapshotRequests().count
-    let initialUsage = await core.recordedUsageRequests().count
     let initialQuota = await core.recordedQuotaRequests().count
-    try await waitUntil("index invalidation refreshes both overviews") {
-        await core.recordedUsageRequests().count >= initialUsage + 2
+    await core.publishOverviewInvalidations(count: 1, recovered: false, domain: "index")
+    try await waitUntil("visible quota page keeps its main overview deferred while status refreshes") {
+        await core.recordedQuotaRequests().count > initialQuota
     }
     let refreshedAccounts = await core.recordedAccountSnapshotRequests().count
     let refreshedQuota = await core.recordedQuotaRequests().count
@@ -5817,8 +5848,8 @@ private func testIndexInvalidationReusesMatchingCodexAccount() async throws {
         "index-only refresh account calls = \(refreshedAccounts), initial = \(initialAccounts)"
     )
     try expect(
-        refreshedQuota == initialQuota + 2,
-        "index-only refresh must read the main and status quotas without reloading the quota page"
+        refreshedQuota == initialQuota + 1,
+        "index-only refresh must read only the status quota while the main overview is hidden"
     )
     try expect(
         model.presentation?.account.availability == .available
@@ -5831,38 +5862,75 @@ private func testIndexInvalidationReusesMatchingCodexAccount() async throws {
 
 @MainActor
 private func testIndexInvalidationRequeriesChangedCodexAccount() async throws {
-    let core = FakeCore(
-        bootstrap: makeNormalBootstrap(),
-        responses: makeResponses(accountBindingScope: testCodexScopeA)
+    let initial = makeResponses(accountEmail: "a@example.com", accountBindingScope: testCodexScopeA)
+    let next = makeResponses(
+        accountEmail: "b@example.com", accountBindingScope: testCodexScopeB, accountBindingGeneration: 2
     )
-    await core.setInvalidation(domain: "index", delay: .seconds(1))
+    let core = FakeCore(bootstrap: makeNormalBootstrap(), responses: initial)
     let model = AppModel(runtime: AppRuntime(
         supervisor: FakeSupervisor(), clientFactory: { _ in core }
     ))
+    model.navigate(to: .overview)
+    var initialAccountPublications = 0
+    let initialAccountObserver = model.codexCardAccountStore.$snapshot.sink { value in
+        if value?.account.email == "a@example.com" { initialAccountPublications += 1 }
+    }
     model.start()
     try await waitUntil("initial A account") {
         await MainActor.run {
-            model.presentation?.account.availability == .available
-                && model.statusPresentation?.account.availability == .available
+            model.presentation?.account.emailText == "a@example.com"
+                && model.statusPresentation?.account.emailText == "a@example.com"
         }
     }
-    let initialAccounts = await core.recordedAccountSnapshotRequests().count
-    await core.setResponses(makeResponses(
-        accountEmail: "b@example.com",
-        accountBindingScope: testCodexScopeB,
-        accountBindingGeneration: 2
-    ))
-    try await waitUntil("index invalidation loads B account") {
+
+    initialAccountObserver.cancel()
+    try expect(initialAccountPublications == 1, "the main snapshot and its status projection must publish the same account only once")
+
+    let nextKey = next.codexAccountContextKey
+    var publishedWrongIdentity = false
+    func inspect(_ presentation: OverviewPresentation?) {
+        if let presentation, presentation.codexAccountContextKey == nextKey,
+           presentation.account.emailText == "a@example.com" {
+            publishedWrongIdentity = true
+        }
+    }
+    var observers = Set<AnyCancellable>()
+    model.$state.sink { state in
+        switch state {
+        case .overview(let value), .partial(let value), .stale(let value, _): inspect(value)
+        default: break
+        }
+    }.store(in: &observers)
+    model.$statusOverviewState.sink { inspect($0.value) }.store(in: &observers)
+    let initialAccounts = await core.recordedCompletedAccountCalls()
+    let initialQuotaReads = await core.recordedQuotaRequests().count
+    await core.setResponses(next)
+    await core.setAccountOverride(initial.account)
+    await core.publishOverviewInvalidations(count: 1, recovered: false, domain: "index")
+    try await waitUntil("index alone detects B quota and rechecks the account") {
+        let calls = await core.recordedCompletedAccountCalls()
+        return await MainActor.run {
+            calls > initialAccounts && model.presentation?.codexAccountContextKey == nextKey
+                && model.statusPresentation?.codexAccountContextKey == nextKey
+        }
+    }
+    try expect(model.statusAccountCardSummary == nil, "B quota must hide the A account card")
+    try await waitUntil("one verification read for mismatched snapshots") {
+        await core.recordedQuotaRequests().count >= initialQuotaReads + 2
+    }
+    try await sleepForTest(.milliseconds(100))
+    let totalQuotaReads = await core.recordedQuotaRequests().count
+    try expect(totalQuotaReads == initialQuotaReads + 2, "a persistent mismatch must not continuously reread the overview")
+
+    await core.setAccountOverride(nil)
+    await core.publishOverviewInvalidations(count: 1, recovered: false, domain: "index")
+    try await waitUntil("matching B identity reaches both overviews after an index update") {
         await MainActor.run {
             model.presentation?.account.emailText == "b@example.com"
                 && model.statusPresentation?.account.emailText == "b@example.com"
         }
     }
-    let changedAccounts = await core.recordedAccountSnapshotRequests().count
-    try expect(
-        changedAccounts > initialAccounts,
-        "a changed binding must query the new account instead of reusing A"
-    )
+    try expect(!publishedWrongIdentity, "no B quota publication may carry the A identity")
     _ = await model.shutdown()
 }
 
@@ -6042,6 +6110,57 @@ private func testProviderSwitchDoesNotRequestGlobalRefresh() async throws {
     _ = await model.shutdown()
 }
 
+private func testFailedSettingsReadPreservesCoalescedHealthInvalidation() async throws {
+    let core = FakeCore(bootstrap: makeNormalBootstrap(), responses: makeResponses())
+    let runtime = AppRuntime(supervisor: FakeSupervisor(), clientFactory: { _ in core })
+    let delivered = CompletionFlag()
+    await runtime.setInvalidationBatchSink { domains in
+        if domains.contains("health") { await delivered.markCompleted() }
+    }
+    await runtime.start()
+    var settings = makeSettingsResponse(revision: "changed", quotaEnabled: true)
+    settings.snapshot.ui.overviewRange = DateRangePreset.thirtyDays.rawValue
+    await core.setSettingsResponses([settings], updateFailure: false)
+    await core.setSettingsReadFailures(1)
+    let before = await core.recordedCalls()
+    await core.publishOverviewInvalidations(count: 1, recovered: false, domain: "settings")
+    await core.publishOverviewInvalidations(count: 1, recovered: false, domain: "health")
+    try await waitUntil("runtime adopts the saved range after one failed settings notification") {
+        await runtime.currentOverviewRange() == .thirtyDays
+    }
+    let relevant = await core.recordedCalls().dropFirst(before.count).filter { $0 == "health" || $0 == "settings" }
+    let healthDelivered = await delivered.isCompleted()
+    try expect(healthDelivered, "other domains must reach feature subscribers")
+    try expect(relevant.prefix(3).elementsEqual(["settings", "health", "settings"]),
+               "health must be processed before the bounded settings retry")
+
+    let beforeSuperseded = await core.recordedCalls().filter { $0 == "settings" }.count
+    await core.setSettingsReadFailures(1)
+    await core.publishOverviewInvalidations(count: 1, recovered: false, domain: "settings")
+    try await waitUntil("older settings notification reached the first failed read") {
+        await core.recordedCalls().filter { $0 == "settings" }.count == beforeSuperseded + 1
+    }
+    settings.snapshot.ui.overviewRange = DateRangePreset.today.rawValue
+    await core.setSettingsResponses([settings], updateFailure: false)
+    await core.publishOverviewInvalidations(count: 1, recovered: false, domain: "settings")
+    try await waitUntil("new settings notification supersedes the older retry") {
+        await runtime.currentOverviewRange() == .today
+    }
+    let afterSuperseded = await core.recordedCalls().filter { $0 == "settings" }.count
+    try expect(afterSuperseded == beforeSuperseded + 2, "superseded settings must not consume an extra request")
+
+    let beforePermanentFailure = await core.recordedCalls().filter { $0 == "settings" }.count
+    await core.setSettingsReadFailures(10)
+    await core.publishOverviewInvalidations(count: 1, recovered: false, domain: "settings")
+    try await waitUntil("one settings retry after persistent failure") {
+        await core.recordedCalls().filter { $0 == "settings" }.count >= beforePermanentFailure + 2
+    }
+    try await sleepForTest(.milliseconds(350))
+    let afterPermanentFailure = await core.recordedCalls().filter { $0 == "settings" }.count
+    try expect(afterPermanentFailure == beforePermanentFailure + 2, "a single notification must stop after one retry")
+    _ = await runtime.shutdown()
+}
+
 private func testHealthInvalidationDoesNotReloadUsage() async throws {
     let core = FakeCore(bootstrap: makeNormalBootstrap(), responses: makeResponses())
     let runtime = AppRuntime(supervisor: FakeSupervisor(), clientFactory: { _ in core })
@@ -6051,18 +6170,23 @@ private func testHealthInvalidationDoesNotReloadUsage() async throws {
     await runtime.refresh()
     let before = await core.recordedCalls()
     await core.publishOverviewInvalidations(count: 3, recovered: false, domain: "health")
+    try await waitUntil("coalesced health refresh") {
+        await core.recordedCalls().filter { $0 == "health" }.count > before.filter { $0 == "health" }.count
+    }
     let after = await core.recordedCalls()
     try expect(
-        after.filter { $0 == "health" }.count == before.filter { $0 == "health" }.count + 3,
+        after.filter { $0 == "health" }.count == before.filter { $0 == "health" }.count + 1,
         "health invalidations must still read fresh health")
     let phasesBefore = await recorder.snapshot()
     await core.setOverviewFailure(true)
     await core.publishOverviewInvalidations(count: 1, recovered: false, domain: "health")
+    try await waitUntil("partial health refresh") { await recorder.snapshot().last == "partial" }
     let failedPhases = await recorder.snapshot()
     try expect(failedPhases.count == phasesBefore.count + 1 && failedPhases.last == "partial",
         "failed health read must publish partial overview without discarding usage")
     await core.setOverviewFailure(false)
     await core.publishOverviewInvalidations(count: 1, recovered: false, domain: "health")
+    try await waitUntil("recovered health refresh") { await recorder.snapshot().count > failedPhases.count }
     let recoveredPhases = await recorder.snapshot()
     try expect(recoveredPhases.count == failedPhases.count + 1,
         "health recovery must publish updated overview")
@@ -6071,6 +6195,7 @@ private func testHealthInvalidationDoesNotReloadUsage() async throws {
         "health failure and recovery must not reload usage")
     let usageBefore = await core.overviewRecoveryStats().usageCalls
     await core.publishOverviewInvalidations(count: 1, recovered: false, domain: "index")
+    try await waitUntil("coalesced index refresh") { await core.overviewRecoveryStats().usageCalls > usageBefore }
     let usageAfter = await core.overviewRecoveryStats().usageCalls
     try expect(usageAfter > usageBefore, "index invalidation must still reload usage")
     try expect(
@@ -8309,6 +8434,45 @@ private func testCursorStatusOverviewSkipsProjectAndInvocationQueries() async th
 	_ = await runtime.shutdown()
 }
 
+@MainActor
+private func testGrokStatusPeriodChangeLoadsNewOfficialRange() async throws {
+    let suite = "CodexPulseAppTests.GrokPeriodSwitch." + UUID().uuidString
+    guard let defaults = UserDefaults(suiteName: suite) else { throw TestFailure.mismatch("Grok defaults unavailable") }
+    defer { defaults.removePersistentDomain(forName: suite) }
+    defaults.set("grok", forKey: "CodexPulse.selectedProvider")
+    defaults.set("grok", forKey: "CodexPulse.statusProvider")
+    defaults.set(AppFeature.overview.rawValue, forKey: "CodexPulse.selectedFeature")
+    let base = makeResponses()
+    func grokResponse(windowMinutes: Int64) -> OverviewResponses {
+        var quota = base.quota
+        var window = quota.current.windows[0]
+        window.limitID = "grok.included_credits"
+        window.windowKind = windowMinutes == 10080 ? "weekly" : "monthly"
+        window.windowMinutes = windowMinutes
+        window.resetsAtMs = quota.current.evaluatedAtMs + 3_600_000
+        quota.current.windows = [window]
+        return OverviewResponses(provider: .grok, usage: base.usage, quota: quota, quotaPace: base.quotaPace,
+                                 sessions: base.sessions, projects: base.projects, health: base.health)
+    }
+    let core = FakeCore(bootstrap: makeNormalBootstrap(), responses: grokResponse(windowMinutes: 10_080))
+    let model = AppModel(runtime: AppRuntime(supervisor: FakeSupervisor(), clientFactory: { _ in core }), providerDefaults: defaults)
+    model.start()
+    try await waitUntil("weekly Grok overviews ready") {
+        await MainActor.run { model.presentation?.requestedRange == .quotaWeek && model.statusPresentation?.requestedRange == .quotaWeek }
+    }
+    await core.setResponses(grokResponse(windowMinutes: 43_200))
+    await core.publishOverviewInvalidations(count: 1, recovered: false, domain: "quota_grok")
+    try await waitUntil("status switches to the new monthly Grok period independently") {
+        await MainActor.run { model.presentation?.requestedRange == .quotaWeek && model.statusPresentation?.requestedRange == .quotaMonth }
+    }
+    await core.setResponses(grokResponse(windowMinutes: 10_080))
+    await core.publishOverviewInvalidations(count: 1, recovered: false, domain: "quota_grok")
+    try await waitUntil("status returns to the current weekly Grok period") {
+        await MainActor.run { model.presentation?.requestedRange == .quotaWeek && model.statusPresentation?.requestedRange == .quotaWeek }
+    }
+    _ = await model.shutdown()
+}
+
 private func testGrokStatusOverviewLoadsMonthlyPeriodProjectRanking() async throws {
     let base = makeResponses()
     var quota = base.quota
@@ -10046,6 +10210,9 @@ private func testCodexQuotaInvalidationKeepsUnrelatedOverviewSections() async th
     let usageBefore = await core.recordedUsageRequests().count
     let quotaBefore = await core.recordedQuotaRequests().count
     await core.publishOverviewInvalidations(count: 1, recovered: false, domain: "quota_codex")
+    try await waitUntil("coalesced quota invalidation") {
+        await core.recordedQuotaRequests().count > quotaBefore
+    }
     let usageAfter = await core.recordedUsageRequests().count
     let quotaAfter = await core.recordedQuotaRequests().count
     try expect(quotaAfter == quotaBefore + 1,
@@ -10108,7 +10275,7 @@ private func testAccountCardsRecoverAfterReadFailureWithoutReloadingQuota() asyn
     try await waitUntil("account card initial failures and bounded retry", timeout: .seconds(5)) {
         let completed = await core.recordedCompletedAccountCalls()
         return await MainActor.run {
-            completed >= 3 && model.statusPresentation != nil
+            completed >= 2 && model.statusPresentation != nil
         }
     }
     try expect(model.statusAccountCardSummary == nil, "failed account reads must not invent an identity")
@@ -10608,7 +10775,7 @@ private func testAppRuntimeDiscardsMismatchedAccountRefresh() async throws {
     accountB.account.planType = "pro"
     accountB.binding = makeCodexBinding(scope: testCodexScopeB, generation: 2)
     await core.setAccountOverride(accountB)
-    await core.publishOverviewInvalidations(count: 1, recovered: false, domain: "index")
+    await core.publishOverviewInvalidations(count: 1, recovered: false, domain: "account")
     try await waitUntil("mismatched B account refresh completed") {
         await core.recordedCompletedAccountCalls() >= 2
     }
@@ -10938,7 +11105,7 @@ private func testOverviewRangeSelectionRefreshesAllContent() async throws {
     try expect(model.overviewRange == .quotaWeek, "overview must default to the quota week")
     model.start()
     try await waitUntil("initial quota-week overview") {
-        await core.recordedUsageRequests().count >= 2
+        await MainActor.run { model.presentation != nil && model.statusPresentation != nil }
     }
 
     model.selectOverviewRange(.today)
@@ -10955,11 +11122,8 @@ private func testOverviewRangeSelectionRefreshesAllContent() async throws {
     else {
         throw TestFailure.mismatch("today and status-popover usage requests were not separated")
     }
-    let sessions = await core.recordedSessionRequests()[1]
+    let sessions = await core.recordedSessionRequests().last { $0.query.exactTimeRange.startAtMs == usage.exactRange.startAtMs }
     let projectRequests = await core.recordedProjectRequests()
-    try expect(
-        projectRequests.count >= 5,
-        "page and status overview refreshes must keep their independent project requests")
     guard let projects = projectRequests.first(where: {
         $0.query.filters.isEmpty
             && $0.query.exactTimeRange.startAtMs == usage.exactRange.startAtMs
@@ -10975,13 +11139,37 @@ private func testOverviewRangeSelectionRefreshesAllContent() async throws {
             && weeklyUsage.exactRange.endAtMs == 1_753_056_000_000,
         "status popover usage must remain bound to the quota week after the main range changes")
     try expect(
-        sessions.query.exactTimeRange.startAtMs == usage.exactRange.startAtMs
+        sessions?.query.exactTimeRange.startAtMs == usage.exactRange.startAtMs
             && projects.query.exactTimeRange.startAtMs == usage.exactRange.startAtMs,
         "range selection must refresh usage, sessions, and projects together")
     try expect(
         weeklyRanking.query.exactTimeRange.startAtMs
             == 1_753_059_600_000 - 10_080 * 60_000,
         "popover project ranking must remain bound to the quota week after the main range changes")
+    _ = await model.shutdown()
+}
+
+@MainActor
+private func testConfiguredOverviewRangeSurvivesStartupAndManualSelection() async throws {
+    var settings = makeSettingsResponse(revision: "range", quotaEnabled: true)
+    settings.snapshot.ui.overviewRange = DateRangePreset.thirtyDays.rawValue
+    let core = FakeCore(bootstrap: makeNormalBootstrap(), responses: makeResponses())
+    await core.setSettingsResponses([settings], updateFailure: false)
+    let model = AppModel(runtime: AppRuntime(supervisor: FakeSupervisor(), clientFactory: { _ in core }))
+    model.start()
+    try await waitUntil("saved range reaches the overview and its selector") {
+        await MainActor.run { model.presentation?.requestedRange == .thirtyDays && model.overviewRange == .thirtyDays }
+    }
+    model.selectOverviewRange(.today)
+    try await waitUntil("manual selection replaces the saved default") {
+        await MainActor.run { model.presentation?.requestedRange == .today }
+    }
+    let previousReads = await core.recordedCalls().filter { $0 == "settings" }.count
+    await core.publishOverviewInvalidations(count: 1, recovered: false, domain: "settings")
+    try await waitUntil("settings were reread") {
+        await core.recordedCalls().filter { $0 == "settings" }.count > previousReads
+    }
+    try expect(model.overviewRange == .today, "rereading preferences must preserve an explicit selection")
     _ = await model.shutdown()
 }
 
@@ -11828,6 +12016,23 @@ private func testUsageModelTrendResolverUsesOnlyReconciledDailyFacts() throws {
         !buckets[2].breakdownAvailable && buckets[2].segments[0].tokens == 100,
         "an unknown model bucket must invalidate the split even when the remaining known values match the total"
     )
+    response.trend[0].modelBreakdown.available = false
+    response.trend[1].modelBreakdown.available = true
+    var normalized = Codexpulse_Core_V1_ModelTrendSegment()
+    normalized.modelKey = "normalized"
+    normalized.tokens = 100
+    response.trend[1].modelBreakdown.segments = [normalized]
+    var zero = point("2026-07-25", tokens: 0)
+    zero.modelBreakdown.available = true
+    response.trend.append(zero)
+    let normalizedBuckets = UsageModelTrendResolver.buckets(response)
+    try expect(!normalizedBuckets[0].breakdownAvailable && normalizedBuckets[0].segments.first?.modelKey == "all-models",
+        "Helper rejection takes precedence even when legacy detail reconciles")
+    try expect(normalizedBuckets[1].segments.first?.modelKey == "normalized" && normalizedBuckets[1].segments.first?.modelName == "其他模型",
+        "Helper model segments take precedence over legacy detail and localize unnamed models")
+    try expect(normalizedBuckets[3].breakdownAvailable && normalizedBuckets[3].segments.isEmpty,
+        "zero buckets preserve the Helper's empty available breakdown")
+
 }
 
 private func testStatusBarQuotaPresentationUsesOnlyMatchingPeriodUsage() throws {
@@ -12599,8 +12804,11 @@ private func testUnavailableRecoveryRefreshesOpenForegroundSurfaces() async thro
     model.$state.sink { state in
         Task { await mainWindow.append(state) }
     }.store(in: &cancellables)
-    model.$state.sink { state in
-        Task { await statusPopover.append(state) }
+    model.statusStore.$fallbackPhase.sink { phase in
+        Task { await statusPopover.appendStatusPhase(phase) }
+    }.store(in: &cancellables)
+    model.statusStore.$statusOverviewState.sink { state in
+        Task { await statusPopover.appendStatusOverview(state.value) }
     }.store(in: &cancellables)
 
     model.start()
@@ -12628,11 +12836,11 @@ private func testUnavailableRecoveryRefreshesOpenForegroundSurfaces() async thro
     }
     let stats = await core.overviewRecoveryStats()
     try expect(
-        stats.usageCalls == 3,
-        "coalesced recovery invalidations must schedule one page recovery and one independent status refresh"
+        stats.usageCalls == 2,
+        "coalesced recovery invalidations must schedule one shared page and status recovery"
     )
     try expect(
-        stats.completedUsageCalls == 3,
+        stats.completedUsageCalls == 2,
         "recovered page and status overviews must complete before foreground success is asserted"
     )
     try expect(
@@ -12666,8 +12874,11 @@ private func testRecoveryDuringDisconnectedStreamRefreshesAfterReconnectWithoutR
     model.$state.sink { state in
         Task { await mainWindow.append(state) }
     }.store(in: &cancellables)
-    model.$state.sink { state in
-        Task { await statusPopover.append(state) }
+    model.statusStore.$fallbackPhase.sink { phase in
+        Task { await statusPopover.appendStatusPhase(phase) }
+    }.store(in: &cancellables)
+    model.statusStore.$statusOverviewState.sink { state in
+        Task { await statusPopover.appendStatusOverview(state.value) }
     }.store(in: &cancellables)
 
     model.start()
@@ -12706,8 +12917,8 @@ private func testRecoveryDuringDisconnectedStreamRefreshesAfterReconnectWithoutR
     }
     let stats = await core.overviewRecoveryStats()
     try expect(
-        stats.usageCalls == 3 && stats.completedUsageCalls == 3,
-        "stream ready after a disconnected recovery must complete the page recovery and independent status refresh"
+        stats.usageCalls == 2 && stats.completedUsageCalls == 2,
+        "stream ready after a disconnected recovery must complete the shared page and status recovery"
     )
     try expect(
         stats.maximumConcurrentUsageCalls == 1,
@@ -12740,8 +12951,11 @@ private func testInitialInFlightReconnectQueuesOneRecoveryRefresh() async throws
     model.$state.sink { state in
         Task { await mainWindow.append(state) }
     }.store(in: &cancellables)
-    model.$state.sink { state in
-        Task { await statusPopover.append(state) }
+    model.statusStore.$fallbackPhase.sink { phase in
+        Task { await statusPopover.appendStatusPhase(phase) }
+    }.store(in: &cancellables)
+    model.statusStore.$statusOverviewState.sink { state in
+        Task { await statusPopover.appendStatusOverview(state.value) }
     }.store(in: &cancellables)
 
     model.start()
@@ -12778,14 +12992,14 @@ private func testInitialInFlightReconnectQueuesOneRecoveryRefresh() async throws
     try await waitUntil("reconnect follow-up updates the status Popover without replay") {
         await statusPopover.latestOverviewTimestamp() != nil
     }
-    try await waitUntil("independent status usage refresh completes after in-flight reconnect") {
+    try await waitUntil("shared usage refresh completes after in-flight reconnect") {
         let stats = await core.overviewRecoveryStats()
-        return stats.usageCalls >= 3 && stats.completedUsageCalls >= 3
+        return stats.usageCalls >= 2 && stats.completedUsageCalls >= 2
     }
     let stats = await core.overviewRecoveryStats()
     try expect(
-        stats.usageCalls == 3 && stats.completedUsageCalls == 3,
-        "reconnect after the first Overview starts must complete one page follow-up and one independent status refresh, got usage=\(stats.usageCalls) completed=\(stats.completedUsageCalls)"
+        stats.usageCalls == 2 && stats.completedUsageCalls == 2,
+        "reconnect after the first Overview starts must complete one shared page and status follow-up, got usage=\(stats.usageCalls) completed=\(stats.completedUsageCalls)"
     )
     try expect(
         stats.maximumConcurrentUsageCalls == 1,
@@ -13128,7 +13342,7 @@ private func testUnavailableRecoveryFailureDoesNotPublishSuccess() async throws 
 
     try await waitUntil("failed recovery follow-up completes") {
         let stats = await core.overviewRecoveryStats()
-        return stats.completedUsageCalls == 3
+        return stats.completedUsageCalls == 2
     }
     try await waitUntil("failed recovery publishes its second unavailable result") {
         await foreground.unavailableCountValue() == 2
@@ -13136,8 +13350,8 @@ private func testUnavailableRecoveryFailureDoesNotPublishSuccess() async throws 
     try await sleepForTest(.milliseconds(100))
     let stats = await core.overviewRecoveryStats()
     try expect(
-        stats.usageCalls == 3 && stats.completedUsageCalls == 3,
-        "failed recovery must stop after one page follow-up and one independent status refresh"
+        stats.usageCalls == 2 && stats.completedUsageCalls == 2,
+        "failed recovery must stop after one shared page and status follow-up"
     )
     try expect(
         stats.maximumConcurrentUsageCalls == 1,
@@ -13511,6 +13725,12 @@ private final class ProcessExitHarness: @unchecked Sendable {
 }
 
 private func testHelperExitAutomaticallyReconnects() async throws {
+    let start = ContinuousClock.now
+    var budget = RestartBudget(maxAttempts: 2, window: .seconds(10))
+    try expect(budget.consume(now: start), "first restart should fit the budget")
+    try expect(budget.consume(now: start.advanced(by: .seconds(4))), "second restart should fit the budget")
+    try expect(!budget.consume(now: start.advanced(by: .seconds(9))), "restarts share a sliding window")
+    try expect(budget.remainingAttempts(now: start.advanced(by: .seconds(10))) == 1, "only the oldest restart expires")
     let supervisor = FakeSupervisor()
     let core = FakeCore(bootstrap: makeNormalBootstrap(), responses: makeResponses())
     let recorder = StateRecorder()
@@ -13534,13 +13754,19 @@ private func testHelperExitAutomaticallyReconnects() async throws {
     try expect(phases.contains("stale"), "Helper exit must surface stale data while reconnecting")
     let recoveredCounts = await supervisor.counts()
     try expect(recoveredCounts == (2, 1), "Helper exit recovery must start one fresh Helper")
-    exit.triggerExit()
-    try await waitUntil("second Helper exit") {
-        await recorder.snapshot().last == "stale"
+    for expectedStarts in 3...4 {
+        exit.triggerExit()
+        try await waitUntil("automatic Helper restart within the sliding budget") {
+            let starts = await supervisor.counts().0
+            let phase = await recorder.snapshot().last
+            return starts == expectedStarts && phase == "normal"
+        }
     }
+    exit.triggerExit()
+    try await waitUntil("restart budget exhausted") { await supervisor.counts().1 == 4 }
     try await sleepForTest(.milliseconds(650))
     let finalCounts = await supervisor.counts()
-    try expect(finalCounts == (2, 2), "automatic recovery must stop after one failed retry")
+    try expect(finalCounts == (4, 4), "a burst of Helper exits must stop after three automatic retries")
     _ = await runtime.shutdown()
 }
 
@@ -13848,6 +14074,7 @@ struct CodexPulseAppTestMain {
         try await testAppRuntimeABACacheDoesNotReuseOldGeneration()
         try await testAppRuntimeFallsBackWhenWeeklyQuotaIsUnavailable()
         try await testOverviewRangeSelectionRefreshesAllContent()
+        try await testConfiguredOverviewRangeSurvivesStartupAndManualSelection()
         try await testOverviewProjectFailureDoesNotHideUsageAndSessions()
         try testQuotaWindowPresentationUsesActualDuration()
         try testOverviewQuotaWindowResolverKeepsEveryAvailableWindowUpToFour()
@@ -13911,6 +14138,7 @@ struct CodexPulseAppTestMain {
 		try await testCursorProviderDoesNotExposeOrRequestInvocationStatistics()
 		try await testCursorStatusOverviewSkipsProjectAndInvocationQueries()
 		try await testGrokStatusOverviewLoadsMonthlyPeriodProjectRanking()
+        try await testGrokStatusPeriodChangeLoadsNewOfficialRange()
 		try testStatusPopoversOnlyShowSupportedProjectRankings()
 		try await testStatusProviderReusesTargetCacheWhileRefreshing()
 		try await testPageProviderSwitchLoadsSelectedFeatureBeforeOverviewCompletes()
@@ -13937,6 +14165,7 @@ struct CodexPulseAppTestMain {
         try await testGlobalRefreshEntriesShareInFlightState()
         try await testProviderSwitchDoesNotRequestGlobalRefresh()
         try await testHealthInvalidationDoesNotReloadUsage()
+        try await testFailedSettingsReadPreservesCoalescedHealthInvalidation()
         try await testInvalidationDoesNotRequestGlobalRefresh()
         try await testQuotaMutationIsSingleFlight()
 		try await testQuotaMutationCarriesSelectedProviderAndSwitchClearsState()

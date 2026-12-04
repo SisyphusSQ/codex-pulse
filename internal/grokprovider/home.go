@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/SisyphusSQ/codex-pulse/internal/providercontrol"
 )
 
 var ErrCollector = errors.New("grok provider collector is unavailable")
@@ -15,9 +17,6 @@ const (
 	SourceUpdates       = "grok.updates"
 	SourceSessionSearch = "grok.session_search"
 	SourceBilling       = "grok.billing"
-
-	envTestHome = "CODEX_PULSE_GROK_HOME"
-	envHome     = "GROK_HOME"
 
 	DefaultBillingBaseURL = "https://cli-chat-proxy.grok.com/v1"
 	envBillingBaseURL     = "GROK_CLI_CHAT_PROXY_BASE_URL"
@@ -32,10 +31,19 @@ type Config struct {
 	Now            func() time.Time
 }
 
-func DefaultConfig() (Config, error) {
-	home, err := resolveHome()
+// ResolveRoot 返回 Grok 数据根目录，复用 providercontrol 规范解析。
+func ResolveRoot() (string, error) {
+	home, _, err := providercontrol.ResolveGrokPaths()
 	if err != nil {
-		return Config{}, err
+		return "", ErrCollector
+	}
+	return home, nil
+}
+
+func DefaultConfig() (Config, error) {
+	home, sessionsRoot, err := providercontrol.ResolveGrokPaths()
+	if err != nil {
+		return Config{}, ErrCollector
 	}
 	billing := strings.TrimSpace(os.Getenv(envBillingBaseURL))
 	if billing == "" {
@@ -43,30 +51,10 @@ func DefaultConfig() (Config, error) {
 	}
 	return Config{
 		Home:           home,
-		SessionsRoot:   filepath.Join(home, "sessions"),
+		SessionsRoot:   sessionsRoot,
 		AuthPath:       filepath.Join(home, "auth.json"),
 		BillingBaseURL: billing,
 		MinimumRefresh: 15 * time.Second,
 		Now:            time.Now,
 	}, nil
-}
-
-func resolveHome() (string, error) {
-	if override := strings.TrimSpace(os.Getenv(envTestHome)); override != "" {
-		if !filepath.IsAbs(override) {
-			return "", ErrCollector
-		}
-		return filepath.Clean(override), nil
-	}
-	if value := strings.TrimSpace(os.Getenv(envHome)); value != "" {
-		if !filepath.IsAbs(value) {
-			return "", ErrCollector
-		}
-		return filepath.Clean(value), nil
-	}
-	userHome, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(userHome, ".grok"), nil
 }

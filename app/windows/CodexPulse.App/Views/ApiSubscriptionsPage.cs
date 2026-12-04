@@ -24,7 +24,7 @@ internal sealed class ApiSubscriptionsPage:FeaturePage
         currency.Header=L.Text("DeepSeek 图表币种","DeepSeek chart currency");currency.SelectionChanged+=(_,_)=>{if(!rendering && currency.SelectedItem is string value){selectedCurrency=value;Render();}};
         selectors.Children.Add(period);selectors.Children.Add(currency);selectorHost=new ScrollViewer{Content=selectors,HorizontalScrollBarVisibility=ScrollBarVisibility.Auto,VerticalScrollBarVisibility=ScrollBarVisibility.Disabled};Body.Children.Add(selectorHost);Body.Children.Add(content);controller.Changed+=Changed;Render();
     }
-    public override bool DependsOn(string domain)=>domain is "api_subscriptions" or "api_credentials";
+    public override bool DependsOn(string domain)=>domain is "api_subscriptions" or "api_credentials" or "settings" or "quota";
     public override async Task LoadAsync(bool force=false){await controller.ReloadAsync();if(!disposed)Render();}
     private void Changed()=>Host.Dispatch(Render);
     private void Render()

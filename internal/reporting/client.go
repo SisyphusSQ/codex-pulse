@@ -133,6 +133,12 @@ func (c *Client) requestMethod(ctx context.Context, method, path, credential str
 	if response.StatusCode == 429 || response.StatusCode >= 500 {
 		return ErrTransport
 	}
+	if response.StatusCode == http.StatusUpgradeRequired {
+		return ErrProtocol
+	}
+	if path == "/api/v1/batches" && (response.StatusCode == http.StatusBadRequest || response.StatusCode == http.StatusConflict || response.StatusCode == http.StatusRequestEntityTooLarge) {
+		return ErrBatchRejected
+	}
 	if response.StatusCode != http.StatusOK {
 		return ErrProtocol
 	}

@@ -12,9 +12,9 @@ internal static class ApiSubscriptionTests
         public APISubscriptionsCurrentResponse Data=new(){DeepSeek=new(){Status=new(){State="current"},Balance=new(){IsAvailable=true}},OpenCodeGo=new(){Status=new(){State="stale",FailureCode="rate_limit"}}};
         public UpdateAPICredentialRequest? Request;
         public int Writes,Reads;
-        public bool LoseResponse;
+        public bool LoseResponse,FailStatus;
         public Func<Task<APISubscriptionsCurrentResponse>>? Read;
-        public override AsyncUnaryCall<APICredentialStatusResponse> APICredentialStatusAsync(APICredentialStatusRequest request,CallOptions options)=>Reply(Task.FromResult(StatusValue.Clone()));
+        public override AsyncUnaryCall<APICredentialStatusResponse> APICredentialStatusAsync(APICredentialStatusRequest request,CallOptions options)=>Reply(FailStatus?Task.FromException<APICredentialStatusResponse>(new IOException("disconnected")):Task.FromResult(StatusValue.Clone()));
         public override AsyncUnaryCall<APISubscriptionsCurrentResponse> APISubscriptionsCurrentAsync(APISubscriptionsCurrentRequest request,CallOptions options){Reads++;return Reply(Read?.Invoke()??Task.FromResult(Data.Clone()));}
         public override AsyncUnaryCall<APICredentialStatusResponse> UpdateAPICredentialAsync(UpdateAPICredentialRequest request,CallOptions options)
         {
@@ -25,21 +25,20 @@ internal static class ApiSubscriptionTests
     }
     public static async Task Run()
     {
-        var peer=new Peer();var context=new QueryContext("codex",new(2026,10,29),new(2026,10,30),"Asia/Shanghai",1);var restarts=0;
-        using var controller=new ApiSubscriptionsController(new(()=>peer),()=>context,()=>{Require(peer.Request?.ActionCase==UpdateAPICredentialRequest.ActionOneofCase.None,"credential mutation request drops its secret before restarting the Helper");restarts++;return Task.FromResult(true);});
+        var peer=new Peer();var context=new QueryContext("codex",new(2026,10,29),new(2026,10,30),"Asia/Shanghai",1);
+        using var controller=new ApiSubscriptionsController(new(()=>peer),()=>context);
         await controller.ReloadAsync();Require(controller.Current.State.Kind==LoadKind.Partial && controller.Current.State.Value?.DeepSeek.Status.State=="current","one API source failure preserves the other source's successful value");
         var bytes=System.Text.Encoding.UTF8.GetBytes("synthetic-key");await controller.UpdateAsync("deepseek",bytes);
-        Require(bytes.All(value=>value==0) && controller.Action==ApiCredentialAction.Applied && restarts==1 && controller.Credentials.State.Value?.DeepSeekConfigured==true,"saving zeroes the caller buffer and converges after restart plus authoritative status readback");
+        Require(bytes.All(value=>value==0) && peer.Request?.ActionCase==UpdateAPICredentialRequest.ActionOneofCase.None && controller.Action==ApiCredentialAction.Applied && controller.Credentials.State.Value?.DeepSeekConfigured==true && controller.Current.State.Value is not null,"saving zeroes caller and request secrets and converges via same-connection hot reload without restarting Helper");
         peer.LoseResponse=true;var writes=peer.Writes;await controller.UpdateAsync("deepseek",System.Text.Encoding.UTF8.GetBytes("replacement"));
         Require(controller.Action==ApiCredentialAction.Unknown && peer.Writes==writes+1,"an already-configured flag cannot confirm an unknown replacement key and the mutation is not replayed");
-        await controller.UpdateAsync("deepseek",[],true);Require(controller.Action==ApiCredentialAction.ReadbackConfirmed && controller.Credentials.State.Value?.DeepSeekConfigured==false,"an absent key after restart confirms an unknown deletion without replay");
+        await controller.UpdateAsync("deepseek",[],true);Require(controller.Action==ApiCredentialAction.ReadbackConfirmed && controller.Credentials.State.Value?.DeepSeekConfigured==false,"an absent key on live readback confirms an unknown deletion without replay");
         peer.LoseResponse=false;var old=new TaskCompletionSource<APISubscriptionsCurrentResponse>(TaskCreationOptions.RunContinuationsAsynchronously);peer.Read=()=>old.Task;var loading=controller.ReloadAsync();peer.Read=null;
         await controller.UpdateAsync("opencode_go",System.Text.Encoding.UTF8.GetBytes("new-generation"));old.SetResult(new(){DeepSeek=new(){Status=new(){State="stale"}}});await loading;
-        Require(controller.Current.State.Value?.DeepSeek.Status.State=="current","a late response for the previous credential generation cannot overwrite post-restart data");
-        using var failed=new ApiSubscriptionsController(new(()=>peer),()=>context,()=>Task.FromResult(false));await failed.ReloadAsync();var reads=peer.Reads;
-        await failed.UpdateAsync("deepseek",System.Text.Encoding.UTF8.GetBytes("pending-restart"));await failed.ReloadAsync();
-        Require(failed.Action==ApiCredentialAction.RestartRequired && failed.Current.State.Value is null && peer.Reads==reads,"uncertain Helper restart hides all old-generation data and prevents queries against the old sampler");
-        failed.ResetConnection();await failed.ReloadAsync();Require(failed.Current.State.Value is not null,"explicit successful reconnection reopens independent API queries");
+        Require(controller.Current.State.Value?.DeepSeek.Status.State=="current","a late response for the previous credential generation cannot overwrite post-update data");
+        peer.FailStatus=true;await controller.UpdateAsync("deepseek",System.Text.Encoding.UTF8.GetBytes("readback-failure"));
+        Require(controller.Action==ApiCredentialAction.Unavailable && controller.Current.State.Value is null,"failed readback after credential update hides old-generation data and reports unavailable without forcing Helper restart");
+        peer.FailStatus=false;await controller.ReloadAsync();Require(controller.Current.State.Value is not null,"subsequent live reload recovers without requiring a Helper restart");
         var l=new Localization();l.Set("en-US");var calendar=new APISubscriptionActivityCalendar{ReportingTimeZone="Asia/Shanghai"};
         calendar.Days.Add(new APISubscriptionActivityDay{DateKey="2026-10-27"});
         var zero=new APISubscriptionActivityDay{DateKey="2026-10-28",OpenCodeGo=new(){SampleCount=1,MaxFiveHourUsedPercent=0,LatestFiveHourRemainingPercent=100}};zero.DeepSeek.Add(new DeepSeekDailyActivity{Currency="USD",SampleCount=1,TotalConsumed="0",TotalRecharged="0"});calendar.Days.Add(zero);

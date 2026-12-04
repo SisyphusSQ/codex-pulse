@@ -110,7 +110,7 @@ struct RootView: View {
         .frame(minWidth: 820, minHeight: 560)
         .id(model.localization.preference.rawValue)
         .environment(\.locale, model.localization.locale)
-        .onChange(of: model.selectedFeature) { _, next in
+        .onChange(of: model.selectedFeature) { [weak model] _, next in
             Task { @MainActor [weak model] in
                 await Task.yield()
                 guard model?.selectedFeature == next else { return }
@@ -310,51 +310,27 @@ struct OverviewStateView: View {
 
     @ViewBuilder
     private func overviewContent(_ overview: OverviewPresentation) -> some View {
-        switch model.selectedProvider {
-        case .cursor, .grok, .dsh, .agy:
-            if let provider = model.selectedProvider {
-                CursorOverviewContentView(
-                    provider: provider,
-                    overview: overview,
-                    selectedRange: model.overviewRange,
-                    onSelectRange: model.selectOverviewRange,
-                    onNavigate: onNavigate,
-                    onSelectProject: { projectKey in
-                        model.projectOptions.range = model.overviewRange
-                        model.projectOptions.exactRange = overview.contentRange
-                        model.navigate(to: .projects)
-                        model.selectProject(projectKey)
-                    },
-                    onSelectSession: { sessionID in
-                        model.sessionOptions.range = model.overviewRange
-                        model.sessionOptions.exactRange = overview.contentRange
-                        model.navigate(to: .sessions)
-                        model.selectSession(sessionID)
-                    },
-                    localization: model.localization
-                )
-            }
-        case .codex, .none:
-            OverviewContentView(
-                overview: overview,
-                selectedRange: model.overviewRange,
-                onSelectRange: model.selectOverviewRange,
-                onNavigate: onNavigate,
-                onSelectProject: { projectKey in
-                    model.projectOptions.range = model.overviewRange
-                    model.projectOptions.exactRange = overview.contentRange
-                    model.navigate(to: .projects)
-                    model.selectProject(projectKey)
-                },
-                onSelectSession: { sessionID in
-                    model.sessionOptions.range = model.overviewRange
-                    model.sessionOptions.exactRange = overview.contentRange
-                    model.navigate(to: .sessions)
-                    model.selectSession(sessionID)
-                },
-                localization: model.localization
-            )
-        }
+        let provider = model.selectedProvider ?? overview.provider
+        OverviewContentView(
+            provider: provider,
+            overview: overview,
+            selectedRange: model.overviewRange,
+            onSelectRange: model.selectOverviewRange,
+            onNavigate: onNavigate,
+            onSelectProject: { projectKey in
+                model.projectOptions.range = model.overviewRange
+                model.projectOptions.exactRange = overview.contentRange
+                model.navigate(to: .projects)
+                model.selectProject(projectKey)
+            },
+            onSelectSession: { sessionID in
+                model.sessionOptions.range = model.overviewRange
+                model.sessionOptions.exactRange = overview.contentRange
+                model.navigate(to: .sessions)
+                model.selectSession(sessionID)
+            },
+            localization: model.localization
+        )
     }
 
     private func loading(_ text: String) -> some View {
@@ -369,7 +345,7 @@ struct OverviewStateView: View {
     }
 }
 
-private struct CursorOverviewContentView: View {
+private struct OverviewContentView: View {
 	let provider: AgentProvider
 	let overview: OverviewPresentation
 	let selectedRange: DateRangePreset
@@ -388,47 +364,50 @@ private struct CursorOverviewContentView: View {
 		}
 	}
 
-	var body: some View {
-		let summary = CursorOverviewSummaryPresentation(overview)
-		GeometryReader { geometry in
-			ScrollView {
-				LazyVStack(alignment: .leading, spacing: 16) {
-					pageHeader
-					if officialPeriodFellBack {
-						monthlyQuotaFallbackNotice
-					}
-					if summary.showsRecentActivityFallback || summary.usesLastKnownTodayData {
-						activityNotice(summary)
-					}
-					switch provider {
-					case .agy:
-						agyQuotaStatusStrip
-					case .dsh:
-						EmptyView()
-					case .cursor, .grok, .codex:
-						cursorQuotaStatusStrip
-					}
-					tokenActivitySection
-					consumptionSection(summary)
-					modelSection(summary, fillsProposedHeight: false)
-					activityAndSessionsSection(availableWidth: geometry.size.width - 48)
-					if provider.supportsInvocationStatistics {
-						OverviewInvocationProfileCard(
-							profile: overview.invocationProfile,
-							rangeLabel: overview.usageRangeLabel,
-							localization: localization,
-							showsSkillActivity: false,
-							showsAIEditActivity: provider == .cursor
-						)
-						.accessibilityIdentifier("cursor.overview.invocations")
-					}
-				}
-				.padding(24)
-				.frame(maxWidth: .infinity, alignment: .leading)
-			}
-		}
-		.accessibilityIdentifier("page.overview.\(provider.rawValue)")
-	}
+    var body: some View {
+        GeometryReader { geometry in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 16) {
+                    if provider == .codex {
+                        codexHeader
+                        if overview.fellBackFromQuotaWeek { fallbackNotice }
+                        quotaStatusStrip
+                    } else {
+                        providerHeader
+                        if officialPeriodFellBack { monthlyQuotaFallbackNotice }
+                        let summary = CursorOverviewSummaryPresentation(overview)
+                        if summary.showsRecentActivityFallback || summary.usesLastKnownTodayData {
+                            activityNotice(summary)
+                        }
+                        if provider == .agy { agyQuotaStatusStrip }
+                        if provider.usesOfficialPeriodRing { cursorQuotaStatusStrip }
+                    }
+                    tokenActivitySection
+                    if provider == .codex {
+                        consumptionSection
+                    } else {
+                        let summary = CursorOverviewSummaryPresentation(overview)
+                        consumptionSection(summary)
+                        modelSection(summary, fillsProposedHeight: false)
+                    }
+                    activityAndSessionsSection(availableWidth: geometry.size.width - 48)
+                    if provider.supportsInvocationStatistics {
+                        OverviewInvocationProfileCard(
+                            profile: overview.invocationProfile,
+                            rangeLabel: overview.usageRangeLabel,
+                            localization: localization,
+                            showsSkillActivity: provider == .codex,
+                            showsAIEditActivity: provider == .cursor
+                        )
+                        .accessibilityIdentifier(provider == .codex ? "overview.invocation-profile" : "cursor.overview.invocations")
+                    }
+                }
+                .padding(24)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .accessibilityIdentifier(provider == .codex ? "page.overview" : "page.overview.\(provider.rawValue)")
+    }
 
 	private var officialPeriodFellBack: Bool {
 		switch overview.requestedRange {
@@ -454,7 +433,7 @@ private struct CursorOverviewContentView: View {
 		.background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 9))
 	}
 
-	private var pageHeader: some View {
+	private var providerHeader: some View {
 		HStack(alignment: .center, spacing: 20) {
 			VStack(alignment: .leading, spacing: 4) {
 				Text("\(provider.title) 概览").font(.largeTitle.bold())
@@ -513,7 +492,7 @@ private struct CursorOverviewContentView: View {
 	}
 
 	private var agyQuotaStatusStrip: some View {
-		let pools = AGYQuotaPoolResolver.groupPools(overview.quotaWindows)
+		let pools = AGYQuotaPoolResolver.groupPools(overview.quotaWindows, displayPools: overview.quotaDisplayPools)
 		return VStack(alignment: .leading, spacing: 12) {
 			HStack(spacing: 12) {
 				Label("多池额度状态", systemImage: "gauge.with.dots.needle.67percent")
@@ -572,7 +551,7 @@ private struct CursorOverviewContentView: View {
 			resetRemainingMS: window.resetRemainingMS
 		)
 		let progress = QuotaProgressPresentation(
-			remainingPercent: window.remainingPercent,
+			remainingPercent: window.isExpired ? nil : window.displayRemainingPercent,
 			localization: localization
 		)
 		return VStack(alignment: .leading, spacing: 4) {
@@ -616,7 +595,7 @@ private struct CursorOverviewContentView: View {
 						resetRemainingMS: window.resetRemainingMS
 					)
 					let progress = QuotaProgressPresentation(
-						usedPercent: window.usedPercent,
+						remainingPercent: window.isExpired ? nil : window.displayRemainingPercent,
 						localization: localization
 					)
 					if index > 0 { Divider().frame(height: 64) }
@@ -624,7 +603,7 @@ private struct CursorOverviewContentView: View {
 						HStack(spacing: 8) {
 							Text(window.title).font(.subheadline.weight(.medium))
 							Spacer(minLength: 10)
-							Text("已使用")
+							Text("剩余")
 								.font(.caption)
 								.foregroundStyle(.secondary)
 							Text(progress.percentText)
@@ -634,7 +613,7 @@ private struct CursorOverviewContentView: View {
 						}
 						ProgressView(value: progress.fraction)
 							.tint(quotaLevelColor(progress.level))
-							.accessibilityLabel(localization.textValue("已使用"))
+							.accessibilityLabel(localization.textValue("剩余"))
 							.accessibilityValue(progress.accessibilityValue)
 						Text(reset.compactText)
 							.font(.caption)
@@ -676,53 +655,17 @@ private struct CursorOverviewContentView: View {
 					usageSummary(summary)
 						.fixedSize(horizontal: false, vertical: true)
 					Divider()
-					CursorOverviewTrendChart(overview: overview, selectedRange: selectedRange, localization: localization)
+					OverviewTrendChart(overview: overview, selectedRange: selectedRange, localization: localization)
+                        .accessibilityIdentifier("cursor.overview.trend")
 				}
 				.frame(maxWidth: .infinity, alignment: .leading)
 				Divider()
 				projectBreakdown
+                    .accessibilityIdentifier("cursor.overview.projects")
 					.frame(minWidth: 220, idealWidth: 270, maxWidth: 310)
 			}
 		}
 		.accessibilityIdentifier("cursor.overview.range")
-	}
-
-	private var tokenActivitySection: some View {
-		OverviewTokenActivityCard(
-            activity: overview.tokenActivity,
-            localization: localization,
-            partialNotice: localization.textValue("仅展示当前已采集数据")
-        ).equatable()
-		.accessibilityIdentifier("cursor.overview.token-activity")
-	}
-
-	@ViewBuilder
-	private func activityAndSessionsSection(availableWidth: CGFloat) -> some View {
-		if availableWidth >= 560 + 320 + 16 {
-			HStack(alignment: .top, spacing: 16) {
-				activityDistributionCard(fillsProposedHeight: true)
-					.frame(minWidth: 560)
-					.frame(maxHeight: .infinity, alignment: .top)
-				recentSessionsSection(fillsProposedHeight: true)
-					.frame(minWidth: 320, idealWidth: 360, maxWidth: 420)
-					.frame(maxHeight: .infinity, alignment: .top)
-			}
-		} else {
-			VStack(alignment: .leading, spacing: 16) {
-				activityDistributionCard(fillsProposedHeight: false)
-				recentSessionsSection(fillsProposedHeight: false)
-			}
-		}
-	}
-
-	private func activityDistributionCard(fillsProposedHeight: Bool) -> some View {
-		OverviewActivityCard(
-			activity: overview.activityDistribution,
-			rangeLabel: overview.usageRangeLabel,
-			fillsProposedHeight: fillsProposedHeight,
-			localization: localization
-		)
-		.accessibilityIdentifier("cursor.overview.activity-distribution")
 	}
 
 	private func modelSection(
@@ -892,12 +835,7 @@ private struct CursorOverviewContentView: View {
 	}
 
 	private var agyCacheHitRateText: String? {
-		guard case .known(let input, _) = overview.tokenBreakdown.input,
-		      case .known(let cached, _) = overview.tokenBreakdown.cachedInput,
-		      input > 0, cached >= 0
-		else { return nil }
-		let pct = min(max(Double(cached) / Double(input) * 100, 0), 100)
-		return localization.percent(pct, fractionDigits: 1)
+		overview.cacheHitRate.map { localization.percent($0, fractionDigits: 1) }
 	}
 
 	private func cursorPoolCostMetric(
@@ -946,65 +884,9 @@ private struct CursorOverviewContentView: View {
 		.accessibilityElement(children: .combine)
 	}
 
-	private var projectBreakdown: some View {
-		VStack(alignment: .leading, spacing: 12) {
-			HStack {
-				Text("项目归属").font(.subheadline.weight(.semibold))
-				Spacer()
-				Button("全部项目") { onNavigate(.projects) }.buttonStyle(.link)
-			}
-			if !overview.projectsAvailable {
-				Text("项目数据暂时不可用。").foregroundStyle(.secondary)
-			} else if overview.projects.isEmpty {
-				Text("当前范围没有项目活动。").foregroundStyle(.secondary)
-			} else {
-				ForEach(Array(overview.projects.enumerated()), id: \.element.id) { index, project in
-					if project.isOther {
-						projectBreakdownRow(project, rank: index + 1)
-					} else {
-						Button { onSelectProject(project.id) } label: {
-							projectBreakdownRow(project, rank: index + 1)
-						}
-						.buttonStyle(.plain)
-					}
-				}
-			}
-		}
-		.accessibilityIdentifier("cursor.overview.projects")
-	}
-
-	private func projectBreakdownRow(_ project: ProjectPresentation, rank: Int) -> some View {
-		VStack(alignment: .leading, spacing: 5) {
-			HStack(spacing: 8) {
-				Text("\(rank)").font(.caption.bold()).foregroundStyle(.secondary).frame(width: 18)
-				Text(project.title).lineLimit(1)
-				Spacer()
-				Text(project.tokens.isKnown ? project.tokens.formatted : "\(project.sessionCount.formatted) 会话")
-					.font(.subheadline.weight(.semibold))
-					.monospacedDigit()
-					.foregroundStyle(.tint)
-			}
-			ProgressView(value: projectFraction(project))
-		}
-		.padding(.vertical, 4)
-		.contentShape(Rectangle())
-	}
-
 	private func modelFraction(_ item: OverviewUsageModelPresentation, maximum: Int64) -> Double {
 		guard let value = metricValue(item.tokens.total), maximum > 0 else { return 0 }
 		return min(max(Double(value) / Double(maximum), 0), 1)
-	}
-
-	private func projectFraction(_ project: ProjectPresentation) -> Double {
-		if let value = metricValue(project.tokens) {
-			let maximum = overview.projects.compactMap { metricValue($0.tokens) }.max() ?? 0
-			guard maximum > 0 else { return 0 }
-			return min(max(Double(value) / Double(maximum), 0), 1)
-		}
-		guard let sessions = metricValue(project.sessionCount) else { return 0 }
-		let maximum = overview.projects.compactMap { metricValue($0.sessionCount) }.max() ?? 0
-		guard maximum > 0 else { return 0 }
-		return min(max(Double(sessions) / Double(maximum), 0), 1)
 	}
 
 	private func sessionSecondaryText(_ session: SessionPresentation) -> String {
@@ -1016,51 +898,16 @@ private struct CursorOverviewContentView: View {
 	}
 
 	private func dateTimeText(_ milliseconds: Int64) -> String {
-		let formatter = DateFormatter()
-		formatter.locale = localization.locale
-		formatter.timeZone = TimeZone(identifier: overview.usageRange.timeZone) ?? .current
-		formatter.dateFormat = "M-d HH:mm"
-		return formatter.string(from: Date(timeIntervalSince1970: Double(milliseconds) / 1_000))
+        FormatterPool.shared.formatDate(
+            Date(timeIntervalSince1970: Double(milliseconds) / 1_000),
+            format: "M-d HH:mm", locale: localization.locale,
+            timeZone: TimeZone(identifier: overview.usageRange.timeZone) ?? .current
+        )
 	}
 }
 
-private struct CursorOverviewTrendPoint: Identifiable {
-	let id: String
-	let date: Date
-	let tokens: Int64
-}
-
-private struct OverviewContentView: View {
-    let overview: OverviewPresentation
-    let selectedRange: DateRangePreset
-    let onSelectRange: (DateRangePreset) -> Void
-    let onNavigate: (AppFeature) -> Void
-    let onSelectProject: (String) -> Void
-    let onSelectSession: (String) -> Void
-    let localization: AppLocalization
-
-    private let ranges: [DateRangePreset] = [.quotaWeek, .today, .sevenDays, .thirtyDays]
-
-    var body: some View {
-        GeometryReader { geometry in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 16) {
-                    pageHeader
-                    if overview.fellBackFromQuotaWeek { fallbackNotice }
-                    quotaStatusStrip
-                    tokenActivitySection
-                    consumptionSection
-                    activityAndSessionsSection(availableWidth: geometry.size.width - 48)
-                    invocationProfileSection
-                }
-                .padding(24)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-        }
-        .accessibilityIdentifier("page.overview")
-    }
-
-    private var pageHeader: some View {
+private extension OverviewContentView {
+    var codexHeader: some View {
         HStack(alignment: .center, spacing: 20) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("额度概览")
@@ -1128,7 +975,7 @@ private struct OverviewContentView: View {
                         resetRemainingMS: window.resetRemainingMS
                     )
                     let progress = QuotaProgressPresentation(
-                        remainingPercent: window.remainingPercent,
+                        remainingPercent: window.isExpired ? nil : window.displayRemainingPercent,
                         localization: localization
                     )
                     if index > 0 { Divider().frame(height: 48) }
@@ -1190,18 +1037,18 @@ private struct OverviewContentView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
-            HStack(alignment: .top, spacing: 22) {
-                VStack(alignment: .leading, spacing: 18) {
-                    usageSummary
-                        .fixedSize(horizontal: false, vertical: true)
+                HStack(alignment: .top, spacing: 22) {
+                    VStack(alignment: .leading, spacing: 18) {
+                        usageSummary
+                            .fixedSize(horizontal: false, vertical: true)
+                        Divider()
+                        OverviewTrendChart(overview: overview, selectedRange: selectedRange, localization: localization)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     Divider()
-                    OverviewTrendChart(overview: overview, selectedRange: selectedRange, localization: localization)
+                    projectBreakdown
+                        .frame(minWidth: 220, idealWidth: 270, maxWidth: 310)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                Divider()
-                projectBreakdown
-                    .frame(minWidth: 220, idealWidth: 270, maxWidth: 310)
-            }
             }
         }
     }
@@ -1209,8 +1056,11 @@ private struct OverviewContentView: View {
     private var tokenActivitySection: some View {
         OverviewTokenActivityCard(
             activity: overview.tokenActivity,
-            localization: localization
-        ).equatable()
+            localization: localization,
+            partialNotice: provider == .codex ? nil : localization.textValue("仅展示当前已采集数据")
+        )
+        .equatable()
+        .accessibilityIdentifier(provider == .codex ? "overview.token-activity" : "cursor.overview.token-activity")
     }
 
     private var usageSummary: some View {
@@ -1283,8 +1133,6 @@ private struct OverviewContentView: View {
         .accessibilityElement(children: .combine)
     }
 
-    @ViewBuilder
-
     private var projectBreakdown: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
@@ -1312,26 +1160,24 @@ private struct OverviewContentView: View {
 
     @ViewBuilder
     private func projectBreakdownRow(_ project: ProjectPresentation, rank: Int) -> some View {
+        let showSessions = provider != .codex && !project.tokens.isKnown
+        let row = ProjectUsageRow(
+            rank: rank, title: project.title, tokens: project.tokenBreakdown,
+            fraction: showSessions ? sessionFraction(project) : projectFraction(project.tokens),
+            sessionCount: showSessions ? project.sessionCount : nil, localization: localization
+        )
         if project.isOther {
-            ProjectUsageRow(
-                rank: rank,
-                title: project.title,
-                tokens: project.tokenBreakdown,
-                fraction: projectFraction(project.tokens),
-                localization: localization
-            )
+            row
         } else {
-            Button { onSelectProject(project.id) } label: {
-                ProjectUsageRow(
-                    rank: rank,
-                    title: project.title,
-                    tokens: project.tokenBreakdown,
-                    fraction: projectFraction(project.tokens),
-                    localization: localization
-                )
-            }
-            .buttonStyle(.plain)
+            Button { onSelectProject(project.id) } label: { row }.buttonStyle(.plain)
         }
+    }
+
+    private func sessionFraction(_ project: ProjectPresentation) -> Double? {
+        guard let count = metricValue(project.sessionCount),
+              let maxCount = overview.projects.compactMap({ metricValue($0.sessionCount) }).max(),
+              maxCount > 0 else { return nil }
+        return Double(count) / Double(maxCount)
     }
 
     @ViewBuilder
@@ -1341,24 +1187,25 @@ private struct OverviewContentView: View {
                 activityDistributionCard(fillsProposedHeight: true)
                     .frame(minWidth: 560)
                     .frame(maxHeight: .infinity, alignment: .top)
-                highConsumptionSessions(fillsProposedHeight: true)
+                sessionsCard(fillsProposedHeight: true)
                     .frame(minWidth: 320, idealWidth: 360, maxWidth: 420)
                     .frame(maxHeight: .infinity, alignment: .top)
             }
         } else {
             VStack(alignment: .leading, spacing: 16) {
                 activityDistributionCard(fillsProposedHeight: false)
-                highConsumptionSessions(fillsProposedHeight: false)
+                sessionsCard(fillsProposedHeight: false)
             }
         }
     }
 
-    private var invocationProfileSection: some View {
-        OverviewInvocationProfileCard(
-            profile: overview.invocationProfile,
-            rangeLabel: overview.usageRangeLabel,
-            localization: localization
-        )
+    @ViewBuilder
+    func sessionsCard(fillsProposedHeight: Bool) -> some View {
+        if provider == .codex {
+            highConsumptionSessions(fillsProposedHeight: fillsProposedHeight)
+        } else {
+            recentSessionsSection(fillsProposedHeight: fillsProposedHeight)
+        }
     }
 
     private func activityDistributionCard(fillsProposedHeight: Bool) -> some View {
@@ -1368,6 +1215,7 @@ private struct OverviewContentView: View {
             fillsProposedHeight: fillsProposedHeight,
             localization: localization
         )
+        .accessibilityIdentifier(provider == .codex ? "overview.activity-distribution" : "cursor.overview.activity-distribution")
     }
 
     private func highConsumptionSessions(fillsProposedHeight: Bool) -> some View {
@@ -1443,7 +1291,7 @@ private struct OverviewContentView: View {
     }
 
     private var projectTokenTotal: Int64? {
-        let metrics = overview.projects.map(\.tokens) + [overview.otherProjectTokens].compactMap { $0 }
+        let metrics = overview.projects.map(\.tokens)
         var total: Int64 = 0
         for metric in metrics {
             guard let value = metricValue(metric) else { return nil }
@@ -1832,7 +1680,6 @@ private struct OverviewActivityCard: View {
     let localization: AppLocalization
     @State private var selectedMetric = OverviewActivityMetric.tokenConsumption
     @State private var selectedTimelineDate: Date?
-    @State private var hoveredHeatmapCellID: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -1866,7 +1713,8 @@ private struct OverviewActivityCard: View {
             case .available, .partial:
                 timelineChart
                 Divider()
-                weekdayHourHeatmap
+                WeekdayHourHeatmap(activity: activity, selectedMetric: selectedMetric, localization: localization)
+                    .id(selectedMetric)
             }
         }
         .frame(
@@ -1882,7 +1730,6 @@ private struct OverviewActivityCard: View {
         }
         .onChange(of: selectedMetric) {
             selectedTimelineDate = nil
-            hoveredHeatmapCellID = nil
         }
     }
 
@@ -1891,8 +1738,6 @@ private struct OverviewActivityCard: View {
         let timelinePoints = self.timelinePoints
         let timelineAxisTicks = self.timelineAxisTicks
         let selectedTimelinePoint = self.selectedTimelinePoint
-        let timeFormatter = activityTimeFormatter()
-        let shortTimeFormatter = activityTimeFormatter(short: true)
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
                 Text("时段活动")
@@ -1922,7 +1767,7 @@ private struct OverviewActivityCard: View {
                     )
                     .foregroundStyle(metricColor.opacity(selectedTimelinePoint.map { $0.id == point.id ? 0.96 : 0.26 } ?? 0.72))
                     .cornerRadius(6)
-                    .accessibilityLabel(activityTimeRangeText(point, formatter: timeFormatter, shortFormatter: shortTimeFormatter))
+                    .accessibilityLabel(activityTimeRangeText(point))
                     .accessibilityValue(activityValueText(point.value))
                 }
                 .chartXScale(domain: timelineDomain)
@@ -1986,11 +1831,104 @@ private struct OverviewActivityCard: View {
         }
     }
 
-    private var weekdayHourHeatmap: some View {
-        let renderPlan = OverviewActivityHeatmapRenderPlan(
-            cells: activity.heatmap,
-            metric: selectedMetric
+    private var timelinePoints: [OverviewActivityChartPoint] {
+        activity.timeline.compactMap { point in
+            guard let value = point.value(for: selectedMetric),
+                  let barRange = OverviewActivityTimelineResolver.visibleRange(for: point)
+            else { return nil }
+            let startDate = Date(timeIntervalSince1970: Double(point.startAtMS) / 1_000)
+            let endDate = Date(timeIntervalSince1970: Double(point.endAtMS) / 1_000)
+            return OverviewActivityChartPoint(
+                id: point.id,
+                startDate: startDate,
+                endDate: endDate,
+                barStartDate: barRange.lowerBound,
+                barEndDate: barRange.upperBound,
+                value: value
+            )
+        }
+    }
+
+    private var timelineAxisTicks: [OverviewActivityAxisTick] {
+        OverviewActivityTimelineResolver.axisTicks(
+            points: activity.timeline.filter { $0.value(for: selectedMetric) != nil },
+            granularity: activity.timelineGranularity ?? .day,
+            timeZoneID: activity.reportingTimeZone
         )
+    }
+
+    private var timelineDomain: ClosedRange<Date> {
+        guard let first = timelinePoints.first, let last = timelinePoints.last else {
+            let now = Date()
+            return now...now
+        }
+        return first.startDate...last.endDate
+    }
+
+    private var selectedTimelinePoint: OverviewActivityChartPoint? {
+        let availablePoints = activity.timeline.filter { $0.value(for: selectedMetric) != nil }
+        guard let selected = OverviewActivityTimelineResolver.nearest(
+            to: selectedTimelineDate,
+            in: availablePoints
+        ) else { return nil }
+        return timelinePoints.first(where: { $0.id == selected.id })
+    }
+
+    private var metricColor: Color {
+        selectedMetric == .tokenConsumption ? .blue : .green
+    }
+
+    private var scopeText: String {
+        rangeLabel
+    }
+
+    private func activityTimeRangeText(_ point: OverviewActivityChartPoint) -> String {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: activity.reportingTimeZone) ?? .current
+        let dateFormat = localization.language == .englishUS ? "MMM d H:mm" : "M月d日 H:mm"
+        let sameDay = calendar.isDate(point.startDate, inSameDayAs: point.endDate)
+        let start = FormatterPool.shared.formatDate(
+            point.startDate, format: dateFormat, locale: localization.locale, timeZone: calendar.timeZone
+        )
+        let end = FormatterPool.shared.formatDate(
+            point.endDate, format: sameDay ? "H:mm" : dateFormat, locale: localization.locale, timeZone: calendar.timeZone
+        )
+        return "\(start)–\(end)"
+    }
+
+    private func timelinePointDetail(_ point: OverviewActivityChartPoint) -> String {
+        "\(activityTimeRangeText(point)) · \(activityValueText(point.value))"
+    }
+
+    private func activityValueText(_ value: Int64) -> String {
+        switch selectedMetric {
+        case .tokenConsumption:
+            TokenQuantityFormatter.stringWithUnit(value, localization: localization)
+        case .sessionCount:
+            localization.quantity("copy.count.session", count: value)
+        }
+    }
+
+    private func axisValueText(_ value: Int64) -> String {
+        switch selectedMetric {
+        case .tokenConsumption: TokenQuantityFormatter.compactString(value, localization: localization)
+        case .sessionCount: localization.number(value)
+        }
+    }
+
+
+}
+
+private struct WeekdayHourHeatmap: View {
+    let activity: OverviewActivityPresentation
+    let selectedMetric: OverviewActivityMetric
+    let localization: AppLocalization
+    @State private var hoveredHeatmapCellID: String?
+
+    private var metricColor: Color { selectedMetric == .tokenConsumption ? .blue : .green }
+
+    var body: some View {
+        let renderPlan = activity.heatmapRenderPlan(for: selectedMetric)
         return VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text("星期与小时分布")
@@ -2103,66 +2041,15 @@ private struct OverviewActivityCard: View {
         }
     }
 
-    private var timelinePoints: [OverviewActivityChartPoint] {
-        activity.timeline.compactMap { point in
-            guard let value = point.value(for: selectedMetric),
-                  let barRange = OverviewActivityTimelineResolver.visibleRange(for: point)
-            else { return nil }
-            let startDate = Date(timeIntervalSince1970: Double(point.startAtMS) / 1_000)
-            let endDate = Date(timeIntervalSince1970: Double(point.endAtMS) / 1_000)
-            return OverviewActivityChartPoint(
-                id: point.id,
-                startDate: startDate,
-                endDate: endDate,
-                barStartDate: barRange.lowerBound,
-                barEndDate: barRange.upperBound,
-                value: value
-            )
-        }
-    }
-
-    private var timelineAxisTicks: [OverviewActivityAxisTick] {
-        OverviewActivityTimelineResolver.axisTicks(
-            points: activity.timeline.filter { $0.value(for: selectedMetric) != nil },
-            granularity: activity.timelineGranularity ?? .day,
-            timeZoneID: activity.reportingTimeZone
-        )
-    }
-
-    private var timelineDomain: ClosedRange<Date> {
-        guard let first = timelinePoints.first, let last = timelinePoints.last else {
-            let now = Date()
-            return now...now
-        }
-        return first.startDate...last.endDate
-    }
-
-    private var selectedTimelinePoint: OverviewActivityChartPoint? {
-        let availablePoints = activity.timeline.filter { $0.value(for: selectedMetric) != nil }
-        guard let selected = OverviewActivityTimelineResolver.nearest(
-            to: selectedTimelineDate,
-            in: availablePoints
-        ) else { return nil }
-        return timelinePoints.first(where: { $0.id == selected.id })
-    }
-
     private var hoveredHeatmapCell: OverviewActivityHeatmapCell? {
         guard let hoveredHeatmapCellID else { return nil }
-        return activity.heatmap.first(where: { $0.id == hoveredHeatmapCellID })
+        return activity.heatmapCellsByID[hoveredHeatmapCellID]
     }
 
     private var heatmapHint: String {
         localization.textValue(
             activity.availability == .partial ? "部分格子暂不可用" : "悬停格子查看详情"
         )
-    }
-
-    private var metricColor: Color {
-        selectedMetric == .tokenConsumption ? .blue : .green
-    }
-
-    private var scopeText: String {
-        rangeLabel
     }
 
     private func weekdayText(_ weekday: Int) -> String {
@@ -2173,59 +2060,13 @@ private struct OverviewActivityCard: View {
         ]
     }
 
-    private func activityTimeFormatter(short: Bool = false) -> DateFormatter {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(identifier: activity.reportingTimeZone) ?? .current
-        let formatter = DateFormatter()
-        formatter.calendar = calendar
-        formatter.locale = localization.locale
-        formatter.timeZone = calendar.timeZone
-        formatter.dateFormat = short ? "H:mm" : (localization.language == .englishUS ? "MMM d H:mm" : "M月d日 H:mm")
-        return formatter
-    }
-
-    private func activityTimeRangeText(
-        _ point: OverviewActivityChartPoint,
-        formatter: DateFormatter? = nil,
-        shortFormatter: DateFormatter? = nil
-    ) -> String {
-        let formatter = formatter ?? activityTimeFormatter()
-        let start = formatter.string(from: point.startDate)
-        let end: String
-        if formatter.calendar.isDate(point.startDate, inSameDayAs: point.endDate) {
-            let shortFormatter = shortFormatter ?? activityTimeFormatter(short: true)
-            end = shortFormatter.string(from: point.endDate)
-        } else {
-            end = formatter.string(from: point.endDate)
-        }
-        return "\(start)–\(end)"
-    }
-
-    private func timelinePointDetail(_ point: OverviewActivityChartPoint) -> String {
-        "\(activityTimeRangeText(point)) · \(activityValueText(point.value))"
-    }
-
-    private func activityValueText(_ value: Int64) -> String {
-        switch selectedMetric {
-        case .tokenConsumption:
-            TokenQuantityFormatter.stringWithUnit(value, localization: localization)
-        case .sessionCount:
-            localization.quantity("copy.count.session", count: value)
-        }
-    }
-
-    private func axisValueText(_ value: Int64) -> String {
-        switch selectedMetric {
-        case .tokenConsumption: TokenQuantityFormatter.compactString(value, localization: localization)
-        case .sessionCount: localization.number(value)
-        }
-    }
-
     private func cellValueText(_ cell: OverviewActivityHeatmapCell) -> String {
         guard let value = cell.value(for: selectedMetric) else {
             return localization.textValue("数据暂不可用")
         }
-        return activityValueText(value)
+        return selectedMetric == .tokenConsumption
+            ? TokenQuantityFormatter.stringWithUnit(value, localization: localization)
+            : localization.quantity("copy.count.session", count: value)
     }
 
     private func cellHelp(_ cell: OverviewActivityHeatmapCell) -> String {
@@ -2326,7 +2167,6 @@ private struct OverviewActivityChartPoint: Identifiable {
 private struct TokenActivityCard: View {
     let card: TokenActivityCardPresentation
     let localization: AppLocalization
-    @State private var hoverState = TokenActivityHoverState()
 
     var body: some View {
         SectionCard(title: card.title) {
@@ -2385,212 +2225,7 @@ private struct TokenActivityCard: View {
     }
 
     private var heatmap: some View {
-        GeometryReader { geometry in
-            let weekCount = max(card.calendar.weeks.count, 1)
-            let labelWidth: CGFloat = 24
-            let labelGap: CGFloat = 8
-            let gridOrigin = CGPoint(x: labelWidth + labelGap, y: 18)
-            let spacing: CGFloat = geometry.size.width >= 900 ? 3 : 2
-            let layout = ActivityHeatmapGridLayout(
-                availableWidth: geometry.size.width - gridOrigin.x,
-                columnCount: weekCount,
-                rowCount: 7,
-                horizontalSpacing: spacing,
-                verticalSpacing: spacing,
-                minimumCellSize: 6
-            )
-
-            ZStack(alignment: .topLeading) {
-                Canvas { context, _ in
-                    drawAnnualHeatmap(
-                        context: &context,
-                        layout: layout,
-                        gridOrigin: gridOrigin,
-                        labelWidth: labelWidth
-                    )
-                }
-
-                if let selectedDay,
-                   let position = heatmapPosition(for: selectedDay.id),
-                   let frame = layout.cellFrame(column: position.column, row: position.row)
-                {
-                    Text(card.dayDetail(selectedDay))
-                        .font(.caption)
-                        .foregroundStyle(.primary)
-                        .fixedSize()
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
-                        .background(
-                            .ultraThickMaterial,
-                            in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        )
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .stroke(.separator.opacity(0.55), lineWidth: 0.5)
-                        }
-                        .shadow(color: .black.opacity(0.14), radius: 5, y: 2)
-                        .position(
-                            x: min(
-                                max(gridOrigin.x + frame.midX, 110),
-                                max(geometry.size.width - 110, 110)
-                            ),
-                            y: max(gridOrigin.y + frame.minY - 18, 0)
-                        )
-                        .allowsHitTesting(false)
-                        .transition(.opacity)
-                }
-            }
-            .contentShape(Rectangle())
-            .onContinuousHover { phase in
-                switch phase {
-                case .active(let location):
-                    updateAnnualHeatmapSelection(
-                        dayID: heatmapDay(
-                            at: CGPoint(
-                                x: location.x - gridOrigin.x,
-                                y: location.y - gridOrigin.y
-                            ),
-                            layout: layout
-                        )?.id,
-                        animated: true
-                    )
-                case .ended:
-                    updateAnnualHeatmapSelection(dayID: nil, animated: true)
-                }
-            }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(Text(verbatim: "\(card.title) · \(card.scope)"))
-            .accessibilityValue(Text(verbatim: selectedDay.map(card.dayDetail) ?? card.scope))
-            .accessibilityAdjustableAction { direction in
-                let selectionDirection: ActivityHeatmapSelectionDirection
-                switch direction {
-                case .increment: selectionDirection = .increment
-                case .decrement: selectionDirection = .decrement
-                @unknown default: return
-                }
-                updateAnnualHeatmapSelection(
-                    dayID: ActivityHeatmapSelectionResolver.move(
-                        from: hoverState.dayID,
-                        orderedIDs: orderedDays.map(\.id),
-                        direction: selectionDirection
-                    ),
-                    animated: false
-                )
-            }
-        }
-        .frame(maxWidth: .infinity)
-        .aspectRatio(6.8, contentMode: .fit)
-    }
-
-    private var orderedDays: [TokenActivityCalendarDay] {
-        card.calendar.weeks.flatMap(\.days).compactMap { $0 }
-    }
-
-    private var selectedDay: TokenActivityCalendarDay? {
-        guard let dayID = hoverState.dayID else { return nil }
-        return orderedDays.first(where: { $0.id == dayID })
-    }
-
-    private func drawAnnualHeatmap(
-        context: inout GraphicsContext,
-        layout: ActivityHeatmapGridLayout,
-        gridOrigin: CGPoint,
-        labelWidth: CGFloat
-    ) {
-        for row in 0..<7 {
-            let label = row == 0 ? "一" : row == 2 ? "三" : row == 4 ? "五" : ""
-            guard !label.isEmpty,
-                  let frame = layout.cellFrame(column: 0, row: row)
-            else { continue }
-            context.draw(
-                Text(verbatim: localization.textValue(label))
-                    .font(.caption2)
-                    .foregroundStyle(.secondary),
-                at: CGPoint(x: labelWidth, y: gridOrigin.y + frame.midY),
-                anchor: .trailing
-            )
-        }
-
-        for label in card.calendar.monthLabels {
-            guard let frame = layout.cellFrame(column: label.weekIndex, row: 0) else { continue }
-            context.draw(
-                Text(label.title)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary),
-                at: CGPoint(x: gridOrigin.x + frame.minX, y: 0),
-                anchor: .topLeading
-            )
-        }
-
-        for (column, week) in card.calendar.weeks.enumerated() {
-            for (row, day) in week.days.enumerated() {
-                guard let day,
-                      let frame = layout.cellFrame(column: column, row: row)
-                else { continue }
-                let resolvedFrame = frame.offsetBy(dx: gridOrigin.x, dy: gridOrigin.y)
-                let cornerRadius = max(2, layout.cellSize * 0.22)
-                let path = Path(
-                    roundedRect: resolvedFrame,
-                    cornerRadius: cornerRadius
-                )
-                context.fill(path, with: .color(color(for: day.intensity)))
-                if day.intensity == .unknown {
-                    context.stroke(
-                        path,
-                        with: .color(.secondary.opacity(0.28)),
-                        lineWidth: 0.7
-                    )
-                }
-            }
-        }
-    }
-
-    private func heatmapDay(
-        at point: CGPoint,
-        layout: ActivityHeatmapGridLayout
-    ) -> TokenActivityCalendarDay? {
-        guard let position = layout.position(at: point),
-              card.calendar.weeks.indices.contains(position.column),
-              card.calendar.weeks[position.column].days.indices.contains(position.row)
-        else { return nil }
-        return card.calendar.weeks[position.column].days[position.row]
-    }
-
-    private func heatmapPosition(for dayID: String) -> ActivityHeatmapGridPosition? {
-        for (column, week) in card.calendar.weeks.enumerated() {
-            if let row = week.days.firstIndex(where: { $0?.id == dayID }) {
-                return ActivityHeatmapGridPosition(column: column, row: row)
-            }
-        }
-        return nil
-    }
-
-    private func updateAnnualHeatmapSelection(dayID: String?, animated: Bool) {
-        guard hoverState.dayID != dayID else { return }
-        let update = { hoverState = TokenActivityHoverState(dayID: dayID) }
-        if animated {
-            withAnimation(.easeOut(duration: 0.12), update)
-        } else {
-            update()
-        }
-    }
-
-    private func color(for intensity: TokenActivityIntensity) -> Color {
-        activityHeatmapColor(for: intensity, tint: .blue)
-    }
-}
-
-func activityHeatmapColor(
-    for intensity: TokenActivityIntensity,
-    tint: Color
-) -> Color {
-    switch intensity {
-    case .unknown: .secondary.opacity(0.08)
-    case .none: .secondary.opacity(0.10)
-    case .low: tint.opacity(0.24)
-    case .medium: tint.opacity(0.43)
-    case .high: tint.opacity(0.68)
-    case .veryHigh: tint
+        AnnualActivityHeatmapView(card: card, localization: localization)
     }
 }
 
@@ -2607,6 +2242,7 @@ private struct ProjectUsageRow: View {
     let title: String
     let tokens: TokenBreakdownPresentation
     let fraction: Double?
+    let sessionCount: DisplayMetric?
     let localization: AppLocalization
 
     var body: some View {
@@ -2619,12 +2255,15 @@ private struct ProjectUsageRow: View {
                 Text(title).lineLimit(1)
                 Spacer(minLength: 8)
             }
-            TokenBreakdownView(
-                tokens: tokens,
-                style: .compact,
-                localization: localization
-            )
-                .padding(.leading, 26)
+            Group {
+                if let sessionCount {
+                    Text(localization.textValue("会话数量") + " " + metricText(sessionCount, localization: localization))
+                        .font(.caption)
+                } else {
+                    TokenBreakdownView(tokens: tokens, style: .compact, localization: localization)
+                }
+            }
+            .padding(.leading, 26)
             ProgressView(value: fraction ?? 0)
                 .tint(.blue)
                 .opacity(fraction == nil ? 0.35 : 1)
@@ -2688,117 +2327,6 @@ func metricText(
     case .unknown, .absent:
         return "--"
     }
-}
-
-private struct CursorOverviewTrendChart: View {
-    let overview: OverviewPresentation
-    let selectedRange: DateRangePreset
-    let localization: AppLocalization
-    @State private var selectedTrendDate: Date?
-	private func dateTimeText(_ milliseconds: Int64) -> String {
-		let formatter = DateFormatter()
-		formatter.locale = localization.locale
-		formatter.timeZone = TimeZone(identifier: overview.usageRange.timeZone) ?? .current
-		formatter.dateFormat = "M-d HH:mm"
-		return formatter.string(from: Date(timeIntervalSince1970: Double(milliseconds) / 1_000))
-	}
-
-    var body: some View {
-        let trendPoints = self.trendPoints
-        let selectedTrendPoint = self.selectedTrendPoint
-		VStack(alignment: .leading, spacing: 10) {
-			HStack(alignment: .firstTextBaseline) {
-				Text("Token 趋势").font(.subheadline.weight(.semibold))
-				Text(overview.usageRangeLabel).font(.caption).foregroundStyle(.secondary)
-			}
-			if trendPoints.isEmpty {
-				ContentUnavailableView(
-					"当前范围暂无用量",
-					systemImage: "chart.xyaxis.line",
-					description: Text("可切换到更长时间范围查看最近数据。")
-				)
-				.frame(height: 180)
-			} else {
-				Chart {
-					ForEach(trendPoints) { point in
-						AreaMark(x: .value("时间", point.date), y: .value("Token", point.tokens))
-							.interpolationMethod(.monotone)
-							.foregroundStyle(LinearGradient(
-								colors: [Color.blue.opacity(0.28), Color.blue.opacity(0.03)],
-								startPoint: .top, endPoint: .bottom))
-						LineMark(x: .value("时间", point.date), y: .value("Token", point.tokens))
-							.interpolationMethod(.monotone)
-							.foregroundStyle(.blue)
-							.lineStyle(StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round))
-						PointMark(x: .value("时间", point.date), y: .value("Token", point.tokens))
-							.foregroundStyle(.blue)
-							.symbolSize(selectedTrendPoint?.id == point.id ? 70 : 28)
-					}
-					if let selected = selectedTrendPoint {
-						RuleMark(x: .value("选中时间", selected.date))
-							.foregroundStyle(Color.secondary.opacity(0.55))
-							.lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
-							.annotation(
-								position: .top,
-								alignment: .leading,
-								spacing: 8,
-								overflowResolution: .init(x: .fit(to: .chart), y: .disabled)
-							) {
-								VStack(alignment: .leading, spacing: 3) {
-									Text(dateTimeText(Int64(selected.date.timeIntervalSince1970 * 1_000)))
-										.font(.caption).foregroundStyle(.secondary)
-									Text(TokenQuantityFormatter.stringWithUnit(selected.tokens))
-										.font(.caption.bold()).monospacedDigit()
-								}
-								.padding(8)
-								.background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
-							}
-					}
-				}
-				.chartYAxis {
-					AxisMarks(position: .leading) { value in
-						AxisGridLine().foregroundStyle(.quaternary)
-						AxisValueLabel {
-							if let value = value.as(Int64.self) {
-								Text(TokenQuantityFormatter.string(value))
-							}
-						}
-					}
-				}
-				.chartXAxis { AxisMarks(values: .automatic(desiredCount: 6)) }
-				.chartXSelection(value: $selectedTrendDate)
-				.frame(height: trendPoints.count <= 1 ? 170 : 230)
-				.onChange(of: selectedRange) { _, _ in selectedTrendDate = nil }
-				.accessibilityIdentifier("cursor.overview.trend")
-			}
-		}
-	}
-
-private var trendPoints: [CursorOverviewTrendPoint] {
-		overview.trend.compactMap { point in
-			guard let at = point.startAtMS, let tokens = metricValue(point.tokens) else { return nil }
-			return CursorOverviewTrendPoint(
-				id: point.id,
-				date: Date(timeIntervalSince1970: Double(at) / 1_000),
-				tokens: tokens
-			)
-		}
-	}
-
-private var selectedTrendPoint: CursorOverviewTrendPoint? {
-		guard let selected = TrendSelectionResolver.nearest(
-			to: selectedTrendDate,
-			in: overview.trend
-		),
-		let at = selected.startAtMS,
-		let tokens = metricValue(selected.tokens)
-		else { return nil }
-		return CursorOverviewTrendPoint(
-			id: selected.id,
-			date: Date(timeIntervalSince1970: Double(at) / 1_000),
-			tokens: tokens
-		)
-	}
 }
 
 private struct OverviewTrendChart: View {

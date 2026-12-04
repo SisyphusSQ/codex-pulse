@@ -101,8 +101,8 @@ func TestGrokBotCollectorMissingPercentIsSchemaIncompatibleNotZero(t *testing.T)
 	if err != nil {
 		t.Fatalf("NewGrokBotCollector() error = %v", err)
 	}
-	if err := collector.Refresh(context.Background()); err != nil {
-		t.Fatalf("Refresh() error = %v", err)
+	if err := collector.Refresh(context.Background()); !errors.Is(err, ErrDashboardProtocol) {
+		t.Fatalf("Refresh() error = %v, want ErrDashboardProtocol", err)
 	}
 	if len(capture.commits) != 0 || len(capture.failures) != 1 || capture.failures[0] != "schema_incompatible" {
 		t.Fatalf("missing percent writes = commits:%#v failures:%v", capture.commits, capture.failures)
@@ -119,8 +119,8 @@ func TestGrokBotCollectorRecordsAuthFailureOnGrokBotSourceOnly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewGrokBotCollector() error = %v", err)
 	}
-	if err := collector.Refresh(context.Background()); err != nil {
-		t.Fatalf("Refresh() error = %v", err)
+	if err := collector.Refresh(context.Background()); !errors.Is(err, ErrDesktopAuthExpired) {
+		t.Fatalf("Refresh() error = %v, want ErrDesktopAuthExpired", err)
 	}
 	if len(capture.commits) != 0 || len(capture.failures) != 1 || capture.failures[0] != "auth_expired" {
 		t.Fatalf("auth failure writes = commits:%#v failures:%v", capture.commits, capture.failures)
@@ -148,8 +148,8 @@ func TestGrokBotAndDashboardCollectorsRefreshIndependently(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewGrokBotCollector() error = %v", err)
 	}
-	if performed, err := dashboard.RefreshIfDue(context.Background()); err != nil || !performed {
-		t.Fatalf("dashboard RefreshIfDue() = %v, %v", performed, err)
+	if performed, err := dashboard.RefreshIfDue(context.Background()); !errors.Is(err, ErrDesktopAuthExpired) || performed {
+		t.Fatalf("dashboard RefreshIfDue() = %v, %v, want (false, ErrDesktopAuthExpired)", performed, err)
 	}
 	if err := grokBot.Refresh(context.Background()); err != nil {
 		t.Fatalf("grok bot Refresh() error = %v", err)
@@ -175,8 +175,8 @@ func TestGrokBotCollectorRejectsResetThatIsNotInTheFuture(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewGrokBotCollector() error = %v", err)
 	}
-	if err := collector.Refresh(context.Background()); err != nil {
-		t.Fatalf("Refresh() error = %v", err)
+	if err := collector.Refresh(context.Background()); !errors.Is(err, ErrDashboardProtocol) {
+		t.Fatalf("Refresh() error = %v, want ErrDashboardProtocol", err)
 	}
 	if len(capture.commits) != 0 || len(capture.failures) != 1 || capture.failures[0] != "schema_incompatible" {
 		t.Fatalf("past reset writes = commits:%#v failures:%v", capture.commits, capture.failures)
@@ -260,8 +260,8 @@ func TestGrokBotCollectorMapsHTTPFailuresThroughRealClient(t *testing.T) {
 			if err != nil {
 				t.Fatalf("NewGrokBotCollector() error = %v", err)
 			}
-			if err := collector.Refresh(context.Background()); err != nil {
-				t.Fatalf("Refresh() error = %v", err)
+			if err := collector.Refresh(context.Background()); err == nil {
+				t.Fatalf("Refresh() error = nil, want non-nil error for %s", testCase.name)
 			}
 			if len(capture.commits) != 0 || len(capture.failures) != 1 || capture.failures[0] != testCase.want {
 				t.Fatalf("writes = commits:%#v failures:%v, want %s", capture.commits, capture.failures, testCase.want)

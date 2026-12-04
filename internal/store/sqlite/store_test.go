@@ -245,11 +245,18 @@ func TestOpenReadsBackRequiredPragmas(t *testing.T) {
 		ForeignKeys:       true,
 		BusyTimeoutMillis: 75,
 		Synchronous:       SynchronousNormal,
+		CacheSize:         defaultCacheSizeKiB,
+		TempStore:         TempStoreMemory,
+		MMapSizeBytes:     got.Writer.MMapSizeBytes,
+	}
+	if got.Writer.MMapSizeBytes < 0 || got.Reader.MMapSizeBytes < 0 {
+		t.Fatalf("mmap_size readback = writer:%d reader:%d, want non-negative", got.Writer.MMapSizeBytes, got.Reader.MMapSizeBytes)
 	}
 	if got.Writer != want {
 		t.Fatalf("writer pragmas = %+v, want %+v", got.Writer, want)
 	}
 	want.QueryOnly = true
+	want.MMapSizeBytes = got.Reader.MMapSizeBytes
 	if got.Reader != want {
 		t.Fatalf("reader pragmas = %+v, want %+v", got.Reader, want)
 	}
@@ -257,6 +264,11 @@ func TestOpenReadsBackRequiredPragmas(t *testing.T) {
 	config := store.Config()
 	if config.MaxReadConnections != 3 {
 		t.Fatalf("MaxReadConnections = %d, want 3", config.MaxReadConnections)
+	}
+
+	defaultStore := openTestStore(t, Config{})
+	if gotMax, wantMax := defaultStore.Config().MaxReadConnections, max(8, runtime.NumCPU()); gotMax != wantMax {
+		t.Fatalf("default MaxReadConnections = %d, want %d", gotMax, wantMax)
 	}
 }
 
@@ -492,6 +504,12 @@ func TestCallbackSessionsAreBoundToQueueOwnedPools(t *testing.T) {
 		}
 		if tx.Statement == nil || tx.Statement.ConnPool == store.writerSQL {
 			return errors.New("write callback is not bound to the queue-owned transaction")
+		}
+		if tx.Config == nil || tx.Config.ConnPool == store.writerSQL {
+			return errors.New("write callback config is not bound to the queue-owned transaction")
+		}
+		if store.writer.Config.ConnPool != store.writerSQL || store.writer.Statement.ConnPool != store.writerSQL {
+			return errors.New("write callback mutated shared root writer ConnPool")
 		}
 		return nil
 	})

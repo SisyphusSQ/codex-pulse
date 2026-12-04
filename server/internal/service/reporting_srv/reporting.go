@@ -132,7 +132,7 @@ func (s *Reporting) Accept(ctx context.Context, p access_dto.Principal, batch re
 		}
 		// Helper 持久队列一批一个 Session；混合批次仍保持既有原子事务语义。
 		deferSnapshot := false
-		if len(batch.Sessions) == 1 && len(batch.Accounts)+len(batch.Bindings)+len(batch.Quotas)+len(batch.Credits)+len(batch.Status)+len(batch.AccountUsage)+len(batch.PaidCredits) == 0 {
+		if isSingleSessionOnlyBatch(batch) {
 			part := batch.Sessions[0]
 			deferSnapshot = part.Chunk != nil || len(part.Contributions) >= 1000
 			if !deferSnapshot {
@@ -250,33 +250,121 @@ func (s *Reporting) acceptSession(ctx context.Context, p access_dto.Principal, s
 	if err != nil {
 		return err
 	}
-	if err := s.repository.SaveSource(ctx, reporting_do.SessionSource{ID: id, SessionKey: sessionKey, ClientID: p.ID, HomeID: snapshot.HomeID, SourceKind: snapshot.SourceKind, Revision: snapshot.Revision, CollectedAtMS: snapshot.CollectedAtMS, Digest: hash, Payload: string(payload)}); err != nil {
-		return err
-	}
-	capsule, err := sessionCapsule("source", id, sessionKey, p.ID, snapshot)
+	source := reporting_do.SessionSource{ID: id, SessionKey: sessionKey, ClientID: p.ID, HomeID: snapshot.HomeID, SourceKind: snapshot.SourceKind, Revision: snapshot.Revision, CollectedAtMS: snapshot.CollectedAtMS, Digest: hash, Payload: string(payload)}
+	sourceCapsule, err := sessionCapsule("source", id, sessionKey, p.ID, snapshot)
 	if err != nil {
 		return err
 	}
-	if err = s.repository.SaveCapsule(ctx, capsule); err != nil {
+	if err := s.repository.SaveSource(ctx, source); err != nil {
 		return err
 	}
-	projectID := reportingv1.Key(p.ID, snapshot.Provider, snapshot.ProjectID)
-	project, err := s.repository.Project(ctx, projectID)
+	stored, err := s.repository.Sources(ctx, current.ID)
+	if err != nil {
+		return err
+	}
+	sources, err := decodeSessionSources(stored)
+	if err != nil {
+		return err
+	}
+	old, err := s.repository.Canonical(ctx, current.ID)
+	found := err == nil
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return err
 	}
-	if project.ID == "" {
-		project = reporting_do.Project{ID: projectID, GroupID: projectID, ClientID: p.ID, Provider: snapshot.Provider, LocalID: snapshot.ProjectID}
+	plan, err := planSession(current, sources, old, found)
+	if err != nil {
+		return err
 	}
-	if snapshot.CollectedAtMS >= project.UpdatedAtMS {
-		project.Name = snapshot.ProjectName
-		project.UpdatedAtMS = snapshot.CollectedAtMS
-		if err := s.repository.SaveProject(ctx, project); err != nil {
+	machineUsage, err := sessionmerge.MachineUsageSource(current.ID, p.ID, sources)
+	if err != nil {
+		return err
+	}
+	var canonicalPayload string
+	if plan.Changed && !plan.FlagsOnly {
+		encoded, err := json.Marshal(plan.Snapshot)
+		if err != nil {
+			return err
+		}
+		canonicalPayload = string(encoded)
+	}
+	return s.applySessionCommit(ctx, sessionCommit{
+		clientID:         p.ID,
+		sessionKey:       sessionKey,
+		snapshot:         snapshot,
+		sourceCapsule:    &sourceCapsule,
+		updateProject:    true,
+		updateMachine:    true,
+		machineUsage:     machineUsage,
+		plan:             plan,
+		canonicalPayload: canonicalPayload,
+	})
+}
+
+func isSingleSessionOnlyBatch(b reportingv1.Batch) bool {
+	return len(b.Sessions) == 1 &&
+		len(b.Accounts)+len(b.Bindings)+len(b.Quotas)+len(b.Credits)+len(b.Status)+len(b.AccountUsage)+len(b.PaidCredits) == 0
+}
+
+type sessionCommit struct {
+	clientID         string
+	sessionKey       string
+	snapshot         reportingv1.SessionSnapshot
+	source           *reporting_do.SessionSource
+	sourceCapsule    *reporting_do.SessionCapsule
+	updateProject    bool
+	updateMachine    bool
+	machineUsage     *reporting_do.MachineUsageSource
+	plan             reporting_dto.ProjectionPlan
+	canonicalPayload string
+	stagedGeneration string
+}
+
+// applySessionCommit 是同步上报、后台大快照发布与游标重算共享的会话提交管线。
+func (s *Reporting) applySessionCommit(ctx context.Context, commit sessionCommit) error {
+	if commit.source != nil {
+		if err := s.repository.SaveSource(ctx, *commit.source); err != nil {
 			return err
 		}
 	}
-	_, err = s.rebuildSession(ctx, current, p.ID, true)
-	return err
+	if commit.updateMachine && commit.clientID != "" {
+		if err := s.repository.SaveMachineUsageSource(ctx, commit.sessionKey, commit.clientID, commit.machineUsage); err != nil {
+			return err
+		}
+	}
+	if commit.sourceCapsule != nil {
+		if err := s.repository.SaveCapsule(ctx, *commit.sourceCapsule); err != nil {
+			return err
+		}
+	}
+	if commit.updateProject {
+		projectID := reportingv1.Key(commit.clientID, commit.snapshot.Provider, commit.snapshot.ProjectID)
+		project, err := s.repository.Project(ctx, projectID)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			project = reporting_do.Project{ID: projectID, GroupID: projectID, ClientID: commit.clientID, Provider: commit.snapshot.Provider, LocalID: commit.snapshot.ProjectID}
+		} else if err != nil {
+			return err
+		}
+		if commit.snapshot.CollectedAtMS >= project.UpdatedAtMS {
+			project.Name = commit.snapshot.ProjectName
+			project.UpdatedAtMS = commit.snapshot.CollectedAtMS
+			if err := s.repository.SaveProject(ctx, project); err != nil {
+				return err
+			}
+		}
+	}
+	if !commit.plan.Changed {
+		return nil
+	}
+	if commit.plan.FlagsOnly {
+		return s.repository.SaveSessionFlags(ctx, commit.plan.Session)
+	}
+	if err := s.repository.SaveCapsule(ctx, commit.plan.Capsule); err != nil {
+		return err
+	}
+	if commit.stagedGeneration != "" {
+		return s.repository.Publish(ctx, commit.plan.Session, commit.stagedGeneration, commit.canonicalPayload)
+	}
+	return s.repository.SaveCanonical(ctx, commit.plan.Session, commit.canonicalPayload, commit.plan.Usage)
 }
 
 // rebuildSession 仅重建派生投影，来源、确认记录与 revision 均保持不变。
@@ -299,30 +387,29 @@ func (s *Reporting) rebuildSession(ctx context.Context, current reporting_do.Ses
 	if err != nil || !apply {
 		return plan.Changed, err
 	}
-	if current.Provider == "codex" && sourceClientID != "" {
-		// 本机来源可能更新，但全局权威来源没有变化，仍需更新机器索引。
-		source, err := sessionmerge.MachineUsageSource(current.ID, sourceClientID, sources)
+	var machineUsage *reporting_do.MachineUsageSource
+	if sourceClientID != "" {
+		machineUsage, err = sessionmerge.MachineUsageSource(current.ID, sourceClientID, sources)
 		if err != nil {
 			return false, err
 		}
-		if err := s.repository.SaveMachineUsageSource(ctx, current.ID, sourceClientID, source); err != nil {
+	}
+	var canonicalPayload string
+	if plan.Changed && !plan.FlagsOnly {
+		payload, err := json.Marshal(plan.Snapshot)
+		if err != nil {
 			return false, err
 		}
+		canonicalPayload = string(payload)
 	}
-	if !plan.Changed {
-		return false, nil
-	}
-	if plan.FlagsOnly {
-		return true, s.repository.SaveSessionFlags(ctx, plan.Session)
-	}
-	payload, err := json.Marshal(plan.Snapshot)
-	if err != nil {
-		return false, err
-	}
-	if err = s.repository.SaveCapsule(ctx, plan.Capsule); err != nil {
-		return false, err
-	}
-	return true, s.repository.SaveCanonical(ctx, plan.Session, string(payload), plan.Usage)
+	return plan.Changed, s.applySessionCommit(ctx, sessionCommit{
+		clientID:         sourceClientID,
+		sessionKey:       current.ID,
+		updateMachine:    sourceClientID != "",
+		machineUsage:     machineUsage,
+		plan:             plan,
+		canonicalPayload: canonicalPayload,
+	})
 }
 
 func decodeSessionSources(stored []reporting_do.SessionSource) ([]reporting_dto.SourceSnapshot, error) {

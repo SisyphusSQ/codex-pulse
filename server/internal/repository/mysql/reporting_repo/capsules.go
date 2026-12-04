@@ -8,9 +8,18 @@ import (
 	reporting_do "github.com/SisyphusSQ/codex-pulse/server/internal/models/do/mysql/reporting_do"
 )
 
-func (r *Reporting) RetiredObservation(ctx context.Context, id string) (row reporting_do.RetiredObservation, err error) {
-	err = r.engine.DB(ctx).Where("id = ?", id).Take(&row).Error
-	return
+func (r *Reporting) RetiredObservationsByIDs(ctx context.Context, ids []string) (out map[string]reporting_do.RetiredObservation, err error) {
+	out = make(map[string]reporting_do.RetiredObservation, len(ids))
+	for start := 0; start < len(ids); start += 500 {
+		var rows []reporting_do.RetiredObservation
+		if err = r.engine.DB(ctx).Where("id IN ?", ids[start:min(start+500, len(ids))]).Find(&rows).Error; err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			out[row.ID] = row
+		}
+	}
+	return out, nil
 }
 func (r *Reporting) SaveCapsule(ctx context.Context, row reporting_do.SessionCapsule) error {
 	return r.engine.DB(ctx).Save(&row).Error

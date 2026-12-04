@@ -37,9 +37,9 @@ func (service *QueryService) RefreshForGlobal(ctx context.Context, interactive b
 	}()
 	go func() {
 		defer wg.Done()
-		service.refreshMu.Lock()
+		service.grokBotMu.Lock()
 		grokBot := service.grokBot
-		service.refreshMu.Unlock()
+		service.grokBotMu.Unlock()
 		if grokBot == nil {
 			report.GrokBot = OnlineRefreshClass{Err: ErrCollector}
 			return
@@ -50,7 +50,7 @@ func (service *QueryService) RefreshForGlobal(ctx context.Context, interactive b
 	if (report.Local.Attempted && report.Local.Err == nil) ||
 		(report.Dashboard.Attempted && report.Dashboard.Err == nil) ||
 		(report.GrokBot.Attempted && report.GrokBot.Err == nil) {
-		service.invalidateSnapshot()
+		service.cache.Invalidate()
 	}
 	return report
 }

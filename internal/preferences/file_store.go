@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/SisyphusSQ/codex-pulse/internal/platformfs"
@@ -45,10 +46,14 @@ type publishHook func(publishStage) error
 
 // FileStore 持有私有 Preferences 文件，统一提供首次 no-overwrite 确认、版本迁移与 revision CAS。
 type FileStore struct {
-	path    string
-	publish publisher
-	replace replacer
-	mu      sync.Mutex
+	path           string
+	publish        publisher
+	replace        replacer
+	mu             sync.Mutex
+	cacheValid     bool
+	cachedInfo     fs.FileInfo
+	cachedSnapshot Snapshot
+	readCount      atomic.Int64
 }
 
 func DefaultPath() (string, error) {
@@ -79,8 +84,8 @@ func (store *FileStore) Load(ctx context.Context) (OnboardingSnapshot, error) {
 	return onboardingFromPreferences(value)
 }
 
-// LoadPreferences 读取 current typed snapshot；legacy v1 onboarding 文件会在 CAS 共用的
-// 跨实例锁内最多迁移一次。
+// LoadPreferences 读取 current typed snapshot；命中 (inode, size, mtime) 缓存时直接返回深拷贝，
+// 跳过文件正文读取与 JSON 解析；legacy v1 onboarding 文件会在 CAS 共用的跨实例锁内最多迁移一次。
 func (store *FileStore) LoadPreferences(ctx context.Context) (Snapshot, error) {
 	if store == nil {
 		return Snapshot{}, ErrUnsafePath
@@ -90,41 +95,56 @@ func (store *FileStore) LoadPreferences(ctx context.Context) (Snapshot, error) {
 	}
 	store.mu.Lock()
 	defer store.mu.Unlock()
-	value, migrated, err := loadPreferencesFromPath(ctx, store.path)
-	if err != nil || !migrated {
-		return value, err
+	value, migrated, info, err := store.loadPreferencesCachedLocked(ctx)
+	if err != nil {
+		store.invalidateCacheLocked()
+		return Snapshot{}, err
+	}
+	if !migrated {
+		if info != nil {
+			store.setCacheLocked(value, info)
+		}
+		return cloneSnapshot(value), nil
 	}
 	lock, err := acquirePreferencesLock(ctx, store.path)
 	if err != nil {
+		store.invalidateCacheLocked()
 		return Snapshot{}, err
 	}
 	defer lock.Release()
 	// 获得锁前，其他实例可能已经完成迁移，因此必须在锁内重新读取。
-	current, stillLegacy, err := loadPreferencesFromPath(ctx, store.path)
+	current, stillLegacy, currentInfo, err := loadPreferencesFromPathWithInfo(ctx, store.path)
 	if err != nil {
+		store.invalidateCacheLocked()
 		return Snapshot{}, err
 	}
+	store.readCount.Add(1)
 	if !stillLegacy {
-		return current, nil
+		store.setCacheLocked(current, currentInfo)
+		return cloneSnapshot(current), nil
 	}
 	content, err := marshalPreferences(current)
 	if err != nil {
+		store.invalidateCacheLocked()
 		return Snapshot{}, err
 	}
 	replaceErr := store.replace(store.path, content)
 	if replaceErr != nil && !errors.Is(replaceErr, ErrDurabilityUnknown) {
+		store.invalidateCacheLocked()
 		return Snapshot{}, replaceErr
 	}
 	readbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
-	readback, legacy, err := loadPreferencesFromPath(readbackCtx, store.path)
+	readback, legacy, readbackInfo, err := loadPreferencesFromPathWithInfo(readbackCtx, store.path)
 	if err != nil || legacy || !reflect.DeepEqual(readback, current) {
+		store.invalidateCacheLocked()
 		if err != nil {
 			return Snapshot{}, errors.Join(ErrDurabilityUnknown, replaceErr, err)
 		}
 		return Snapshot{}, errors.Join(ErrDurabilityUnknown, replaceErr)
 	}
-	return readback, nil
+	store.setCacheLocked(readback, readbackInfo)
+	return cloneSnapshot(readback), nil
 }
 
 func (store *FileStore) Confirm(ctx context.Context, next OnboardingSnapshot) error {
@@ -196,11 +216,13 @@ func (store *FileStore) InitializePreferences(ctx context.Context, next Snapshot
 		return err
 	}
 	err = store.publish(store.path, content)
+	store.invalidateCacheLocked()
 	if !errors.Is(err, ErrAlreadyConfirmed) {
 		return err
 	}
-	current, _, loadErr := loadPreferencesFromPath(ctx, store.path)
+	current, _, currentInfo, loadErr := loadPreferencesFromPathWithInfo(ctx, store.path)
 	if loadErr == nil && reflect.DeepEqual(current, next) {
+		store.setCacheLocked(current, currentInfo)
 		return nil
 	}
 	if loadErr != nil {
@@ -250,73 +272,157 @@ func (store *FileStore) CompareAndSwap(ctx context.Context, expectedRevision uin
 		return err
 	}
 	if err := store.replace(store.path, content); err != nil {
+		store.invalidateCacheLocked()
 		return err
 	}
-	readback, legacy, err := loadPreferencesFromPath(ctx, store.path)
+	readback, legacy, readbackInfo, err := loadPreferencesFromPathWithInfo(ctx, store.path)
 	if err != nil || legacy || !reflect.DeepEqual(readback, next) {
+		store.invalidateCacheLocked()
 		if err != nil {
 			return errors.Join(ErrDurabilityUnknown, err)
 		}
 		return ErrDurabilityUnknown
 	}
+	store.setCacheLocked(readback, readbackInfo)
 	return nil
 }
 
-func loadPreferencesFromPath(ctx context.Context, path string) (Snapshot, bool, error) {
-	content, err := loadPreferencesContent(ctx, path)
-	if err != nil {
-		return Snapshot{}, false, err
+func (store *FileStore) setCacheLocked(value Snapshot, info fs.FileInfo) {
+	if info == nil {
+		store.invalidateCacheLocked()
+		return
 	}
-	return decodePreferences(content)
+	store.cachedSnapshot = cloneSnapshot(value)
+	store.cachedInfo = info
+	store.cacheValid = true
 }
 
-func loadPreferencesContent(ctx context.Context, path string) ([]byte, error) {
+func (store *FileStore) invalidateCacheLocked() {
+	store.cacheValid = false
+	store.cachedInfo = nil
+	store.cachedSnapshot = Snapshot{}
+}
+
+func sameCachedFile(cached, current fs.FileInfo) bool {
+	return cached != nil && current != nil &&
+		os.SameFile(cached, current) &&
+		cached.Size() == current.Size() &&
+		cached.ModTime().Equal(current.ModTime())
+}
+
+func (store *FileStore) loadPreferencesCachedLocked(ctx context.Context) (Snapshot, bool, fs.FileInfo, error) {
+	parent, base := filepath.Dir(store.path), filepath.Base(store.path)
+	root, err := openPrivateRoot(parent, false)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return Snapshot{}, false, nil, ErrNotConfigured
+		}
+		return Snapshot{}, false, nil, err
+	}
+	defer func() { _ = root.Close() }()
+	if err := ctx.Err(); err != nil {
+		return Snapshot{}, false, nil, err
+	}
+	info, err := root.Lstat(base)
+	if errors.Is(err, fs.ErrNotExist) {
+		return Snapshot{}, false, nil, ErrNotConfigured
+	}
+	if err != nil {
+		return Snapshot{}, false, nil, err
+	}
+	if !info.Mode().IsRegular() || !platformfs.PrivateMode(store.path, info, 0o600) || info.Size() < 0 ||
+		info.Size() > maximumPreferencesBytes {
+		return Snapshot{}, false, nil, ErrUnsafePath
+	}
+	if store.cacheValid && sameCachedFile(store.cachedInfo, info) {
+		return store.cachedSnapshot, false, nil, nil
+	}
+	content, openedInfo, err := readValidatedPreferencesFile(ctx, root, store.path, base, info)
+	if err != nil {
+		return Snapshot{}, false, nil, err
+	}
+	store.readCount.Add(1)
+	value, migrated, err := decodePreferences(content)
+	if err != nil {
+		return Snapshot{}, false, nil, err
+	}
+	return value, migrated, openedInfo, nil
+}
+
+func loadPreferencesFromPath(ctx context.Context, path string) (Snapshot, bool, error) {
+	value, migrated, _, err := loadPreferencesFromPathWithInfo(ctx, path)
+	return value, migrated, err
+}
+
+func loadPreferencesFromPathWithInfo(ctx context.Context, path string) (Snapshot, bool, fs.FileInfo, error) {
+	content, info, err := loadPreferencesContentWithInfo(ctx, path)
+	if err != nil {
+		return Snapshot{}, false, nil, err
+	}
+	value, migrated, err := decodePreferences(content)
+	if err != nil {
+		return Snapshot{}, false, nil, err
+	}
+	return value, migrated, info, nil
+}
+
+func loadPreferencesContentWithInfo(ctx context.Context, path string) ([]byte, fs.FileInfo, error) {
 	parent, base := filepath.Dir(path), filepath.Base(path)
 	root, err := openPrivateRoot(parent, false)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return nil, ErrNotConfigured
+			return nil, nil, ErrNotConfigured
 		}
-		return nil, err
+		return nil, nil, err
 	}
 	defer func() { _ = root.Close() }()
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	info, err := root.Lstat(base)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, ErrNotConfigured
+		return nil, nil, ErrNotConfigured
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if !info.Mode().IsRegular() || !platformfs.PrivateMode(path, info, 0o600) || info.Size() < 0 ||
 		info.Size() > maximumPreferencesBytes {
-		return nil, ErrUnsafePath
+		return nil, nil, ErrUnsafePath
 	}
+	return readValidatedPreferencesFile(ctx, root, path, base, info)
+}
+
+func readValidatedPreferencesFile(
+	ctx context.Context,
+	root *os.Root,
+	path string,
+	base string,
+	info fs.FileInfo,
+) ([]byte, fs.FileInfo, error) {
 	file, err := platformfs.OpenRootFile(root, base, os.O_RDONLY, 0o600)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer func() { _ = file.Close() }()
 	openedInfo, err := file.Stat()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if !os.SameFile(info, openedInfo) || !openedInfo.Mode().IsRegular() || !platformfs.PrivateMode(path, openedInfo, 0o600) {
-		return nil, ErrUnsafePath
+		return nil, nil, ErrUnsafePath
 	}
 	content, err := io.ReadAll(io.LimitReader(file, maximumPreferencesBytes+1))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if len(content) > maximumPreferencesBytes {
-		return nil, ErrUnsafePath
+		return nil, nil, ErrUnsafePath
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return content, nil
+	return content, openedInfo, nil
 }
 
 func decodeSnapshot(content []byte) (OnboardingSnapshot, error) {

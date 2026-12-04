@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 )
@@ -141,10 +142,16 @@ func (reader *AuthReader) loadAccount() (grokAuthAccount, error) {
 	if err := json.Unmarshal(content, &root); err != nil || len(root) == 0 {
 		return grokAuthAccount{}, ErrAuthUnavailable
 	}
+	keys := make([]string, 0, len(root))
+	for scopeKey := range root {
+		keys = append(keys, scopeKey)
+	}
+	sort.Strings(keys)
 	var selected grokAuthAccount
 	var selectedExpiry time.Time
 	found := false
-	for scopeKey, raw := range root {
+	for _, scopeKey := range keys {
+		raw := root[scopeKey]
 		var payload map[string]json.RawMessage
 		if err := json.Unmarshal(raw, &payload); err != nil {
 			continue

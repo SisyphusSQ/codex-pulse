@@ -1568,6 +1568,16 @@ public nonisolated struct Codexpulse_Core_V1_TrendPoint: Sendable {
   /// Clears the value of `totals`. Subsequent reads from it will return its default value.
   public mutating func clearTotals() {self._totals = nil}
 
+  /// Populated on top-level usage trends when the bucket has a known token total.
+  public var modelBreakdown: Codexpulse_Core_V1_ModelTrendBreakdown {
+    get {_modelBreakdown ?? Codexpulse_Core_V1_ModelTrendBreakdown()}
+    set {_modelBreakdown = newValue}
+  }
+  /// Returns true if `modelBreakdown` has been explicitly set.
+  public var hasModelBreakdown: Bool {self._modelBreakdown != nil}
+  /// Clears the value of `modelBreakdown`. Subsequent reads from it will return its default value.
+  public mutating func clearModelBreakdown() {self._modelBreakdown = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -1575,6 +1585,47 @@ public nonisolated struct Codexpulse_Core_V1_TrendPoint: Sendable {
   fileprivate var _startAtMs: Codexpulse_Core_V1_NumericValue? = nil
   fileprivate var _endAtMs: Codexpulse_Core_V1_NumericValue? = nil
   fileprivate var _totals: Codexpulse_Core_V1_UsageTotals? = nil
+  fileprivate var _modelBreakdown: Codexpulse_Core_V1_ModelTrendBreakdown? = nil
+}
+
+public nonisolated struct Codexpulse_Core_V1_ModelTrendBreakdown: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// True when all model totals are known and match the bucket total.
+  public var available: Bool = false
+
+  public var segments: [Codexpulse_Core_V1_ModelTrendSegment] = []
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct Codexpulse_Core_V1_ModelTrendSegment: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var modelKey: String = String()
+
+  public var displayName: String {
+    get {_displayName ?? String()}
+    set {_displayName = newValue}
+  }
+  /// Returns true if `displayName` has been explicitly set.
+  public var hasDisplayName: Bool {self._displayName != nil}
+  /// Clears the value of `displayName`. Subsequent reads from it will return its default value.
+  public mutating func clearDisplayName() {self._displayName = nil}
+
+  public var tokens: Int64 = 0
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _displayName: String? = nil
 }
 
 public nonisolated struct Codexpulse_Core_V1_UsageModelItem: Sendable {
@@ -1803,6 +1854,65 @@ public nonisolated struct Codexpulse_Core_V1_CursorBillingSummary: @unchecked Se
   fileprivate var _storage = _StorageClass.defaultInstance
 }
 
+public nonisolated struct Codexpulse_Core_V1_ActivitySummary: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var activeDays: Int32 = 0
+
+  public var currentStreakDays: Int32 = 0
+
+  public var longestStreakDays: Int32 = 0
+
+  public var totalDays: Int32 = 0
+
+  public var totalTokens: Int64 {
+    get {_totalTokens ?? 0}
+    set {_totalTokens = newValue}
+  }
+  /// Returns true if `totalTokens` has been explicitly set.
+  public var hasTotalTokens: Bool {self._totalTokens != nil}
+  /// Clears the value of `totalTokens`. Subsequent reads from it will return its default value.
+  public mutating func clearTotalTokens() {self._totalTokens = nil}
+
+  public var averageActiveDayTokens: Int64 {
+    get {_averageActiveDayTokens ?? 0}
+    set {_averageActiveDayTokens = newValue}
+  }
+  /// Returns true if `averageActiveDayTokens` has been explicitly set.
+  public var hasAverageActiveDayTokens: Bool {self._averageActiveDayTokens != nil}
+  /// Clears the value of `averageActiveDayTokens`. Subsequent reads from it will return its default value.
+  public mutating func clearAverageActiveDayTokens() {self._averageActiveDayTokens = nil}
+
+  public var peakDayDate: String {
+    get {_peakDayDate ?? String()}
+    set {_peakDayDate = newValue}
+  }
+  /// Returns true if `peakDayDate` has been explicitly set.
+  public var hasPeakDayDate: Bool {self._peakDayDate != nil}
+  /// Clears the value of `peakDayDate`. Subsequent reads from it will return its default value.
+  public mutating func clearPeakDayDate() {self._peakDayDate = nil}
+
+  public var peakDayTokens: Int64 {
+    get {_peakDayTokens ?? 0}
+    set {_peakDayTokens = newValue}
+  }
+  /// Returns true if `peakDayTokens` has been explicitly set.
+  public var hasPeakDayTokens: Bool {self._peakDayTokens != nil}
+  /// Clears the value of `peakDayTokens`. Subsequent reads from it will return its default value.
+  public mutating func clearPeakDayTokens() {self._peakDayTokens = nil}
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _totalTokens: Int64? = nil
+  fileprivate var _averageActiveDayTokens: Int64? = nil
+  fileprivate var _peakDayDate: String? = nil
+  fileprivate var _peakDayTokens: Int64? = nil
+}
+
 public nonisolated struct Codexpulse_Core_V1_UsageCostResponse: @unchecked Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
@@ -1956,6 +2066,26 @@ public nonisolated struct Codexpulse_Core_V1_UsageCostResponse: @unchecked Senda
     get {_storage._cursorUsagePools}
     set {_uniqueStorage()._cursorUsagePools = newValue}
   }
+
+  public var activitySummary: Codexpulse_Core_V1_ActivitySummary {
+    get {_storage._activitySummary ?? Codexpulse_Core_V1_ActivitySummary()}
+    set {_uniqueStorage()._activitySummary = newValue}
+  }
+  /// Returns true if `activitySummary` has been explicitly set.
+  public var hasActivitySummary: Bool {_storage._activitySummary != nil}
+  /// Clears the value of `activitySummary`. Subsequent reads from it will return its default value.
+  public mutating func clearActivitySummary() {_uniqueStorage()._activitySummary = nil}
+
+  /// Normalized cache hit rate percentage [0, 100] = cached_input_tokens / input_tokens * 100
+  /// for providers whose input buckets include cached_input_tokens; absent otherwise.
+  public var cacheHitRate: Double {
+    get {_storage._cacheHitRate ?? 0}
+    set {_uniqueStorage()._cacheHitRate = newValue}
+  }
+  /// Returns true if `cacheHitRate` has been explicitly set.
+  public var hasCacheHitRate: Bool {_storage._cacheHitRate != nil}
+  /// Clears the value of `cacheHitRate`. Subsequent reads from it will return its default value.
+  public mutating func clearCacheHitRate() {_uniqueStorage()._cacheHitRate = nil}
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -2464,6 +2594,15 @@ public nonisolated struct Codexpulse_Core_V1_DashboardSummaryResponse: @unchecke
     set {_uniqueStorage()._activityProviderCoverage = newValue}
   }
 
+  public var activitySummary: Codexpulse_Core_V1_ActivitySummary {
+    get {_storage._activitySummary ?? Codexpulse_Core_V1_ActivitySummary()}
+    set {_uniqueStorage()._activitySummary = newValue}
+  }
+  /// Returns true if `activitySummary` has been explicitly set.
+  public var hasActivitySummary: Bool {_storage._activitySummary != nil}
+  /// Clears the value of `activitySummary`. Subsequent reads from it will return its default value.
+  public mutating func clearActivitySummary() {_uniqueStorage()._activitySummary = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -2961,6 +3100,15 @@ public nonisolated struct Codexpulse_Core_V1_ModelReferencePrice: Sendable {
   /// Clears the value of `cacheWriteMicros`. Subsequent reads from it will return its default value.
   public mutating func clearCacheWriteMicros() {self._cacheWriteMicros = nil}
 
+  public var hidden: Bool {
+    get {_hidden ?? false}
+    set {_hidden = newValue}
+  }
+  /// Returns true if `hidden` has been explicitly set.
+  public var hasHidden: Bool {self._hidden != nil}
+  /// Clears the value of `hidden`. Subsequent reads from it will return its default value.
+  public mutating func clearHidden() {self._hidden = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -2969,6 +3117,7 @@ public nonisolated struct Codexpulse_Core_V1_ModelReferencePrice: Sendable {
   fileprivate var _cachedInputMicros: Codexpulse_Core_V1_NumericValue? = nil
   fileprivate var _outputMicros: Codexpulse_Core_V1_NumericValue? = nil
   fileprivate var _cacheWriteMicros: Codexpulse_Core_V1_NumericValue? = nil
+  fileprivate var _hidden: Bool? = nil
 }
 
 public nonisolated struct Codexpulse_Core_V1_PricingCatalogCurrentResponse: @unchecked Sendable {
@@ -4244,6 +4393,20 @@ public nonisolated struct Codexpulse_Core_V1_CurrentWindow: @unchecked Sendable 
   /// Clears the value of `limitName`. Subsequent reads from it will return its default value.
   public mutating func clearLimitName() {_uniqueStorage()._limitName = nil}
 
+  public var displayRemainingPercent: Double {
+    get {_storage._displayRemainingPercent ?? 0}
+    set {_uniqueStorage()._displayRemainingPercent = newValue}
+  }
+  /// Returns true if `displayRemainingPercent` has been explicitly set.
+  public var hasDisplayRemainingPercent: Bool {_storage._displayRemainingPercent != nil}
+  /// Clears the value of `displayRemainingPercent`. Subsequent reads from it will return its default value.
+  public mutating func clearDisplayRemainingPercent() {_uniqueStorage()._displayRemainingPercent = nil}
+
+  public var isExpired: Bool {
+    get {_storage._isExpired}
+    set {_uniqueStorage()._isExpired = newValue}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -4857,6 +5020,33 @@ public nonisolated struct Codexpulse_Core_V1_PaidCreditPoint: Sendable {
   fileprivate var _balance: String? = nil
 }
 
+public nonisolated struct Codexpulse_Core_V1_QuotaDisplayPool: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var poolKey: String = String()
+
+  public var label: String = String()
+
+  public var windowKeys: [String] = []
+
+  public var tightestWindowKey: String {
+    get {_tightestWindowKey ?? String()}
+    set {_tightestWindowKey = newValue}
+  }
+  /// Returns true if `tightestWindowKey` has been explicitly set.
+  public var hasTightestWindowKey: Bool {self._tightestWindowKey != nil}
+  /// Clears the value of `tightestWindowKey`. Subsequent reads from it will return its default value.
+  public mutating func clearTightestWindowKey() {self._tightestWindowKey = nil}
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _tightestWindowKey: String? = nil
+}
+
 public nonisolated struct Codexpulse_Core_V1_QuotaCurrentResponse: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
@@ -4889,6 +5079,17 @@ public nonisolated struct Codexpulse_Core_V1_QuotaCurrentResponse: Sendable {
   /// Clears the value of `providerContext`. Subsequent reads from it will return its default value.
   public mutating func clearProviderContext() {self._providerContext = nil}
 
+  public var displayPools: [Codexpulse_Core_V1_QuotaDisplayPool] = []
+
+  public var tightestWindowKey: String {
+    get {_tightestWindowKey ?? String()}
+    set {_tightestWindowKey = newValue}
+  }
+  /// Returns true if `tightestWindowKey` has been explicitly set.
+  public var hasTightestWindowKey: Bool {self._tightestWindowKey != nil}
+  /// Clears the value of `tightestWindowKey`. Subsequent reads from it will return its default value.
+  public mutating func clearTightestWindowKey() {self._tightestWindowKey = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -4896,6 +5097,7 @@ public nonisolated struct Codexpulse_Core_V1_QuotaCurrentResponse: Sendable {
   fileprivate var _meta: Codexpulse_Core_V1_ResponseMeta? = nil
   fileprivate var _current: Codexpulse_Core_V1_CurrentQuota? = nil
   fileprivate var _providerContext: Codexpulse_Core_V1_ProviderContext? = nil
+  fileprivate var _tightestWindowKey: String? = nil
 }
 
 public nonisolated struct Codexpulse_Core_V1_QuotaPaceRequest: Sendable {
@@ -11110,7 +11312,7 @@ nonisolated extension Codexpulse_Core_V1_ReasonCount: SwiftProtobuf.Message, Swi
 
 nonisolated extension Codexpulse_Core_V1_TrendPoint: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".TrendPoint"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}key\0\u{3}start_at_ms\0\u{3}end_at_ms\0\u{1}totals\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}key\0\u{3}start_at_ms\0\u{3}end_at_ms\0\u{1}totals\0\u{3}model_breakdown\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -11122,6 +11324,7 @@ nonisolated extension Codexpulse_Core_V1_TrendPoint: SwiftProtobuf.Message, Swif
       case 2: try { try decoder.decodeSingularMessageField(value: &self._startAtMs) }()
       case 3: try { try decoder.decodeSingularMessageField(value: &self._endAtMs) }()
       case 4: try { try decoder.decodeSingularMessageField(value: &self._totals) }()
+      case 5: try { try decoder.decodeSingularMessageField(value: &self._modelBreakdown) }()
       default: break
       }
     }
@@ -11144,6 +11347,9 @@ nonisolated extension Codexpulse_Core_V1_TrendPoint: SwiftProtobuf.Message, Swif
     try { if let v = self._totals {
       try visitor.visitSingularMessageField(value: v, fieldNumber: 4)
     } }()
+    try { if let v = self._modelBreakdown {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 5)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -11152,6 +11358,86 @@ nonisolated extension Codexpulse_Core_V1_TrendPoint: SwiftProtobuf.Message, Swif
     if lhs._startAtMs != rhs._startAtMs {return false}
     if lhs._endAtMs != rhs._endAtMs {return false}
     if lhs._totals != rhs._totals {return false}
+    if lhs._modelBreakdown != rhs._modelBreakdown {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Codexpulse_Core_V1_ModelTrendBreakdown: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".ModelTrendBreakdown"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}available\0\u{1}segments\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularBoolField(value: &self.available) }()
+      case 2: try { try decoder.decodeRepeatedMessageField(value: &self.segments) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if self.available != false {
+      try visitor.visitSingularBoolField(value: self.available, fieldNumber: 1)
+    }
+    if !self.segments.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.segments, fieldNumber: 2)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Codexpulse_Core_V1_ModelTrendBreakdown, rhs: Codexpulse_Core_V1_ModelTrendBreakdown) -> Bool {
+    if lhs.available != rhs.available {return false}
+    if lhs.segments != rhs.segments {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Codexpulse_Core_V1_ModelTrendSegment: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".ModelTrendSegment"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}model_key\0\u{3}display_name\0\u{1}tokens\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.modelKey) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self._displayName) }()
+      case 3: try { try decoder.decodeSingularInt64Field(value: &self.tokens) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    if !self.modelKey.isEmpty {
+      try visitor.visitSingularStringField(value: self.modelKey, fieldNumber: 1)
+    }
+    try { if let v = self._displayName {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 2)
+    } }()
+    if self.tokens != 0 {
+      try visitor.visitSingularInt64Field(value: self.tokens, fieldNumber: 3)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Codexpulse_Core_V1_ModelTrendSegment, rhs: Codexpulse_Core_V1_ModelTrendSegment) -> Bool {
+    if lhs.modelKey != rhs.modelKey {return false}
+    if lhs._displayName != rhs._displayName {return false}
+    if lhs.tokens != rhs.tokens {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -11490,9 +11776,78 @@ nonisolated extension Codexpulse_Core_V1_CursorBillingSummary: SwiftProtobuf.Mes
   }
 }
 
+nonisolated extension Codexpulse_Core_V1_ActivitySummary: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".ActivitySummary"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}active_days\0\u{3}current_streak_days\0\u{3}longest_streak_days\0\u{3}total_days\0\u{3}total_tokens\0\u{3}average_active_day_tokens\0\u{3}peak_day_date\0\u{3}peak_day_tokens\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularInt32Field(value: &self.activeDays) }()
+      case 2: try { try decoder.decodeSingularInt32Field(value: &self.currentStreakDays) }()
+      case 3: try { try decoder.decodeSingularInt32Field(value: &self.longestStreakDays) }()
+      case 4: try { try decoder.decodeSingularInt32Field(value: &self.totalDays) }()
+      case 5: try { try decoder.decodeSingularInt64Field(value: &self._totalTokens) }()
+      case 6: try { try decoder.decodeSingularInt64Field(value: &self._averageActiveDayTokens) }()
+      case 7: try { try decoder.decodeSingularStringField(value: &self._peakDayDate) }()
+      case 8: try { try decoder.decodeSingularInt64Field(value: &self._peakDayTokens) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    if self.activeDays != 0 {
+      try visitor.visitSingularInt32Field(value: self.activeDays, fieldNumber: 1)
+    }
+    if self.currentStreakDays != 0 {
+      try visitor.visitSingularInt32Field(value: self.currentStreakDays, fieldNumber: 2)
+    }
+    if self.longestStreakDays != 0 {
+      try visitor.visitSingularInt32Field(value: self.longestStreakDays, fieldNumber: 3)
+    }
+    if self.totalDays != 0 {
+      try visitor.visitSingularInt32Field(value: self.totalDays, fieldNumber: 4)
+    }
+    try { if let v = self._totalTokens {
+      try visitor.visitSingularInt64Field(value: v, fieldNumber: 5)
+    } }()
+    try { if let v = self._averageActiveDayTokens {
+      try visitor.visitSingularInt64Field(value: v, fieldNumber: 6)
+    } }()
+    try { if let v = self._peakDayDate {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 7)
+    } }()
+    try { if let v = self._peakDayTokens {
+      try visitor.visitSingularInt64Field(value: v, fieldNumber: 8)
+    } }()
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Codexpulse_Core_V1_ActivitySummary, rhs: Codexpulse_Core_V1_ActivitySummary) -> Bool {
+    if lhs.activeDays != rhs.activeDays {return false}
+    if lhs.currentStreakDays != rhs.currentStreakDays {return false}
+    if lhs.longestStreakDays != rhs.longestStreakDays {return false}
+    if lhs.totalDays != rhs.totalDays {return false}
+    if lhs._totalTokens != rhs._totalTokens {return false}
+    if lhs._averageActiveDayTokens != rhs._averageActiveDayTokens {return false}
+    if lhs._peakDayDate != rhs._peakDayDate {return false}
+    if lhs._peakDayTokens != rhs._peakDayTokens {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
 nonisolated extension Codexpulse_Core_V1_UsageCostResponse: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".UsageCostResponse"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}meta\0\u{1}range\0\u{3}reporting_time_zone\0\u{3}pricing_source\0\u{1}currency\0\u{3}pricing_versions\0\u{1}totals\0\u{1}trend\0\u{3}unpriced_reasons\0\u{3}degraded_reason\0\u{1}models\0\u{3}activity_distribution\0\u{3}provider_context\0\u{3}reported_usd_micros\0\u{3}data_as_of_ms\0\u{3}reported_cost_source\0\u{3}cursor_token_fee_usd_micros\0\u{3}cursor_billing\0\u{3}cursor_usage_pools\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}meta\0\u{1}range\0\u{3}reporting_time_zone\0\u{3}pricing_source\0\u{1}currency\0\u{3}pricing_versions\0\u{1}totals\0\u{1}trend\0\u{3}unpriced_reasons\0\u{3}degraded_reason\0\u{1}models\0\u{3}activity_distribution\0\u{3}provider_context\0\u{3}reported_usd_micros\0\u{3}data_as_of_ms\0\u{3}reported_cost_source\0\u{3}cursor_token_fee_usd_micros\0\u{3}cursor_billing\0\u{3}cursor_usage_pools\0\u{3}activity_summary\0\u{3}cache_hit_rate\0")
 
   fileprivate class _StorageClass {
     var _meta: Codexpulse_Core_V1_ResponseMeta? = nil
@@ -11514,6 +11869,8 @@ nonisolated extension Codexpulse_Core_V1_UsageCostResponse: SwiftProtobuf.Messag
     var _cursorTokenFeeUsdMicros: Codexpulse_Core_V1_NumericValue? = nil
     var _cursorBilling: Codexpulse_Core_V1_CursorBillingSummary? = nil
     var _cursorUsagePools: [Codexpulse_Core_V1_CursorUsagePoolSummary] = []
+    var _activitySummary: Codexpulse_Core_V1_ActivitySummary? = nil
+    var _cacheHitRate: Double? = nil
 
       // This property is used as the initial default value for new instances of the type.
       // The type itself is protecting the reference to its storage via CoW semantics.
@@ -11543,6 +11900,8 @@ nonisolated extension Codexpulse_Core_V1_UsageCostResponse: SwiftProtobuf.Messag
       _cursorTokenFeeUsdMicros = source._cursorTokenFeeUsdMicros
       _cursorBilling = source._cursorBilling
       _cursorUsagePools = source._cursorUsagePools
+      _activitySummary = source._activitySummary
+      _cacheHitRate = source._cacheHitRate
     }
   }
 
@@ -11580,6 +11939,8 @@ nonisolated extension Codexpulse_Core_V1_UsageCostResponse: SwiftProtobuf.Messag
         case 17: try { try decoder.decodeSingularMessageField(value: &_storage._cursorTokenFeeUsdMicros) }()
         case 18: try { try decoder.decodeSingularMessageField(value: &_storage._cursorBilling) }()
         case 19: try { try decoder.decodeRepeatedMessageField(value: &_storage._cursorUsagePools) }()
+        case 20: try { try decoder.decodeSingularMessageField(value: &_storage._activitySummary) }()
+        case 21: try { try decoder.decodeSingularDoubleField(value: &_storage._cacheHitRate) }()
         default: break
         }
       }
@@ -11649,6 +12010,12 @@ nonisolated extension Codexpulse_Core_V1_UsageCostResponse: SwiftProtobuf.Messag
       if !_storage._cursorUsagePools.isEmpty {
         try visitor.visitRepeatedMessageField(value: _storage._cursorUsagePools, fieldNumber: 19)
       }
+      try { if let v = _storage._activitySummary {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 20)
+      } }()
+      try { if let v = _storage._cacheHitRate {
+        try visitor.visitSingularDoubleField(value: v, fieldNumber: 21)
+      } }()
     }
     try unknownFields.traverse(visitor: &visitor)
   }
@@ -11677,6 +12044,8 @@ nonisolated extension Codexpulse_Core_V1_UsageCostResponse: SwiftProtobuf.Messag
         if _storage._cursorTokenFeeUsdMicros != rhs_storage._cursorTokenFeeUsdMicros {return false}
         if _storage._cursorBilling != rhs_storage._cursorBilling {return false}
         if _storage._cursorUsagePools != rhs_storage._cursorUsagePools {return false}
+        if _storage._activitySummary != rhs_storage._activitySummary {return false}
+        if _storage._cacheHitRate != rhs_storage._cacheHitRate {return false}
         return true
       }
       if !storagesAreEqual {return false}
@@ -12229,7 +12598,7 @@ nonisolated extension Codexpulse_Core_V1_DashboardSummaryQuotaCard: SwiftProtobu
 
 nonisolated extension Codexpulse_Core_V1_DashboardSummaryResponse: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".DashboardSummaryResponse"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}meta\0\u{1}range\0\u{3}reporting_time_zone\0\u{1}coverage\0\u{1}totals\0\u{1}providers\0\u{1}trend\0\u{1}distribution\0\u{1}models\0\u{1}quotas\0\u{3}usage_generation\0\u{3}quota_generation\0\u{3}activity_range\0\u{3}activity_coverage_state\0\u{1}activity\0\u{3}activity_provider_coverage\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}meta\0\u{1}range\0\u{3}reporting_time_zone\0\u{1}coverage\0\u{1}totals\0\u{1}providers\0\u{1}trend\0\u{1}distribution\0\u{1}models\0\u{1}quotas\0\u{3}usage_generation\0\u{3}quota_generation\0\u{3}activity_range\0\u{3}activity_coverage_state\0\u{1}activity\0\u{3}activity_provider_coverage\0\u{3}activity_summary\0")
 
   fileprivate class _StorageClass {
     var _meta: Codexpulse_Core_V1_ResponseMeta? = nil
@@ -12248,6 +12617,7 @@ nonisolated extension Codexpulse_Core_V1_DashboardSummaryResponse: SwiftProtobuf
     var _activityCoverageState: String = String()
     var _activity: [Codexpulse_Core_V1_DashboardSummaryTrendPoint] = []
     var _activityProviderCoverage: [Codexpulse_Core_V1_DashboardSummaryActivityProviderCoverage] = []
+    var _activitySummary: Codexpulse_Core_V1_ActivitySummary? = nil
 
       // This property is used as the initial default value for new instances of the type.
       // The type itself is protecting the reference to its storage via CoW semantics.
@@ -12274,6 +12644,7 @@ nonisolated extension Codexpulse_Core_V1_DashboardSummaryResponse: SwiftProtobuf
       _activityCoverageState = source._activityCoverageState
       _activity = source._activity
       _activityProviderCoverage = source._activityProviderCoverage
+      _activitySummary = source._activitySummary
     }
   }
 
@@ -12308,6 +12679,7 @@ nonisolated extension Codexpulse_Core_V1_DashboardSummaryResponse: SwiftProtobuf
         case 14: try { try decoder.decodeSingularStringField(value: &_storage._activityCoverageState) }()
         case 15: try { try decoder.decodeRepeatedMessageField(value: &_storage._activity) }()
         case 16: try { try decoder.decodeRepeatedMessageField(value: &_storage._activityProviderCoverage) }()
+        case 17: try { try decoder.decodeSingularMessageField(value: &_storage._activitySummary) }()
         default: break
         }
       }
@@ -12368,6 +12740,9 @@ nonisolated extension Codexpulse_Core_V1_DashboardSummaryResponse: SwiftProtobuf
       if !_storage._activityProviderCoverage.isEmpty {
         try visitor.visitRepeatedMessageField(value: _storage._activityProviderCoverage, fieldNumber: 16)
       }
+      try { if let v = _storage._activitySummary {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 17)
+      } }()
     }
     try unknownFields.traverse(visitor: &visitor)
   }
@@ -12393,6 +12768,7 @@ nonisolated extension Codexpulse_Core_V1_DashboardSummaryResponse: SwiftProtobuf
         if _storage._activityCoverageState != rhs_storage._activityCoverageState {return false}
         if _storage._activity != rhs_storage._activity {return false}
         if _storage._activityProviderCoverage != rhs_storage._activityProviderCoverage {return false}
+        if _storage._activitySummary != rhs_storage._activitySummary {return false}
         return true
       }
       if !storagesAreEqual {return false}
@@ -13015,7 +13391,7 @@ nonisolated extension Codexpulse_Core_V1_PricingCatalogCurrentRequest: SwiftProt
 
 nonisolated extension Codexpulse_Core_V1_ModelReferencePrice: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".ModelReferencePrice"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}model_id\0\u{3}input_micros\0\u{3}cached_input_micros\0\u{3}output_micros\0\u{3}cache_write_micros\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}model_id\0\u{3}input_micros\0\u{3}cached_input_micros\0\u{3}output_micros\0\u{3}cache_write_micros\0\u{1}hidden\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -13028,6 +13404,7 @@ nonisolated extension Codexpulse_Core_V1_ModelReferencePrice: SwiftProtobuf.Mess
       case 3: try { try decoder.decodeSingularMessageField(value: &self._cachedInputMicros) }()
       case 4: try { try decoder.decodeSingularMessageField(value: &self._outputMicros) }()
       case 5: try { try decoder.decodeSingularMessageField(value: &self._cacheWriteMicros) }()
+      case 6: try { try decoder.decodeSingularBoolField(value: &self._hidden) }()
       default: break
       }
     }
@@ -13053,6 +13430,9 @@ nonisolated extension Codexpulse_Core_V1_ModelReferencePrice: SwiftProtobuf.Mess
     try { if let v = self._cacheWriteMicros {
       try visitor.visitSingularMessageField(value: v, fieldNumber: 5)
     } }()
+    try { if let v = self._hidden {
+      try visitor.visitSingularBoolField(value: v, fieldNumber: 6)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -13062,6 +13442,7 @@ nonisolated extension Codexpulse_Core_V1_ModelReferencePrice: SwiftProtobuf.Mess
     if lhs._cachedInputMicros != rhs._cachedInputMicros {return false}
     if lhs._outputMicros != rhs._outputMicros {return false}
     if lhs._cacheWriteMicros != rhs._cacheWriteMicros {return false}
+    if lhs._hidden != rhs._hidden {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -14648,7 +15029,7 @@ nonisolated extension Codexpulse_Core_V1_CurrentExplanation: SwiftProtobuf.Messa
 
 nonisolated extension Codexpulse_Core_V1_CurrentWindow: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".CurrentWindow"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}window_kind\0\u{3}limit_id\0\u{3}used_percent\0\u{3}remaining_percent\0\u{3}window_minutes\0\u{3}resets_at_ms\0\u{3}reset_remaining_ms\0\u{3}window_generation\0\u{3}selected_source\0\u{1}freshness\0\u{1}conflict\0\u{3}explanation_code\0\u{3}unknown_reason\0\u{3}last_success_at_ms\0\u{3}last_attempt_at_ms\0\u{1}explanations\0\u{3}limit_name\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}window_kind\0\u{3}limit_id\0\u{3}used_percent\0\u{3}remaining_percent\0\u{3}window_minutes\0\u{3}resets_at_ms\0\u{3}reset_remaining_ms\0\u{3}window_generation\0\u{3}selected_source\0\u{1}freshness\0\u{1}conflict\0\u{3}explanation_code\0\u{3}unknown_reason\0\u{3}last_success_at_ms\0\u{3}last_attempt_at_ms\0\u{1}explanations\0\u{3}limit_name\0\u{3}display_remaining_percent\0\u{3}is_expired\0")
 
   fileprivate class _StorageClass {
     var _windowKind: String = String()
@@ -14668,6 +15049,8 @@ nonisolated extension Codexpulse_Core_V1_CurrentWindow: SwiftProtobuf.Message, S
     var _lastAttemptAtMs: Int64? = nil
     var _explanations: [Codexpulse_Core_V1_CurrentExplanation] = []
     var _limitName: String? = nil
+    var _displayRemainingPercent: Double? = nil
+    var _isExpired: Bool = false
 
       // This property is used as the initial default value for new instances of the type.
       // The type itself is protecting the reference to its storage via CoW semantics.
@@ -14695,6 +15078,8 @@ nonisolated extension Codexpulse_Core_V1_CurrentWindow: SwiftProtobuf.Message, S
       _lastAttemptAtMs = source._lastAttemptAtMs
       _explanations = source._explanations
       _limitName = source._limitName
+      _displayRemainingPercent = source._displayRemainingPercent
+      _isExpired = source._isExpired
     }
   }
 
@@ -14730,6 +15115,8 @@ nonisolated extension Codexpulse_Core_V1_CurrentWindow: SwiftProtobuf.Message, S
         case 15: try { try decoder.decodeSingularInt64Field(value: &_storage._lastAttemptAtMs) }()
         case 16: try { try decoder.decodeRepeatedMessageField(value: &_storage._explanations) }()
         case 17: try { try decoder.decodeSingularStringField(value: &_storage._limitName) }()
+        case 18: try { try decoder.decodeSingularDoubleField(value: &_storage._displayRemainingPercent) }()
+        case 19: try { try decoder.decodeSingularBoolField(value: &_storage._isExpired) }()
         default: break
         }
       }
@@ -14793,6 +15180,12 @@ nonisolated extension Codexpulse_Core_V1_CurrentWindow: SwiftProtobuf.Message, S
       try { if let v = _storage._limitName {
         try visitor.visitSingularStringField(value: v, fieldNumber: 17)
       } }()
+      try { if let v = _storage._displayRemainingPercent {
+        try visitor.visitSingularDoubleField(value: v, fieldNumber: 18)
+      } }()
+      if _storage._isExpired != false {
+        try visitor.visitSingularBoolField(value: _storage._isExpired, fieldNumber: 19)
+      }
     }
     try unknownFields.traverse(visitor: &visitor)
   }
@@ -14819,6 +15212,8 @@ nonisolated extension Codexpulse_Core_V1_CurrentWindow: SwiftProtobuf.Message, S
         if _storage._lastAttemptAtMs != rhs_storage._lastAttemptAtMs {return false}
         if _storage._explanations != rhs_storage._explanations {return false}
         if _storage._limitName != rhs_storage._limitName {return false}
+        if _storage._displayRemainingPercent != rhs_storage._displayRemainingPercent {return false}
+        if _storage._isExpired != rhs_storage._isExpired {return false}
         return true
       }
       if !storagesAreEqual {return false}
@@ -15562,9 +15957,58 @@ nonisolated extension Codexpulse_Core_V1_PaidCreditPoint: SwiftProtobuf.Message,
   }
 }
 
+nonisolated extension Codexpulse_Core_V1_QuotaDisplayPool: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".QuotaDisplayPool"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}pool_key\0\u{1}label\0\u{3}window_keys\0\u{3}tightest_window_key\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.poolKey) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.label) }()
+      case 3: try { try decoder.decodeRepeatedStringField(value: &self.windowKeys) }()
+      case 4: try { try decoder.decodeSingularStringField(value: &self._tightestWindowKey) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    if !self.poolKey.isEmpty {
+      try visitor.visitSingularStringField(value: self.poolKey, fieldNumber: 1)
+    }
+    if !self.label.isEmpty {
+      try visitor.visitSingularStringField(value: self.label, fieldNumber: 2)
+    }
+    if !self.windowKeys.isEmpty {
+      try visitor.visitRepeatedStringField(value: self.windowKeys, fieldNumber: 3)
+    }
+    try { if let v = self._tightestWindowKey {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 4)
+    } }()
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Codexpulse_Core_V1_QuotaDisplayPool, rhs: Codexpulse_Core_V1_QuotaDisplayPool) -> Bool {
+    if lhs.poolKey != rhs.poolKey {return false}
+    if lhs.label != rhs.label {return false}
+    if lhs.windowKeys != rhs.windowKeys {return false}
+    if lhs._tightestWindowKey != rhs._tightestWindowKey {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
 nonisolated extension Codexpulse_Core_V1_QuotaCurrentResponse: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".QuotaCurrentResponse"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}meta\0\u{1}current\0\u{3}provider_context\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}meta\0\u{1}current\0\u{3}provider_context\0\u{3}display_pools\0\u{3}tightest_window_key\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -15575,6 +16019,8 @@ nonisolated extension Codexpulse_Core_V1_QuotaCurrentResponse: SwiftProtobuf.Mes
       case 1: try { try decoder.decodeSingularMessageField(value: &self._meta) }()
       case 2: try { try decoder.decodeSingularMessageField(value: &self._current) }()
       case 3: try { try decoder.decodeSingularMessageField(value: &self._providerContext) }()
+      case 4: try { try decoder.decodeRepeatedMessageField(value: &self.displayPools) }()
+      case 5: try { try decoder.decodeSingularStringField(value: &self._tightestWindowKey) }()
       default: break
       }
     }
@@ -15594,6 +16040,12 @@ nonisolated extension Codexpulse_Core_V1_QuotaCurrentResponse: SwiftProtobuf.Mes
     try { if let v = self._providerContext {
       try visitor.visitSingularMessageField(value: v, fieldNumber: 3)
     } }()
+    if !self.displayPools.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.displayPools, fieldNumber: 4)
+    }
+    try { if let v = self._tightestWindowKey {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 5)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -15601,6 +16053,8 @@ nonisolated extension Codexpulse_Core_V1_QuotaCurrentResponse: SwiftProtobuf.Mes
     if lhs._meta != rhs._meta {return false}
     if lhs._current != rhs._current {return false}
     if lhs._providerContext != rhs._providerContext {return false}
+    if lhs.displayPools != rhs.displayPools {return false}
+    if lhs._tightestWindowKey != rhs._tightestWindowKey {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

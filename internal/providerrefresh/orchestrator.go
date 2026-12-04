@@ -12,7 +12,10 @@ import (
 	basequery "github.com/SisyphusSQ/codex-pulse/internal/query"
 )
 
-const defaultScheduledInterval = 5 * time.Minute
+const (
+	defaultScheduledInterval = 5 * time.Minute
+	defaultFlightTimeout     = 90 * time.Second
+)
 
 type CodexRefresher interface {
 	RefreshProvider(context.Context, string) ProviderResult
@@ -27,35 +30,37 @@ type GrokRefresher interface {
 }
 
 type Config struct {
-	Codex        CodexRefresher
-	Cursor       CursorRefresher
-	Grok         GrokRefresher
-	DSH          GrokRefresher
-	AGY          ProviderRefresher
-	Controller   *providercontrol.Controller
-	Invalidation InvalidationNotifier
-	Now          func() time.Time
+	Codex         CodexRefresher
+	Cursor        CursorRefresher
+	Grok          GrokRefresher
+	DSH           GrokRefresher
+	AGY           ProviderRefresher
+	Controller    *providercontrol.Controller
+	Invalidation  InvalidationNotifier
+	Now           func() time.Time
+	FlightTimeout time.Duration
 }
 
 type Orchestrator struct {
-	codex        CodexRefresher
-	cursor       CursorRefresher
-	grok         GrokRefresher
-	dsh          GrokRefresher
-	agy          ProviderRefresher
-	controller   *providercontrol.Controller
-	invalidation InvalidationNotifier
-	now          func() time.Time
+	adaptersMu    sync.RWMutex
+	adapters      map[string]ProviderRefresher
+	controller    *providercontrol.Controller
+	invalidation  InvalidationNotifier
+	now           func() time.Time
+	flightTimeout time.Duration
 
-	mu      sync.Mutex
-	flight  *refreshFlight
-	codexMu sync.Mutex
+	mu     sync.Mutex
+	closed bool
+	flight *refreshFlight
 }
 
 type refreshFlight struct {
-	done    chan struct{}
-	receipt Receipt
-	err     error
+	done        chan struct{}
+	interactive bool
+	cancel      context.CancelFunc
+	waiters     int
+	receipt     Receipt
+	err         error
 }
 
 func New(config Config) (*Orchestrator, error) {
@@ -66,9 +71,32 @@ func New(config Config) (*Orchestrator, error) {
 	if now == nil {
 		now = time.Now
 	}
+	flightTimeout := config.FlightTimeout
+	if flightTimeout <= 0 {
+		flightTimeout = defaultFlightTimeout
+	}
+	adapters := make(map[string]ProviderRefresher, len(providerOrder))
+	if config.Codex != nil {
+		adapters[agentprovider.Codex] = config.Codex
+	}
+	if config.Cursor != nil {
+		adapters[agentprovider.Cursor] = config.Cursor
+	}
+	if config.Grok != nil {
+		adapters[agentprovider.Grok] = config.Grok
+	}
+	if config.DSH != nil {
+		adapters[agentprovider.DSH] = config.DSH
+	}
+	if config.AGY != nil {
+		adapters[agentprovider.AGY] = config.AGY
+	}
 	return &Orchestrator{
-		codex: config.Codex, cursor: config.Cursor, grok: config.Grok, dsh: config.DSH, agy: config.AGY,
-		controller: config.Controller, invalidation: config.Invalidation, now: now,
+		adapters:      adapters,
+		controller:    config.Controller,
+		invalidation:  config.Invalidation,
+		now:           now,
+		flightTimeout: flightTimeout,
 	}, nil
 }
 
@@ -76,9 +104,23 @@ func (orchestrator *Orchestrator) BindCodex(refresher CodexRefresher) {
 	if orchestrator == nil || refresher == nil {
 		return
 	}
-	orchestrator.codexMu.Lock()
-	defer orchestrator.codexMu.Unlock()
-	orchestrator.codex = refresher
+	orchestrator.adaptersMu.Lock()
+	defer orchestrator.adaptersMu.Unlock()
+	orchestrator.adapters[agentprovider.Codex] = refresher
+}
+
+// Close 取消当前在途刷新任务并阻止后续创建新任务。
+func (orchestrator *Orchestrator) Close() {
+	if orchestrator == nil {
+		return
+	}
+	orchestrator.mu.Lock()
+	orchestrator.closed = true
+	flight := orchestrator.flight
+	orchestrator.mu.Unlock()
+	if flight != nil && flight.cancel != nil {
+		flight.cancel()
+	}
 }
 
 func (orchestrator *Orchestrator) Refresh(ctx context.Context, trigger string) (Receipt, error) {
@@ -94,28 +136,95 @@ func (orchestrator *Orchestrator) Refresh(ctx context.Context, trigger string) (
 	if !ValidTrigger(trigger) {
 		return Receipt{}, basequery.NewValidationFailure("trigger", ErrInvalidTrigger)
 	}
-	orchestrator.mu.Lock()
-	if flight := orchestrator.flight; flight != nil {
-		orchestrator.mu.Unlock()
-		select {
-		case <-ctx.Done():
-			return Receipt{}, ctx.Err()
-		case <-flight.done:
-			return flight.receipt, flight.err
-		}
-	}
-	flight := &refreshFlight{done: make(chan struct{})}
-	orchestrator.flight = flight
-	orchestrator.mu.Unlock()
+	interactive := InteractiveTrigger(trigger)
 
+	for {
+		orchestrator.mu.Lock()
+		if orchestrator.closed {
+			orchestrator.mu.Unlock()
+			return Receipt{}, context.Canceled
+		}
+		if flight := orchestrator.flight; flight != nil {
+			if flight.waiters == 0 {
+				// An abandoned refresh is draining. Let its adapters exit before starting another.
+				orchestrator.mu.Unlock()
+				select {
+				case <-ctx.Done():
+					return Receipt{}, ctx.Err()
+				case <-flight.done:
+					continue
+				}
+			}
+			needFollowUp := interactive && !flight.interactive
+			flight.waiters++
+			orchestrator.mu.Unlock()
+
+			receipt, err, completed := orchestrator.waitFlight(ctx, flight)
+			if !completed {
+				return Receipt{}, err
+			}
+			if needFollowUp {
+				if err := ctx.Err(); err != nil {
+					return Receipt{}, err
+				}
+				continue
+			}
+			return receipt, err
+		}
+
+		// 使用独立于首位调用方的有界上下文执行 flight，仅在所有等待者均取消或服务关闭时取消，
+		// 消除 Leader 取消传染给其他等待者的问题。
+		flightCtx, flightCancel := context.WithTimeout(context.Background(), orchestrator.flightTimeout)
+		flight := &refreshFlight{
+			done:        make(chan struct{}),
+			interactive: interactive,
+			cancel:      flightCancel,
+			waiters:     1,
+		}
+		orchestrator.flight = flight
+		orchestrator.mu.Unlock()
+
+		go orchestrator.runFlight(flightCtx, flight, trigger)
+
+		receipt, err, completed := orchestrator.waitFlight(ctx, flight)
+		if !completed {
+			return Receipt{}, err
+		}
+		return receipt, err
+	}
+}
+
+func (orchestrator *Orchestrator) runFlight(ctx context.Context, flight *refreshFlight, trigger string) {
+	defer flight.cancel()
 	receipt, err := orchestrator.execute(ctx, trigger)
 	flight.receipt = receipt
 	flight.err = err
 	orchestrator.mu.Lock()
-	orchestrator.flight = nil
+	if orchestrator.flight == flight {
+		orchestrator.flight = nil
+	}
 	orchestrator.mu.Unlock()
 	close(flight.done)
-	return receipt, err
+}
+
+func (orchestrator *Orchestrator) waitFlight(ctx context.Context, flight *refreshFlight) (Receipt, error, bool) {
+	select {
+	case <-flight.done:
+		return flight.receipt, flight.err, true
+	case <-ctx.Done():
+		orchestrator.detachWaiter(flight)
+		return Receipt{}, ctx.Err(), false
+	}
+}
+
+func (orchestrator *Orchestrator) detachWaiter(flight *refreshFlight) {
+	orchestrator.mu.Lock()
+	flight.waiters--
+	shouldCancel := flight.waiters <= 0
+	orchestrator.mu.Unlock()
+	if shouldCancel && flight.cancel != nil {
+		flight.cancel()
+	}
 }
 
 func (orchestrator *Orchestrator) execute(ctx context.Context, trigger string) (Receipt, error) {
@@ -167,38 +276,13 @@ func (orchestrator *Orchestrator) refreshOne(ctx context.Context, provider, trig
 }
 
 func (orchestrator *Orchestrator) refreshAdapter(ctx context.Context, provider, trigger string) ProviderResult {
-	switch provider {
-	case agentprovider.Codex:
-		orchestrator.codexMu.Lock()
-		refresher := orchestrator.codex
-		orchestrator.codexMu.Unlock()
-		if refresher == nil {
-			return UnavailableProvider(agentprovider.Codex, ComponentsFor(agentprovider.Codex)...)
-		}
-		return refresher.RefreshProvider(ctx, trigger)
-	case agentprovider.Cursor:
-		if orchestrator.cursor == nil {
-			return UnavailableProvider(agentprovider.Cursor, ComponentsFor(agentprovider.Cursor)...)
-		}
-		return orchestrator.cursor.RefreshProvider(ctx, trigger)
-	case agentprovider.DSH:
-		if orchestrator.dsh == nil {
-			return UnavailableProvider(agentprovider.DSH, ComponentsFor(agentprovider.DSH)...)
-		}
-		return orchestrator.dsh.RefreshProvider(ctx, trigger)
-	case agentprovider.AGY:
-		if orchestrator.agy == nil {
-			return UnavailableProvider(agentprovider.AGY, ComponentsFor(agentprovider.AGY)...)
-		}
-		return orchestrator.agy.RefreshProvider(ctx, trigger)
-	case agentprovider.Grok:
-		if orchestrator.grok == nil {
-			return UnavailableProvider(agentprovider.Grok, ComponentsFor(agentprovider.Grok)...)
-		}
-		return orchestrator.grok.RefreshProvider(ctx, trigger)
-	default:
+	orchestrator.adaptersMu.RLock()
+	refresher := orchestrator.adapters[provider]
+	orchestrator.adaptersMu.RUnlock()
+	if refresher == nil {
 		return UnavailableProvider(provider, ComponentsFor(provider)...)
 	}
+	return refresher.RefreshProvider(ctx, trigger)
 }
 
 func providerRefreshed(result ProviderResult) bool {
@@ -248,7 +332,7 @@ func domainFor(provider, component string) core.InvalidationDomain {
 	case provider == agentprovider.Grok && component == ComponentGrokBilling:
 		return core.InvalidationQuotaGrok
 	case provider == agentprovider.AGY && component == ComponentAGYQuota:
-		return core.InvalidationQuota
+		return core.InvalidationQuotaAGY
 	default:
 		return core.InvalidationIndex
 	}

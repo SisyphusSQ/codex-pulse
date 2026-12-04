@@ -314,6 +314,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         )
         self.statusItemController = statusItemController
         window.makeKeyAndOrderFront(nil)
+        model.setMainWindowVisible(true)
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) {
+        model.setMainWindowVisible(true)
+    }
+
+    func windowDidDeminiaturize(_ notification: Notification) {
+        model.setMainWindowVisible(true)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        model.setMainWindowVisible(false)
+    }
+
+    func windowDidMiniaturize(_ notification: Notification) {
+        model.setMainWindowVisible(false)
     }
 
     private func sizeInitialWindow(_ window: NSWindow) {
@@ -547,6 +564,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func showMainWindow(_ sender: Any?) {
         window?.makeKeyAndOrderFront(sender)
+        model.setMainWindowVisible(true)
         NSApp.activate(ignoringOtherApps: true)
     }
 

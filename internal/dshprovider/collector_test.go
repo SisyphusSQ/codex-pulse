@@ -71,10 +71,14 @@ func TestDSHRefusesCorruptionTornTailAndUnknownFormat(t *testing.T) {
 	}
 }
 
-type captureWriter struct{ snapshot store.DSHSnapshot }
+type captureWriter struct {
+	snapshot store.DSHSnapshot
+	writes   int
+}
 
 func (w *captureWriter) ReplaceDSHSnapshot(_ context.Context, s store.DSHSnapshot) error {
 	w.snapshot = s
+	w.writes++
 	return nil
 }
 func TestDSHZstdCanonicalGenerationAndLastGood(t *testing.T) {
@@ -153,5 +157,36 @@ func TestDSHDuplicateFilesAndDivergentLineage(t *testing.T) {
 	}
 	if !writer.snapshot.Sessions[0].LineageConflict || writer.snapshot.Sessions[0].CoverageState != "partial" || writer.snapshot.Sources[0].State != "partial" || len(writer.snapshot.UsageEvents) != 2 {
 		t.Fatal("divergent copies were presented as complete or counted twice")
+	}
+}
+
+func TestDSHCollectorZeroChangeSkipsWrite(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "project", "session")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "session.v4.jsonl")
+	if err := os.WriteFile(path, []byte(fixture(false)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	clock := time.UnixMilli(2000)
+	writer := &captureWriter{}
+	c, err := NewCollector(writer, Config{
+		SessionsRoot:   root,
+		MinimumRefresh: time.Second,
+		Now:            func() time.Time { return clock },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	performed, err := c.RefreshIfDue(t.Context())
+	if err != nil || !performed || writer.writes != 1 {
+		t.Fatalf("first RefreshIfDue = (%v, %v), writes=%d, want (true, nil), 1", performed, err, writer.writes)
+	}
+	clock = clock.Add(2 * time.Second)
+	performed, err = c.RefreshIfDue(t.Context())
+	if err != nil || performed || writer.writes != 1 {
+		t.Fatalf("zero-change RefreshIfDue = (%v, %v), writes=%d, want (false, nil), 1", performed, err, writer.writes)
 	}
 }

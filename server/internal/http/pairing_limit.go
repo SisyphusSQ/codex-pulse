@@ -6,6 +6,8 @@ import (
 	"time"
 )
 
+const pairingLimiterCapacity = 2048
+
 // pairingAttempt 是有界匿名入口的短期计数，不保存码或业务身份。
 type pairingAttempt struct {
 	expires time.Time
@@ -34,8 +36,20 @@ func (l *pairingLimiter) Allow(remote string, now time.Time) bool {
 	}
 	entry, found := l.attempts[host]
 	if !found {
-		if len(l.attempts) >= 2048 {
-			return false
+		if len(l.attempts) >= pairingLimiterCapacity {
+			var evictKey string
+			var evictEntry pairingAttempt
+			first := true
+			for key, existing := range l.attempts {
+				if first || existing.expires.Before(evictEntry.expires) || (existing.expires.Equal(evictEntry.expires) && key < evictKey) {
+					evictKey = key
+					evictEntry = existing
+					first = false
+				}
+			}
+			if !first {
+				delete(l.attempts, evictKey)
+			}
 		}
 		entry.expires = now.Add(time.Minute)
 	}

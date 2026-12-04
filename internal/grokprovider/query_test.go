@@ -33,14 +33,16 @@ func (beginner *rejectingProviderBeginner) Begin(
 func TestRejectedBackgroundRefreshClearsSingleFlightFlag(t *testing.T) {
 	t.Parallel()
 	beginner := &rejectingProviderBeginner{}
-	service := &QueryService{beginner: beginner}
+	service, err := NewDisabledQueryService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	service.BindBeginner(beginner)
 	for attempt := int64(1); attempt <= 2; attempt++ {
 		service.scheduleLocalRefresh()
 		deadline := time.Now().Add(time.Second)
 		for time.Now().Before(deadline) {
-			service.refreshMu.Lock()
-			refreshing := service.localRefreshing
-			service.refreshMu.Unlock()
+			refreshing := service.cache.IsRefreshing("local")
 			if beginner.calls.Load() >= attempt && !refreshing {
 				break
 			}
@@ -309,3 +311,27 @@ func TestBillingDecoderAcceptsOfficialConfigEnvelope(t *testing.T) {
 }
 
 func pointerInt64(value int64) *int64 { return &value }
+
+func TestGrokProjectFilterSeparatesGlobalAndMatchedTotals(t *testing.T) {
+	svc, err := NewDisabledQueryService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.cache.SetDisabled(false)
+	svc.cache.SetRefreshing("local", true)
+	svc.cache.Seed(store.GrokSnapshot{
+		Generation:  1,
+		Sessions:    []store.GrokSession{{ExternalSessionID: "a", ProjectKey: "first", LastActivityAtMS: 3000}, {ExternalSessionID: "b", ProjectKey: "second", LastActivityAtMS: 3000}},
+		UsageEvents: []store.GrokUsageEvent{{ExternalSessionID: "a", OccurredAtMS: 2500, TotalTokens: 20}, {ExternalSessionID: "b", OccurredAtMS: 2500, TotalTokens: 30}},
+	})
+	for project, want := range map[string]int64{"first": 20, "absent": 0} {
+		list, err := svc.ListProjects(t.Context(), basequery.Request{ExactTimeRange: &basequery.UTCTimeRange{StartAtMS: 2000, EndAtMS: 4000, TimeZone: "UTC"},
+			Filters: []basequery.FilterTerm{{Field: "projectId", Operator: basequery.FilterEqual, Values: []string{project}}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if *list.GlobalTotals.TotalTokens.Value != 50 || *list.MatchedTotals.TotalTokens.Value != want || *list.PageTotals.TotalTokens.Value != want {
+			t.Fatalf("project %s: global %v, matched %v, page %v", project, *list.GlobalTotals.TotalTokens.Value, *list.MatchedTotals.TotalTokens.Value, *list.PageTotals.TotalTokens.Value)
+		}
+	}
+}

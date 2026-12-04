@@ -300,7 +300,7 @@ it.each([["0","0"],["12345678","1234.6万"],["1234567890","12.3亿"],[null,"—"
   const agyAccount={key:'agy-acct-model',provider:'agy',raw_id:'b2c3d4e5f6a10000'.repeat(4),email:null,plan:'Google AI Ultra 20×',collected_at_ms:now-60000};
   const win5h={
    key:'win:agy.gemini:primary',provider:'agy',account_key:agyAccount.key,identity_state:'confirmed',
-   limit_id:'agy.gemini',window_kind:'primary',window_minutes:300,recorded_tokens:'2050',
+   limit_id:'agy.gemini',window_kind:'primary',window_minutes:300,recorded_tokens:'2050',distinct_clients:3,
    current:{used_percent:40,remaining_percent:60,window_start_at_ms:now-7200000,resets_at_ms:now+3600000,reset_remaining_ms:3600000,snapshot_reset_remaining_ms:3600000,observed_at_ms:now-60000,freshness:'fresh',conflict:false,reason:'trusted',selected_observation_id:'obs-1',selected_client_id:'mac-studio',source:'agy_ls_rpc'},
    cycles:[],observations:[],coverage:'observed_only',
   };
@@ -336,6 +336,8 @@ it.each([["0","0"],["12345678","1234.6万"],["1234567890","12.3亿"],[null,"—"
   mount();
   expect(await screen.findByText('2,050')).toBeInTheDocument();
   expect(screen.getByText('3,250')).toBeInTheDocument();
+  // view=summary 清空 observations 后仍可凭服务端 distinct_clients 点亮多机证据。
+  expect(screen.getAllByText(/多机证据 3 台/).length).toBeGreaterThan(0);
   // Collapsed by default: no /model-usage request until expanded.
   expect(fetcher.mock.calls.some(([p])=>String(p).includes('/model-usage'))).toBe(false);
   const user=userEvent.setup();

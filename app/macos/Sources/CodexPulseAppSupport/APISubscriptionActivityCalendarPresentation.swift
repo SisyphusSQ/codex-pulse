@@ -30,13 +30,7 @@ public struct APISubscriptionActivityCalendarPresentation: Sendable {
               let timeZone = TimeZone(identifier: response.reportingTimeZone)
         else { return nil }
 
-        let formatter = DateFormatter()
-        formatter.calendar = Calendar(identifier: .gregorian)
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = timeZone
-        formatter.dateFormat = "yyyy-MM-dd"
-        formatter.isLenient = false
-
+        let posixLocale = Locale(identifier: "en_US_POSIX")
         let currencies = Set(response.days.flatMap { $0.deepSeek.map(\.currency) })
             .filter { !$0.isEmpty }
             .sorted()
@@ -66,11 +60,17 @@ public struct APISubscriptionActivityCalendarPresentation: Sendable {
         for value in response.days {
             guard !value.dateKey.isEmpty,
                   value.startsAtMs > 0,
-                  let date = formatter.date(from: value.dateKey),
-                  formatter.string(from: date) == value.dateKey,
-                  formatter.string(from: Date(
-                    timeIntervalSince1970: Double(value.startsAtMs) / 1_000
-                  )) == value.dateKey,
+                  let date = FormatterPool.shared.parseDate(
+                    value.dateKey, format: "yyyy-MM-dd", locale: posixLocale,
+                    timeZone: timeZone, isLenient: false
+                  ),
+                  FormatterPool.shared.formatDate(
+                    date, format: "yyyy-MM-dd", locale: posixLocale, timeZone: timeZone
+                  ) == value.dateKey,
+                  FormatterPool.shared.formatDate(
+                    Date(timeIntervalSince1970: Double(value.startsAtMs) / 1_000),
+                    format: "yyyy-MM-dd", locale: posixLocale, timeZone: timeZone
+                  ) == value.dateKey,
                   previousDate.map({ dateCalendar.date(byAdding: .day, value: 1, to: $0) == date }) ?? true
             else { return nil }
             previousDate = date

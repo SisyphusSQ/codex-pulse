@@ -67,7 +67,7 @@ func TestWindowsDSHPlainAndZstdFileStoreQuery(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			service.localRefreshing = true
+			service.cache.SetRefreshing("local", true)
 			value, err := service.UsageCost(ctx, usagecost.UsageCostRequest{ExactRange: &basequery.UTCTimeRange{StartAtMS: 0, EndAtMS: 3000, TimeZone: "UTC"}, Granularity: usagecost.TrendDay})
 			if err != nil || value.Totals.TotalTokens.Value == nil || *value.Totals.TotalTokens.Value != 70 || value.Totals.InputTokens.Value == nil || *value.Totals.InputTokens.Value != 47 || value.Totals.CachedInputTokens.Value == nil || *value.Totals.CachedInputTokens.Value != 35 {
 				t.Fatalf("closed loop: %+v %v", value, err)

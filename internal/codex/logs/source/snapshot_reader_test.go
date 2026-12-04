@@ -81,28 +81,78 @@ func TestSnapshotReaderRejectsSymlinkAndReportsMidReadDrift(t *testing.T) {
 		}
 	})
 
-	t.Run("append during read", func(t *testing.T) {
+	t.Run("pure tail append during read succeeds within snapshot boundary", func(t *testing.T) {
+		home, snapshot, content := snapshotReaderFixture(t)
+		reader, err := NewSnapshotReader(home, 4)
+		if err != nil {
+			t.Fatalf("NewSnapshotReader() error = %v", err)
+		}
+		calls := 0
+		var got []byte
+		offset, err := reader.ReadGrowingLimited(context.Background(), snapshot, 0, 1<<20, func(chunk []byte, _ bool) error {
+			calls++
+			got = append(got, chunk...)
+			if calls == 1 {
+				file, openErr := os.OpenFile(snapshot.Path, os.O_APPEND|os.O_WRONLY, 0)
+				if openErr != nil {
+					return openErr
+				}
+				_, writeErr := file.WriteString("appended-tail\n")
+				closeErr := file.Close()
+				return errors.Join(writeErr, closeErr)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("Read(pure tail append) error = %v, want nil", err)
+		}
+		if offset.Offset != snapshot.Fingerprint.SizeBytes || !bytes.Equal(got, content) {
+			t.Fatalf("Read(pure tail append) offset=%d got=%q want=%q", offset.Offset, got, content)
+		}
+	})
+
+	t.Run("prefix overwrite plus append still returns changed during scan", func(t *testing.T) {
 		home, snapshot, _ := snapshotReaderFixture(t)
 		reader, err := NewSnapshotReader(home, 4)
 		if err != nil {
 			t.Fatalf("NewSnapshotReader() error = %v", err)
 		}
 		calls := 0
-		_, err = reader.Read(context.Background(), snapshot, 0, func([]byte, bool) error {
+		_, err = reader.ReadGrowingLimited(context.Background(), snapshot, 0, 1<<20, func([]byte, bool) error {
 			calls++
 			if calls == 1 {
-				file, openErr := os.OpenFile(snapshot.Path, os.O_APPEND|os.O_WRONLY, 0)
+				file, openErr := os.OpenFile(snapshot.Path, os.O_RDWR, 0)
 				if openErr != nil {
 					return openErr
 				}
-				_, writeErr := file.WriteString("drift\n")
+				_, pwriteErr := file.WriteAt([]byte("XXXX"), 0)
+				_, appendErr := file.WriteAt([]byte("extra\n"), snapshot.Fingerprint.SizeBytes)
 				closeErr := file.Close()
-				return errors.Join(writeErr, closeErr)
+				return errors.Join(pwriteErr, appendErr, closeErr)
 			}
 			return nil
 		})
 		if !errors.Is(err, ErrChangedDuringScan) {
-			t.Fatalf("Read(drift) error = %v, want ErrChangedDuringScan", err)
+			t.Fatalf("Read(prefix overwrite + append) error = %v, want ErrChangedDuringScan", err)
+		}
+	})
+
+	t.Run("truncate during read returns changed during scan", func(t *testing.T) {
+		home, snapshot, _ := snapshotReaderFixture(t)
+		reader, err := NewSnapshotReader(home, 4)
+		if err != nil {
+			t.Fatalf("NewSnapshotReader() error = %v", err)
+		}
+		calls := 0
+		_, err = reader.ReadGrowingLimited(context.Background(), snapshot, 0, 1<<20, func([]byte, bool) error {
+			calls++
+			if calls == 1 {
+				return os.Truncate(snapshot.Path, 2)
+			}
+			return nil
+		})
+		if !errors.Is(err, ErrChangedDuringScan) {
+			t.Fatalf("Read(truncate) error = %v, want ErrChangedDuringScan", err)
 		}
 	})
 }
@@ -311,14 +361,8 @@ func TestSnapshotReaderControlledStopStillValidatesAfterStat(t *testing.T) {
 		result, err := reader.ReadLimited(
 			context.Background(), snapshot, 0, snapshot.Fingerprint.PrefixBytes,
 			func([]byte, bool) error {
-				file, openErr := os.OpenFile(snapshot.Path, os.O_APPEND|os.O_WRONLY, 0)
-				if openErr != nil {
-					return openErr
-				}
-				_, writeErr := file.WriteString("drift\n")
-				closeErr := file.Close()
-				if err := errors.Join(writeErr, closeErr); err != nil {
-					return err
+				if truncErr := os.Truncate(snapshot.Path, 2); truncErr != nil {
+					return truncErr
 				}
 				return StopSnapshotRead(stopCause)
 			},

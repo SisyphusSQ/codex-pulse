@@ -24,20 +24,35 @@ internal static class DashboardTests
         var segments=DashboardPresentation.Reconciled(long.MaxValue,[new("a",long.MaxValue-1,"a"),new("b",1,"b")]);
         Require(segments.Count==2 && DashboardPresentation.Reconciled(long.MaxValue,[new("a",long.MaxValue,"a"),new("b",long.MaxValue,"b")]).Count==0,"chart reconciliation retains int64 precision and rejects overflowed sums");
         Require(DashboardPresentation.Reconciled(0,[null]).Count==0,"unknown model share is never converted to a real zero");
+        var l=new Localization();l.Set("en-US");
         var usage=new UsageCostResponse();
         usage.Trend.Add(new TrendPoint{Key="2026-10-29",StartAtMs=Number(1),EndAtMs=Number(2),Totals=new(){TotalTokens=Number(100)}});
         var model=new UsageModelItem{DimensionKey="a",Model=new(){DisplayName="A very long synthetic model display name / 中文模型"}};
         model.Trend.Add(new TrendPoint{Key="2026-10-29",StartAtMs=Number(1),EndAtMs=Number(2),Totals=new(){TotalTokens=Number(99)}});usage.Models.Add(model);
-        Require(DashboardPresentation.UsageTrend(usage)[0].Segments.Count==0 && DashboardPresentation.UsageTrend(usage)[0].Value==100,"unreconciled model trend displays authoritative total without proportional guesses");
+        Require(DashboardPresentation.UsageTrend(usage,l)[0].Segments.Count==0 && DashboardPresentation.UsageTrend(usage,l)[0].Value==100,"unreconciled model trend displays authoritative total without proportional guesses");
         model.Trend[0].Totals.TotalTokens=Number(100);
-        Require(DashboardPresentation.UsageTrend(usage)[0].Segments.Count==1,"matching model buckets can render an exact stacked trend");
+        Require(DashboardPresentation.UsageTrend(usage,l)[0].Segments.Count==1,"matching model buckets can render an exact stacked trend");
+        usage.Trend[0].ModelBreakdown = new() { Available = false };
+        Require(DashboardPresentation.UsageTrend(usage,l)[0].Segments.Count == 0,
+            "an explicit unavailable breakdown suppresses legacy stacking");
+        usage.Trend[0].ModelBreakdown.Available = true;
+        usage.Trend[0].ModelBreakdown.Segments.Add(new ModelTrendSegment { ModelKey = "other", Tokens = 100 });
+        var authoritative = DashboardPresentation.UsageTrend(usage,l)[0].Segments.Single();
+        Require(authoritative == new ChartSegment("Other models", 100, "other"),
+            "Windows renders the Helper model segment with its localized fallback label");
         var today=new DateOnly(2026,10,29);var at=DateTimeOffset.Parse("2026-10-28T00:00:00+08:00").ToUnixTimeMilliseconds();
         (NumericValue?,NumericValue?,NumericValue?)[] points=[(Number(at),Number(12),Number(1))];
         var complete=DashboardPresentation.Calendar(points,today,"Asia/Hong_Kong",true);
         var partial=DashboardPresentation.Calendar(points,today,"Asia/Hong_Kong",false);
         Require(complete.Count==365 && complete[^1].Tokens==0 && partial[^1].Tokens is null,"only complete annual coverage turns missing dates into true zero");
         var stats=DashboardPresentation.Statistics(complete,12);
-        Require(stats.Total==12 && stats.CurrentStreak==1 && stats.ActiveDays==1 && stats.Complete,"annual streak can continue from yesterday when today has no activity");
+        Require(stats.Total==12 && stats.CurrentStreak==1 && stats.ActiveDays==1 && stats.Complete && stats.AverageActiveDay==12 && stats.PeakDate=="2026-10-28","annual streak can continue from yesterday when today has no activity and computes fallback average/peak date");
+        var goSummary=new ActivitySummary{ActiveDays=42,CurrentStreakDays=5,LongestStreakDays=14,TotalDays=365,TotalTokens=840_000,AverageActiveDayTokens=20_000,PeakDayDate="2026-10-15",PeakDayTokens=95_000};
+        var fromGo=DashboardPresentation.Statistics(goSummary,[],true);
+        Require(fromGo is {Total:840_000,Peak:95_000,ActiveDays:42,CurrentStreak:5,LongestStreak:14,Complete:true,AverageActiveDay:20_000,PeakDate:"2026-10-15"},"annual statistics prefer Go ActivitySummary without recomputing 365 days");
+        Require(DashboardPresentation.CacheHitRate(new UsageCostResponse()) is null && DashboardPresentation.CacheHitRateText(new UsageCostResponse(),l)=="—","absent usage cache hit rate remains unknown");
+        Require(DashboardPresentation.CacheHitRate(new UsageCostResponse{CacheHitRate=76.54})==76.54 && DashboardPresentation.CacheHitRateText(new UsageCostResponse{CacheHitRate=76.54},l)=="76.5%","usage cache hit rate consumes Go normalized percentage directly");
+        Require(DashboardPresentation.CacheHitRate(new UsageCostResponse{CacheHitRate=double.NaN}) is null && DashboardPresentation.CacheHitRate(new UsageCostResponse{CacheHitRate=101}) is null,"invalid usage cache hit rates are rejected");
         Require(DashboardPresentation.Statistics(complete,13).Total is null,"annual totals mismatch does not produce plausible-looking statistics");
         Require(DashboardPresentation.Statistics(partial,12) is{Total:12,Complete:false},"reconciled local subset is explicitly partial rather than globally complete");
         Require(DashboardPresentation.Statistics(DashboardPresentation.Calendar([],today,"Asia/Hong_Kong",false)).Total is null,"an entirely unknown annual window cannot display zero activity statistics");

@@ -28,8 +28,13 @@ func (r *Reporting) ChunkBudget(ctx context.Context, client string) (count, size
 func (r *Reporting) SaveChunk(ctx context.Context, row reporting_do.SnapshotChunk) error {
 	return r.engine.DB(ctx).Create(&row).Error
 }
+
+// ReuseChunk 标记新批次已接手同一片，保护旧失败任务清理期间的重传。
+func (r *Reporting) ReuseChunk(ctx context.Context, row reporting_do.SnapshotChunk, nowMS int64) error {
+	return r.engine.DB(ctx).Model(&row).Where("received_at_ms < ?", nowMS).UpdateColumn("received_at_ms", nowMS).Error
+}
 func (r *Reporting) DeleteChunks(ctx context.Context, client, source string, through int64) error {
-	return r.engine.DB(ctx).Where("client_id = ? AND source_key = ? AND revision <= ?", client, source, through).Where("revision NOT IN (SELECT revision FROM pulse_publication_jobs WHERE client_id = ? AND source_key = ? AND state IN (?,?))", client, source, "pending", "failed").Delete(&reporting_do.SnapshotChunk{}).Error
+	return r.engine.DB(ctx).Where("client_id = ? AND source_key = ? AND revision <= ?", client, source, through).Where("revision NOT IN (SELECT revision FROM pulse_publication_jobs WHERE client_id = ? AND source_key = ? AND (state = 'pending' OR (state = 'failed' AND body <> '')))", client, source).Delete(&reporting_do.SnapshotChunk{}).Error
 }
 func (r *Reporting) SaveSync(ctx context.Context, row reporting_do.DeviceSync) error {
 	var previous reporting_do.DeviceSync

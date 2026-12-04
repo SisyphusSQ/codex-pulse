@@ -47,26 +47,41 @@ func (collector *GrokBotCollector) Refresh(ctx context.Context) error {
 }
 
 func (collector *GrokBotCollector) RefreshIfDue(ctx context.Context) (bool, error) {
-	if collector == nil || ctx == nil {
+	if collector == nil {
 		return false, ErrDashboardProtocol
 	}
+	res := collector.refreshCore(ctx, collector.config.MinimumRefresh, true)
+	if res.Err != nil {
+		return false, res.Err
+	}
+	return res.Attempted, nil
+}
+
+func (collector *GrokBotCollector) refreshCore(
+	ctx context.Context,
+	minimumRefresh time.Duration,
+	recordLocalFailure bool,
+) OnlineRefreshClass {
+	if collector == nil || ctx == nil {
+		return OnlineRefreshClass{Err: ErrDashboardProtocol}
+	}
 	if collector.config.Enabled != nil && !collector.config.Enabled() {
-		return false, nil
+		return OnlineRefreshClass{Disabled: true}
 	}
 	collector.mu.Lock()
 	defer collector.mu.Unlock()
 	now := collector.config.Now()
-	if !collector.last.IsZero() && now.Sub(collector.last) < collector.config.MinimumRefresh {
-		return false, nil
+	if !collector.last.IsZero() && now.Sub(collector.last) < minimumRefresh {
+		return OnlineRefreshClass{}
 	}
 	atMS := now.UnixMilli()
 	status, err := collector.client.GetSandUsageStatus(ctx)
 	if err != nil {
-		return true, collector.recordFailure(ctx, atMS, err)
+		return collector.finishFailure(ctx, atMS, err, recordLocalFailure)
 	}
 	if status.PeriodStartMS < 0 || status.NextResetAtMS <= status.PeriodStartMS ||
 		atMS < status.PeriodStartMS || atMS > status.NextResetAtMS || status.NextResetAtMS <= atMS {
-		return true, collector.recordFailure(ctx, atMS, ErrDashboardProtocol)
+		return collector.finishFailure(ctx, atMS, ErrDashboardProtocol, recordLocalFailure)
 	}
 	commit := store.CursorGrokBotCommit{
 		Generation: atMS, CollectedAtMS: atMS, Included: status.Included,
@@ -74,17 +89,37 @@ func (collector *GrokBotCollector) RefreshIfDue(ctx context.Context) (bool, erro
 	}
 	if status.Included {
 		if status.UsagePercent == nil {
-			return true, collector.recordFailure(ctx, atMS, ErrDashboardProtocol)
+			return collector.finishFailure(ctx, atMS, ErrDashboardProtocol, recordLocalFailure)
 		}
 		commit.UsedPercent = status.UsagePercent
 	}
 	if err := providercontrol.WriteWithCommit(ctx, func() error {
 		return collector.writer.CommitCursorGrokBotObservation(ctx, commit)
 	}); err != nil {
-		return true, fmt.Errorf("%w: persist grok bot observation", ErrDashboardProtocol)
+		return OnlineRefreshClass{
+			Attempted: true, Remote: true,
+			Err: fmt.Errorf("%w: persist grok bot observation", ErrDashboardProtocol),
+		}
 	}
 	collector.last = now
-	return true, nil
+	return OnlineRefreshClass{Attempted: true, Remote: true}
+}
+
+func (collector *GrokBotCollector) finishFailure(
+	ctx context.Context,
+	atMS int64,
+	cause error,
+	recordLocalFailure bool,
+) OnlineRefreshClass {
+	result := classifyCursorOnlineError(cause)
+	if recordLocalFailure || result.Remote || result.Attempted {
+		if err := collector.recordFailure(ctx, atMS, cause); err != nil {
+			result.Err = err
+			result.Attempted = true
+			return result
+		}
+	}
+	return result
 }
 
 func (collector *GrokBotCollector) recordFailure(ctx context.Context, atMS int64, cause error) error {

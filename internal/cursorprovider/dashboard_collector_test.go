@@ -189,8 +189,8 @@ func TestDashboardCollectorBackgroundRefreshRecordsAuthFailure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewDashboardCollector() error = %v", err)
 	}
-	if performed, err := collector.RefreshIfDue(context.Background()); err != nil || !performed {
-		t.Fatalf("RefreshIfDue() = %v, %v", performed, err)
+	if performed, err := collector.RefreshIfDue(context.Background()); !errors.Is(err, ErrDesktopAuthExpired) || performed {
+		t.Fatalf("RefreshIfDue() = %v, %v, want (false, ErrDesktopAuthExpired)", performed, err)
 	}
 	if capture.commits != 0 || len(capture.failures) != 1 || capture.failures[0] != "auth_expired" {
 		t.Fatalf("writes = commits:%d failures:%v", capture.commits, capture.failures)
@@ -240,5 +240,42 @@ func TestDashboardCollectorRejectsAggregateThatCannotCrossRPCExactly(t *testing.
 	}
 	if capture.commits != 0 || len(capture.failures) != 1 || capture.failures[0] != "schema_incompatible" {
 		t.Fatalf("writes = commits:%d failures:%v", capture.commits, capture.failures)
+	}
+}
+
+type endlessPageDashboardClient struct {
+	current CurrentPeriodUsage
+	pages   int
+}
+
+func (c *endlessPageDashboardClient) GetCurrentPeriodUsage(context.Context) (CurrentPeriodUsage, error) {
+	return c.current, nil
+}
+
+func (c *endlessPageDashboardClient) GetFilteredUsageEvents(_ context.Context, _ UsageEventsRequest) (UsageEventsPage, error) {
+	c.pages++
+	return UsageEventsPage{
+		TotalCount: int64(maxDashboardUsagePages+10) * int64(dashboardPageSize),
+		Events:     []DashboardUsageEvent{{OccurredAtMS: 2_000, Kind: 1}},
+	}, nil
+}
+
+func TestDashboardCollectorStopsAtMaxPageLimit(t *testing.T) {
+	t.Parallel()
+	client := &endlessPageDashboardClient{
+		current: CurrentPeriodUsage{BillingCycleStartMS: 1_000, BillingCycleEndMS: 9_000},
+	}
+	capture := &dashboardSnapshotCapture{}
+	collector, err := NewDashboardCollector(client, capture, DashboardCollectorConfig{
+		Now: func() time.Time { return time.UnixMilli(5_000) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := collector.Refresh(context.Background()); !errors.Is(err, ErrDashboardProtocol) {
+		t.Fatalf("Refresh() error = %v, want ErrDashboardProtocol", err)
+	}
+	if client.pages != int(maxDashboardUsagePages) {
+		t.Fatalf("pages fetched = %d, want capped at %d", client.pages, maxDashboardUsagePages)
 	}
 }

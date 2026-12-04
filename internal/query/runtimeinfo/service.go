@@ -153,7 +153,9 @@ func (service *Service) QuotaCurrent(
 	if err != nil {
 		return QuotaCurrentResponse{}, err
 	}
-	return QuotaCurrentResponse{Meta: meta, Current: current}, nil
+	response := QuotaCurrentResponse{Meta: meta, Current: current}
+	NormalizeQuotaCurrentResponse(&response)
+	return response, nil
 }
 
 func (service *Service) QuotaPace(

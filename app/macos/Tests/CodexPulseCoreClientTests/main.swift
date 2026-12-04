@@ -206,6 +206,46 @@ private func testLifecycleTransitionReentrancy() async throws {
     try expect(await harness.streamCallCount(), 1, "resume-vs-stop stream launch count")
 }
 
+private func testFailedSleepLifecycleResumesFromTheBeginning() async throws {
+    let starts = ReadyCounter()
+    let mismatchedCursor = ReadyFlag()
+    let received = ReadyFlag()
+    let controller = InvalidationStreamController(
+        domains: ["index"],
+        consumeInvalidations: { _, cursor, onReady, onEvent in
+            if cursor != 0 { await mismatchedCursor.markReady() }
+            await starts.increment()
+            await onReady()
+            var event = Codexpulse_Core_V1_QueryInvalidationEvent()
+            event.sequence = 7
+            event.domain = "index"
+            event.version = CodexPulseTransportContract.invalidationVersion
+            try await onEvent(event)
+            try await Task.sleep(for: .seconds(60))
+        },
+        notifyLifecycle: { event in
+            if event == .systemWillSleep { throw RPCError(code: .unavailable, message: "asleep") }
+        },
+        onEvent: { _ in await received.markReady() }
+    )
+    await controller.start()
+    try await waitUntil("initial event before sleep") { await received.isReady() }
+    do {
+        try await controller.prepareForSleep()
+        throw TestFailure.mismatch("a failed sleep notification was reported as successful")
+    } catch let error as RPCError {
+        try expect(error.code, .unavailable, "sleep lifecycle failure")
+    }
+    try expect(await controller.snapshot().0, .sleeping, "sleep failure keeps a wakeable stream")
+    try expect(await controller.requiresFullResyncOnWake(), true, "sleep failure requires resync")
+    try await controller.resumeAfterWake()
+    try await controller.waitUntilReady()
+    try expect(await starts.value(), 2, "wake starts a replacement stream")
+    try expect(await mismatchedCursor.isReady(), false, "wake resync must discard the old cursor")
+    try expect(await controller.requiresFullResyncOnWake(), false, "wake consumes the resync requirement")
+    await controller.stop()
+}
+
 private func testStreamGenerationIsolation() async throws {
     let harness = StreamRaceHarness()
     let readyCounter = ReadyCounter()
@@ -294,11 +334,15 @@ private func testReconnectBudget() async throws {
 private func makeProbeScript(
     at path: String,
     startupDelay: Double = 0,
-    socketPermissionDelay: Double = 0
+    socketPermissionDelay: Double = 0,
+    ignoresTermination: Bool = false
 ) throws {
     let script = """
     #!/usr/bin/python3
-    import os, socket, sys, time
+    import os, signal, socket, sys, time
+    stubborn = \(ignoresTermination ? "True" : "False")
+    if stubborn:
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
     values = sys.argv[1:]
     def value(flag):
         return values[values.index(flag) + 1]
@@ -330,6 +374,8 @@ private func makeProbeScript(
     time.sleep(\(socketPermissionDelay))
     os.chmod(socket_path, 0o600)
     server.listen(1)
+    while stubborn:
+        signal.pause()
     while os.read(auth_fd, 1):
         pass
     server.close()
@@ -425,6 +471,20 @@ private func testSupervisorSecurityAndCancellation() async throws {
         throw TestFailure.mismatch("supervisor accepted a socket before the 0600 readback")
     }
     await permissionSupervisor.stop(mode: .kill)
+
+    let stubbornProbe = root + "/stubborn-probe.py"
+    try makeProbeScript(at: stubbornProbe, ignoresTermination: true)
+    let stubbornSupervisor = HelperSupervisor(configuration: .init(
+        executablePath: stubbornProbe, runtimeDirectory: root + "/stubborn-runtime",
+        terminateTimeout: .milliseconds(60)
+    ))
+    let stubborn = try await stubbornSupervisor.start()
+    await stubbornSupervisor.stop(mode: .terminate)
+    try expect(try await stubbornSupervisor.waitForExit(), 128 + SIGKILL, "terminate escalates to SIGKILL")
+    try expect(Darwin.kill(stubborn.processID, 0), -1, "the stopped child must be reaped")
+    try FileManager.default.removeItem(atPath: stubborn.socketPath)
+    _ = try await stubbornSupervisor.start()
+    await stubbornSupervisor.stop(mode: .kill)
 
     let delayedProbePath = root + "/delayed-probe.py"
     try makeProbeScript(at: delayedProbePath, startupDelay: 5)
@@ -610,6 +670,7 @@ struct ContractTestMain {
         try await testReconnectBudget()
         try await testReadRetryPolicy()
         try await testLifecycleTransitionReentrancy()
+        try await testFailedSleepLifecycleResumesFromTheBeginning()
         try testStartupPipePayloadContainsOnlyBearerToken()
         try await testSupervisorSecurityAndCancellation()
         try await testCrossLanguageCancellation()

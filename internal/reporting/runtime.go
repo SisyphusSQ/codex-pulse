@@ -15,20 +15,47 @@ import (
 
 // Runtime has one serialized operation owner. Close cancels and joins its worker
 // before closing reporting.db; no process or scheduler survives the owning App.
+const syncCapabilitiesTTL = 5 * time.Minute
+
 type Runtime struct {
-	state        *State
-	source       Source
-	ctx          context.Context
-	cancel       context.CancelFunc
-	done         chan struct{}
-	shutdownDone chan struct{}
-	wake         chan struct{}
-	operations   sync.Mutex
-	cycleMu      sync.Mutex
-	cycleCancel  context.CancelFunc
-	closeOnce    sync.Once
-	closeErr     error
-	version      string
+	state          *State
+	source         Source
+	ctx            context.Context
+	cancel         context.CancelFunc
+	done           chan struct{}
+	shutdownDone   chan struct{}
+	wake           chan struct{}
+	operations     sync.Mutex
+	cycleMu        sync.Mutex
+	cycleCancel    context.CancelFunc
+	closeOnce      sync.Once
+	closeErr       error
+	version        string
+	capsEndpoint   string
+	capsCredential string
+	capsValue      syncCapabilities
+	capsCheckedAt  time.Time
+}
+
+func (r *Runtime) invalidateCapabilities() {
+	r.capsEndpoint = ""
+	r.capsCredential = ""
+	r.capsCheckedAt = time.Time{}
+}
+
+func (r *Runtime) cachedSyncCapabilities(ctx context.Context, client *Client, cfg credentialSettings) (syncCapabilities, error) {
+	if r.capsEndpoint == cfg.Endpoint && r.capsCredential == cfg.Credential && !r.capsCheckedAt.IsZero() && time.Since(r.capsCheckedAt) < syncCapabilitiesTTL {
+		return r.capsValue, nil
+	}
+	caps, err := client.syncCapabilities(ctx, cfg.Credential)
+	if err != nil {
+		return syncCapabilities{}, err
+	}
+	r.capsEndpoint = cfg.Endpoint
+	r.capsCredential = cfg.Credential
+	r.capsValue = caps
+	r.capsCheckedAt = time.Now()
+	return caps, nil
 }
 
 func Start(state *State, source Source) *Runtime {
@@ -96,6 +123,7 @@ func (r *Runtime) Pair(ctx context.Context, request PairRequest) (Status, error)
 	if err := r.state.saveSettings(ctx, cfg); err != nil {
 		return Status{}, ErrUnavailable
 	}
+	r.invalidateCapabilities()
 	return r.state.Status(ctx)
 }
 func (r *Runtime) Configure(ctx context.Context, request ConfigureRequest) (Status, error) {
@@ -155,6 +183,7 @@ func (r *Runtime) Configure(ctx context.Context, request ConfigureRequest) (Stat
 	if err := r.state.saveSettings(ctx, cfg); err != nil {
 		return Status{}, ErrUnavailable
 	}
+	r.invalidateCapabilities()
 	r.signal()
 	return r.state.Status(ctx)
 }
@@ -177,9 +206,14 @@ func (r *Runtime) SyncNow(ctx context.Context) (Status, error) {
 	if status.State == "reconnect_required" {
 		return status, ErrReconnect
 	}
-	if err := r.state.resetCursors(ctx, credentialSettings{Endpoint: status.Endpoint, ClientID: status.ClientID}.partition()); err != nil {
+	partition := credentialSettings{Endpoint: status.Endpoint, ClientID: status.ClientID}.partition()
+	if err := r.state.resetCursors(ctx, partition); err != nil {
 		return Status{}, ErrUnavailable
 	}
+	if err := r.state.resetRetries(ctx, partition); err != nil {
+		return Status{}, ErrUnavailable
+	}
+	r.invalidateCapabilities()
 	if status.State == "protocol_rejected" {
 		// 用户显式重试允许修复后的导出器重新运行；自动调度仍暂停协议拒绝，
 		// 已提交的队列正文和配对不变，中心再次拒绝时会重新进入暂停状态。
@@ -261,7 +295,7 @@ func (r *Runtime) run() {
 }
 
 func nextCycleDelay(interval int64, retry time.Duration, again bool, err error) (time.Duration, time.Duration) {
-	if errors.Is(err, ErrBatchDeferred) || errors.Is(err, ErrProcessing) || errors.Is(err, ErrPublicationFailed) {
+	if errors.Is(err, ErrBatchDeferred) || errors.Is(err, ErrBatchRejected) || errors.Is(err, ErrProcessing) || errors.Is(err, ErrPublicationFailed) {
 		return min(5*time.Second, time.Duration(interval)*time.Second), time.Second
 	}
 	// 不可用来源仍保留错误和未完成状态，但不能拖慢其他来源已就绪的分页。
@@ -284,7 +318,7 @@ func finiteState(err error) string {
 		return "processing"
 	case errors.Is(err, ErrPublicationFailed):
 		return "publication_failed"
-	case errors.Is(err, ErrBatchDeferred):
+	case errors.Is(err, ErrBatchDeferred), errors.Is(err, ErrBatchRejected):
 		return "partial"
 	case errors.Is(err, ErrReconnect):
 		return "reconnect_required"
@@ -312,6 +346,9 @@ func (r *Runtime) cycle(ctx context.Context, cfg credentialSettings) (again bool
 			return
 		}
 		if returnErr != nil {
+			if errors.Is(returnErr, ErrReconnect) || errors.Is(returnErr, ErrProtocol) {
+				r.invalidateCapabilities()
+			}
 			cfg.State = finiteState(returnErr)
 		}
 		if err := r.state.saveSettings(r.ctx, cfg); err != nil {
@@ -340,7 +377,7 @@ func (r *Runtime) cycle(ctx context.Context, cfg credentialSettings) (again bool
 			}
 			receipt, err := client.Upload(ctx, cfg.Credential, item)
 			if err != nil {
-				if item.SourceKey != "" && (errors.Is(err, ErrTransport) || errors.Is(err, ErrProcessing) || errors.Is(err, ErrPublicationFailed)) {
+				if errors.Is(err, ErrBatchRejected) || errors.Is(err, ErrProcessing) || errors.Is(err, ErrPublicationFailed) || (item.SourceKey != "" && errors.Is(err, ErrTransport)) {
 					if e := r.state.deferBatch(ctx, item, err); e != nil {
 						return e
 					}
@@ -385,7 +422,15 @@ func (r *Runtime) cycle(ctx context.Context, cfg credentialSettings) (again bool
 			}
 		}
 	}
-	providers := []string{"codex", "cursor", "grok", "dsh", "agy"}
+	providers := reportingv1.ProviderIDs()
+	// 单轮 cycle 顶部统一同步一次账号身份，避免跨 Provider / 多分页重复读取与写事务。
+	if capturer, ok := r.source.(interface{ CaptureIdentities(context.Context) error }); ok {
+		if err := capturer.CaptureIdentities(ctx); err == nil {
+			ctx = withIdentitiesCaptured(ctx)
+		} else if !errors.Is(err, store.ErrReportingSource) && !errors.Is(err, store.ErrReportingProviderDisabled) {
+			record("codex", err)
+		}
+	}
 	var caps syncCapabilities
 	var capsErr error
 	_, hasPaidCredits := r.source.(interface {
@@ -395,7 +440,7 @@ func (r *Runtime) cycle(ctx context.Context, cfg credentialSettings) (again bool
 		ExportAGYAccountUsage(context.Context, string, int64) (bool, error)
 	})
 	if hasPaidCredits || hasAGYAccountUsage {
-		caps, capsErr = client.syncCapabilities(ctx, cfg.Credential)
+		caps, capsErr = r.cachedSyncCapabilities(ctx, client, cfg)
 		if capsErr != nil {
 			// 能力查询的连接和鉴权错误属于中心连接，不能写进 Provider 的协议状态。
 			returnErr = capsErr

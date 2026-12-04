@@ -146,10 +146,17 @@ func openNormalRuntime(
 		_ = database.Close(context.Background())
 		return nil, err
 	}
+	credentialStore.SetOnChange(func(changedService string) {
+		composition.apiSubscriptions.InvalidateService(changedService)
+		apiSamplingRuntime.Trigger()
+		notifyQueryInvalidation(composition.invalidation, context.Background(), core.InvalidationSettings)
+		notifyQueryInvalidation(composition.invalidation, context.Background(), core.InvalidationQuota)
+	})
 	controlRuntime, err := startApplicationControlRuntime(ctx, ApplicationControlRuntimeConfig{
 		Database: database, Preferences: preferenceStore, Controller: controller,
 		Invalidation: config.Broker, LightMetadata: lightindex.LocalMetadataProvider{},
 		DefaultCodexHome: config.DefaultCodexHome,
+		AGYAccountReader: composition.agyAccountReader,
 	})
 	if err != nil {
 		_ = apiSamplingRuntime.Close(context.Background())

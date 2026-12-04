@@ -487,6 +487,7 @@ func TestCollectorRejectsStaleGenerationWriteAfterDisable(t *testing.T) {
 		Cursor: preferences.ProviderPreference{Intent: preferences.ProviderIntentDisabled},
 		Grok:   preferences.ProviderPreference{Intent: preferences.ProviderIntentAuto},
 		DSH:    preferences.ProviderPreference{Intent: preferences.ProviderIntentAuto},
+		AGY:    preferences.ProviderPreference{Intent: preferences.ProviderIntentAuto},
 	}); err != nil {
 		t.Fatalf("Apply() error = %v", err)
 	}
@@ -504,4 +505,67 @@ type staticCollectorPreferences struct {
 
 func (store staticCollectorPreferences) LoadPreferences(context.Context) (preferences.Snapshot, error) {
 	return store.snapshot, nil
+}
+
+func TestCursorCollectorZeroChangeSkipsWriteAndUsesStateCache(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	state := filepath.Join(root, "state.vscdb")
+	db := openFixtureDatabase(t, state)
+	mustExec(t, db, `PRAGMA user_version=1`)
+	mustExec(t, db, `CREATE TABLE composerHeaders(composerId TEXT,createdAt INTEGER,lastUpdatedAt INTEGER,value TEXT)`)
+	mustExec(t, db, `CREATE TABLE cursorDiskKV(key TEXT,value TEXT)`)
+	const sessID = "11111111-1111-1111-1111-111111111111"
+	mustExec(t, db, `INSERT INTO composerHeaders VALUES ('`+sessID+`',1000,2000,'{"name":"Cached Session"}')`)
+	mustExec(t, db, `INSERT INTO cursorDiskKV VALUES ('bubbleId:`+sessID+`:b1','{"requestId":"req-1","createdAt":"1500","modelInfo":{"modelName":"claude-4"},"tokenCount":{"inputTokens":10,"outputTokens":20}}')`)
+	_ = db.Close()
+
+	projects := filepath.Join(root, "projects")
+	transcriptDir := filepath.Join(projects, "proj-a", "agent-transcripts")
+	if err := os.MkdirAll(transcriptDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	transcriptPath := filepath.Join(transcriptDir, sessID+".jsonl")
+	if err := os.WriteFile(transcriptPath, []byte(`{"message":{"content":[{"type":"tool_use","name":"read_file"}]}}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	clock := time.UnixMilli(5000)
+	capture := &snapshotCapture{}
+	collector, err := NewCollector(capture, Config{
+		ProjectsRoot:         projects,
+		StateDatabase:        state,
+		ConversationDatabase: filepath.Join(root, "conversation.db"),
+		AITrackingDatabase:   filepath.Join(root, "tracking.db"),
+		MinimumRefresh:       time.Second,
+		Now:                  func() time.Time { return clock },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	performed, err := collector.RefreshIfDue(context.Background())
+	if err != nil || !performed || capture.writes != 1 {
+		t.Fatalf("first RefreshIfDue = (%v, %v), writes=%d, want (true, nil), 1", performed, err, capture.writes)
+	}
+	clock = clock.Add(2 * time.Second)
+	performed, err = collector.RefreshIfDue(context.Background())
+	if err != nil || performed || capture.writes != 1 {
+		t.Fatalf("zero-change RefreshIfDue = (%v, %v), writes=%d, want (false, nil), 1", performed, err, capture.writes)
+	}
+	// 修改单个 transcript 文件时，state.vscdb 命中内存缓存且成功写入新快照
+	if err := os.WriteFile(transcriptPath, []byte(`{"message":{"content":[{"type":"tool_use","name":"read_file"},{"type":"tool_use","name":"write_file"}]}}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stamp := time.Now().Add(2 * time.Second)
+	if err := os.Chtimes(transcriptPath, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+	clock = clock.Add(2 * time.Second)
+	performed, err = collector.RefreshIfDue(context.Background())
+	if err != nil || !performed || capture.writes != 2 {
+		t.Fatalf("after transcript change RefreshIfDue = (%v, %v), writes=%d, want (true, nil), 2", performed, err, capture.writes)
+	}
+	if len(capture.snapshot.Sessions) != 1 || len(capture.snapshot.ToolEvents) != 2 {
+		t.Fatalf("snapshot after stateCache replay = sessions:%d tools:%d, want 1/2", len(capture.snapshot.Sessions), len(capture.snapshot.ToolEvents))
+	}
 }

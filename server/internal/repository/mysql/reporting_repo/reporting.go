@@ -65,18 +65,21 @@ func (r *Reporting) SaveSource(ctx context.Context, source reporting_do.SessionS
 	return r.engine.DB(ctx).Save(&source).Error
 }
 func (r *Reporting) Sources(ctx context.Context, sessionKey string) (sources []reporting_do.SessionSource, err error) {
-	defer func() {
-		if err == nil {
-			for i := range sources {
-				sources[i].Payload, err = ResolvePayload(ctx, r.engine.DB(ctx), sources[i].Payload)
-				if err != nil {
-					return
-				}
-			}
-		}
-	}()
 	// Locking reads also see the latest committed versions under MySQL repeatable-read.
-	err = r.engine.DB(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).Where("session_key = ?", sessionKey).Order("id").Limit(129).Find(&sources).Error
+	if err = r.engine.DB(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).Where("session_key = ?", sessionKey).Order("id").Limit(129).Find(&sources).Error; err != nil {
+		return
+	}
+	payloads := make([]string, len(sources))
+	for i := range sources {
+		payloads[i] = sources[i].Payload
+	}
+	resolved, err := ResolvePayloads(ctx, r.engine.DB(ctx), payloads)
+	if err != nil {
+		return nil, err
+	}
+	for i := range sources {
+		sources[i].Payload = resolved[i]
+	}
 	return
 }
 func (r *Reporting) Canonical(ctx context.Context, key string) (row reporting_do.CanonicalSnapshot, err error) {
@@ -115,42 +118,101 @@ func (r *Reporting) SaveProject(ctx context.Context, row reporting_do.Project) e
 	// 来源更新不能覆盖管理端显式 group_id；只更新本来源元数据。
 	return r.engine.DB(ctx).Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "id"}}, DoUpdates: clause.AssignmentColumns([]string{"name", "updated_at_ms"})}).Create(&row).Error
 }
-func (r *Reporting) Account(ctx context.Context, key string) (row reporting_do.Account, err error) {
-	err = r.engine.DB(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", key).Take(&row).Error
-	return
+func (r *Reporting) EnsureAccounts(ctx context.Context, rows []reporting_do.Account) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	return r.engine.DB(ctx).Clauses(clause.OnConflict{DoNothing: true}).CreateInBatches(rows, 250).Error
 }
-func (r *Reporting) SaveAccount(ctx context.Context, row reporting_do.Account) error {
-	return r.engine.DB(ctx).Save(&row).Error
+func (r *Reporting) LockAccounts(ctx context.Context, keys []string) (out map[string]reporting_do.Account, err error) {
+	out = make(map[string]reporting_do.Account, len(keys))
+	for start := 0; start < len(keys); start += 500 {
+		var rows []reporting_do.Account
+		if err = r.engine.DB(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).Where("id IN ?", keys[start:min(start+500, len(keys))]).Order("id").Find(&rows).Error; err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			out[row.ID] = row
+		}
+	}
+	return out, nil
 }
-func (r *Reporting) Binding(ctx context.Context, key string) (row reporting_do.AccountBinding, err error) {
-	err = r.engine.DB(ctx).Where("id = ?", key).Take(&row).Error
-	return
+func (r *Reporting) SaveAccounts(ctx context.Context, rows []reporting_do.Account) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	return r.engine.DB(ctx).Clauses(clause.OnConflict{UpdateAll: true}).CreateInBatches(rows, 250).Error
 }
-func (r *Reporting) SaveBinding(ctx context.Context, row reporting_do.AccountBinding) error {
+func (r *Reporting) BindingsByIDs(ctx context.Context, ids []string) (out map[string]reporting_do.AccountBinding, err error) {
+	out = make(map[string]reporting_do.AccountBinding, len(ids))
+	for start := 0; start < len(ids); start += 500 {
+		var rows []reporting_do.AccountBinding
+		if err = r.engine.DB(ctx).Where("id IN ?", ids[start:min(start+500, len(ids))]).Find(&rows).Error; err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			out[row.ID] = row
+		}
+	}
+	return out, nil
+}
+func (r *Reporting) SaveBindings(ctx context.Context, rows []reporting_do.AccountBinding) error {
+	if len(rows) == 0 {
+		return nil
+	}
 	db := r.engine.DB(ctx)
-	if err := db.Save(&row).Error; err != nil {
+	if err := db.Clauses(clause.OnConflict{UpdateAll: true}).CreateInBatches(rows, 250).Error; err != nil {
 		return err
 	}
 	// HMAC-only records can be attached only through the same collector/scope proof.
 	// Legacy unassigned history needs an explicit upstream linked-history export.
-	if err := db.Model(&reporting_do.QuotaObservation{}).Where("client_id = ? AND provider = ? AND local_scope = ? AND account_key IS NULL AND history_origin IN ?", row.ClientID, row.Provider, row.LocalScope, []string{"pending_association", "confirmed"}).Updates(map[string]any{"account_key": row.AccountKey, "history_origin": "confirmed"}).Error; err != nil {
-		return err
+	for _, row := range rows {
+		if err := db.Model(&reporting_do.QuotaObservation{}).Where("client_id = ? AND provider = ? AND local_scope = ? AND account_key IS NULL AND history_origin IN ?", row.ClientID, row.Provider, row.LocalScope, []string{"pending_association", "confirmed"}).Updates(map[string]any{"account_key": row.AccountKey, "history_origin": "confirmed"}).Error; err != nil {
+			return err
+		}
+		if err := db.Model(&reporting_do.ResetCredits{}).Where("client_id = ? AND provider = ? AND local_scope = ? AND account_key IS NULL", row.ClientID, row.Provider, row.LocalScope).Update("account_key", row.AccountKey).Error; err != nil {
+			return err
+		}
 	}
-	return db.Model(&reporting_do.ResetCredits{}).Where("client_id = ? AND provider = ? AND local_scope = ? AND account_key IS NULL", row.ClientID, row.Provider, row.LocalScope).Update("account_key", row.AccountKey).Error
+	return nil
 }
-func (r *Reporting) Observation(ctx context.Context, id string) (row reporting_do.QuotaObservation, err error) {
-	err = r.engine.DB(ctx).Where("id = ?", id).Take(&row).Error
-	return
+func (r *Reporting) ObservationsByIDs(ctx context.Context, ids []string) (out map[string]reporting_do.QuotaObservation, err error) {
+	out = make(map[string]reporting_do.QuotaObservation, len(ids))
+	for start := 0; start < len(ids); start += 500 {
+		var rows []reporting_do.QuotaObservation
+		if err = r.engine.DB(ctx).Where("id IN ?", ids[start:min(start+500, len(ids))]).Find(&rows).Error; err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			out[row.ID] = row
+		}
+	}
+	return out, nil
 }
-func (r *Reporting) SaveObservation(ctx context.Context, row reporting_do.QuotaObservation) error {
-	return r.engine.DB(ctx).Save(&row).Error
+func (r *Reporting) SaveObservations(ctx context.Context, rows []reporting_do.QuotaObservation) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	return r.engine.DB(ctx).Clauses(clause.OnConflict{UpdateAll: true}).CreateInBatches(rows, 250).Error
 }
-func (r *Reporting) Credits(ctx context.Context, id string) (row reporting_do.ResetCredits, err error) {
-	err = r.engine.DB(ctx).Where("id = ?", id).Take(&row).Error
-	return
+func (r *Reporting) CreditsByIDs(ctx context.Context, ids []string) (out map[string]reporting_do.ResetCredits, err error) {
+	out = make(map[string]reporting_do.ResetCredits, len(ids))
+	for start := 0; start < len(ids); start += 500 {
+		var rows []reporting_do.ResetCredits
+		if err = r.engine.DB(ctx).Where("id IN ?", ids[start:min(start+500, len(ids))]).Find(&rows).Error; err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			out[row.ID] = row
+		}
+	}
+	return out, nil
 }
-func (r *Reporting) SaveCredits(ctx context.Context, row reporting_do.ResetCredits) error {
-	return r.engine.DB(ctx).Save(&row).Error
+func (r *Reporting) SaveCreditsBatch(ctx context.Context, rows []reporting_do.ResetCredits) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	return r.engine.DB(ctx).Clauses(clause.OnConflict{UpdateAll: true}).CreateInBatches(rows, 250).Error
 }
 func (r *Reporting) DeviceStatus(ctx context.Context, client, provider string) (row reporting_do.DeviceStatus, err error) {
 	err = r.engine.DB(ctx).Where("client_id = ? AND provider = ?", client, provider).Take(&row).Error
@@ -158,10 +220,6 @@ func (r *Reporting) DeviceStatus(ctx context.Context, client, provider string) (
 }
 func (r *Reporting) SaveStatus(ctx context.Context, row reporting_do.DeviceStatus) error {
 	return r.engine.DB(ctx).Save(&row).Error
-}
-
-func (r *Reporting) EnsureAccount(ctx context.Context, row reporting_do.Account) error {
-	return r.engine.DB(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&row).Error
 }
 
 func (r *Reporting) LockProjects(ctx context.Context, ids []string) (rows []reporting_do.Project, err error) {

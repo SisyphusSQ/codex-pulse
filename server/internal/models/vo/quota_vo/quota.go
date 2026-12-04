@@ -49,6 +49,7 @@ type Cycle struct {
 }
 type Window struct {
 	RecordedTokens   *string       `json:"recorded_tokens"`
+	DistinctClients  int           `json:"distinct_clients,omitzero"`
 	ObservationCount int64         `json:"observation_count,omitzero"`
 	ObservationPage  int           `json:"observation_page,omitzero"`
 	ObservationLimit int           `json:"observation_limit,omitzero"`

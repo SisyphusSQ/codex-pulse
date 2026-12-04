@@ -49,7 +49,7 @@ func (repository *Repository) UsageCostRange(
 	}
 
 	var snapshot UsageCostRangeSnapshot
-	err = repository.database.View(ctx, func(ctx context.Context, connection *gorm.DB) error {
+	err = repository.database.ViewSnapshot(ctx, func(ctx context.Context, connection *gorm.DB) error {
 		database := connection.WithContext(ctx)
 		handled, err := loadLightUsageCostRange(ctx, database, filter, location, &snapshot)
 		if err != nil {
@@ -100,10 +100,33 @@ type lightTimedAggregateProjection struct {
 	ReasoningTokens   int64 `gorm:"column:reasoning_tokens"`
 }
 
+type lightTimedModelAggregateProjection struct {
+	CWD               string  `gorm:"column:cwd"`
+	ThreadName        *string `gorm:"column:thread_name"`
+	SessionID         string  `gorm:"column:session_id"`
+	FirstObservedAtMS int64   `gorm:"column:first_observed_at_ms"`
+	LastObservedAtMS  int64   `gorm:"column:last_observed_at_ms"`
+	BucketStartMS     int64   `gorm:"column:bucket_start_ms"`
+	PricingVersion    string  `gorm:"column:pricing_version"`
+	ModelKey          *string `gorm:"column:model_key"`
+	ModelSource       string  `gorm:"column:model_source"`
+	InputTokens       int64   `gorm:"column:input_tokens"`
+	CachedInputTokens int64   `gorm:"column:cached_input_tokens"`
+	OutputTokens      int64   `gorm:"column:output_tokens"`
+	ReasoningTokens   int64   `gorm:"column:reasoning_tokens"`
+}
+
 type lightUsageSegment struct {
 	bucketStartMS int64
 	startAtMS     int64
 	endAtMS       int64
+}
+
+type lightPricedUsageSegment struct {
+	bucketStartMS  int64
+	startAtMS      int64
+	endAtMS        int64
+	pricingVersion string
 }
 
 type lightPricingCatalog struct {
@@ -193,12 +216,8 @@ func loadLightUsageCostRange(
 			}
 		}
 	} else {
-		var rows []lightTimedRangeProjection
-		if err := database.Table("light_token_timed AS timed").
-			Select("timed.session_id, timed.observed_at_ms, timed.model_key, timed.model_source, timed.input_tokens, timed.cached_input_tokens, timed.output_tokens, timed.reasoning_tokens").
-			Joins("JOIN light_sessions AS session ON session.session_id = timed.session_id AND session.active_token_generation = timed.generation").
-			Where("timed.observed_at_ms >= ? AND timed.observed_at_ms < ?", filter.StartAtMS, filter.EndAtMS).
-			Order("timed.observed_at_ms, timed.session_id, timed.source_offset").Find(&rows).Error; err != nil {
+		rows, err := loadLightTimedModelAggregates(ctx, database, filter, location, catalogs, false)
+		if err != nil {
 			return false, err
 		}
 		hasRows = len(rows) > 0
@@ -206,18 +225,16 @@ func loadLightUsageCostRange(
 			if err := ctx.Err(); err != nil {
 				return false, err
 			}
-			version := ""
-			if catalog := effectiveLightPricingCatalog(catalogs, row.ObservedAtMS); catalog != nil {
-				version = catalog.version.PricingVersion
-				usedVersions[version] = struct{}{}
+			if row.PricingVersion != "" {
+				usedVersions[row.PricingVersion] = struct{}{}
 			}
 			dimension := lightModelDimension(row.ModelKey, row.ModelSource)
 			if err := addLightCostGroup(
 				groups,
 				lightCostGroupKey{
-					bucketStartMS:  analyticsBucketStart(row.ObservedAtMS, filter, location),
+					bucketStartMS:  row.BucketStartMS,
 					dimensionKey:   dimension.key,
-					pricingVersion: version,
+					pricingVersion: row.PricingVersion,
 				},
 				dimension,
 				row.InputTokens,
@@ -289,8 +306,8 @@ func loadLightUsageCostRange(
 		dimension := modelDimensions[key]
 		snapshot.Models = append(snapshot.Models, ModelUsageDaily{
 			BucketStartMS: key.bucketStartMS, ReportingTimezone: filter.ReportingTimezone,
-			DimensionKey: key.dimensionKey, ModelKey: cloneLightString(dimension.identity),
-			ModelDisplayName:      cloneLightString(dimension.display),
+			DimensionKey: key.dimensionKey, ModelKey: clonePtr(dimension.identity),
+			ModelDisplayName:      clonePtr(dimension.display),
 			AttributionConfidence: dimension.confidence, AttributionSource: dimension.source,
 			AttributionReason: dimension.reason, RollupTotals: byModel[key].totals(),
 		})
@@ -341,14 +358,128 @@ func loadLightTimedTokenDailyAggregates(
 			AND session.active_token_generation = timed.generation
 		WHERE timed.observed_at_ms >= segments.start_at_ms
 			AND timed.observed_at_ms < segments.end_at_ms
-		GROUP BY segments.bucket_start_ms
-		ORDER BY segments.bucket_start_ms`)
+		GROUP BY segments.bucket_start_ms`)
 
 	var rows []lightTimedAggregateProjection
 	if err := database.Raw(query.String(), arguments...).Scan(&rows).Error; err != nil {
 		return nil, err
 	}
 	return rows, nil
+}
+
+const lightSegmentQueryChunkSize = 500
+
+func loadLightTimedModelAggregates(
+	ctx context.Context,
+	database *gorm.DB,
+	filter AnalyticsRange,
+	location *time.Location,
+	catalogs []lightPricingCatalog,
+	bySession bool,
+) ([]lightTimedModelAggregateProjection, error) {
+	segments, err := buildLightPricedUsageSegments(filter, location, catalogs)
+	if err != nil || len(segments) == 0 {
+		return nil, err
+	}
+	sessionCols, sessionGroup := "", ""
+	if bySession {
+		sessionCols = "timed.session_id, session.cwd, session.thread_name, MIN(timed.observed_at_ms) AS first_observed_at_ms, MAX(timed.observed_at_ms) AS last_observed_at_ms,"
+		sessionGroup = ", timed.session_id"
+	}
+	var allRows []lightTimedModelAggregateProjection
+	for start := 0; start < len(segments); start += lightSegmentQueryChunkSize {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		chunk := segments[start:min(start+lightSegmentQueryChunkSize, len(segments))]
+		var query strings.Builder
+		query.WriteString(`WITH segments(bucket_start_ms, start_at_ms, end_at_ms, pricing_version) AS (VALUES `)
+		arguments := make([]any, 0, len(chunk)*4)
+		for index, segment := range chunk {
+			if index > 0 {
+				query.WriteByte(',')
+			}
+			query.WriteString("(?, ?, ?, ?)")
+			arguments = append(
+				arguments,
+				segment.bucketStartMS,
+				segment.startAtMS,
+				segment.endAtMS,
+				segment.pricingVersion,
+			)
+		}
+		query.WriteString(`)
+			SELECT
+				segments.bucket_start_ms,
+				segments.pricing_version, ` + sessionCols + `
+				timed.model_key,
+				timed.model_source,
+				SUM(timed.input_tokens) AS input_tokens,
+				SUM(timed.cached_input_tokens) AS cached_input_tokens,
+				SUM(timed.output_tokens) AS output_tokens,
+				SUM(timed.reasoning_tokens) AS reasoning_tokens
+			FROM segments
+			CROSS JOIN light_token_timed AS timed INDEXED BY idx_light_token_timed_usage_summary
+			JOIN light_sessions AS session
+				ON session.session_id = timed.session_id
+				AND session.active_token_generation = timed.generation
+			WHERE timed.observed_at_ms >= segments.start_at_ms
+				AND timed.observed_at_ms < segments.end_at_ms
+			GROUP BY segments.bucket_start_ms, segments.pricing_version, timed.model_key, timed.model_source` + sessionGroup)
+		var rows []lightTimedModelAggregateProjection
+		if err := database.Raw(query.String(), arguments...).Scan(&rows).Error; err != nil {
+			return nil, err
+		}
+		allRows = append(allRows, rows...)
+	}
+	return allRows, nil
+}
+
+func buildLightPricedUsageSegments(
+	filter AnalyticsRange,
+	location *time.Location,
+	catalogs []lightPricingCatalog,
+) ([]lightPricedUsageSegment, error) {
+	baseSegments, err := buildLightUsageSegments(filter, location)
+	if err != nil {
+		return nil, err
+	}
+	return splitLightPricingSegments(baseSegments, catalogs), nil
+}
+
+func splitLightPricingSegments(baseSegments []lightUsageSegment, catalogs []lightPricingCatalog) []lightPricedUsageSegment {
+	priced := make([]lightPricedUsageSegment, 0, len(baseSegments)+len(catalogs))
+	for _, seg := range baseSegments {
+		subStart := seg.startAtMS
+		for _, catalog := range catalogs {
+			boundary := catalog.version.EffectiveFromMS
+			if boundary <= subStart || boundary >= seg.endAtMS {
+				continue
+			}
+			version := ""
+			if active := effectiveLightPricingCatalog(catalogs, subStart); active != nil {
+				version = active.version.PricingVersion
+			}
+			priced = append(priced, lightPricedUsageSegment{
+				bucketStartMS:  seg.bucketStartMS,
+				startAtMS:      subStart,
+				endAtMS:        boundary,
+				pricingVersion: version,
+			})
+			subStart = boundary
+		}
+		version := ""
+		if active := effectiveLightPricingCatalog(catalogs, subStart); active != nil {
+			version = active.version.PricingVersion
+		}
+		priced = append(priced, lightPricedUsageSegment{
+			bucketStartMS:  seg.bucketStartMS,
+			startAtMS:      subStart,
+			endAtMS:        seg.endAtMS,
+			pricingVersion: version,
+		})
+	}
+	return priced
 }
 
 func buildLightUsageSegments(
@@ -358,12 +489,7 @@ func buildLightUsageSegments(
 	segments := make([]lightUsageSegment, 0, analyticsHardMaxRangeDays)
 	for cursor := filter.StartAtMS; cursor < filter.EndAtMS; {
 		bucketStartMS := analyticsBucketStart(cursor, filter, location)
-		bucketEndMS := analyticsActivityBucketEnd(
-			bucketStartMS,
-			filter,
-			location,
-			1_440,
-		)
+		bucketEndMS := lightUsageBucketEnd(cursor, filter, location)
 		if bucketEndMS <= cursor {
 			return nil, invalidRecord("light analytics bucket boundary is invalid")
 		}
@@ -376,6 +502,32 @@ func buildLightUsageSegments(
 		cursor = bucketEndMS
 	}
 	return segments, nil
+}
+
+func lightUsageBucketEnd(
+	cursor int64,
+	filter AnalyticsRange,
+	location *time.Location,
+) int64 {
+	var endAtMS int64
+	if filter.Granularity == AnalyticsGranularityHour {
+		local := time.UnixMilli(cursor).In(location)
+		_, offsetSeconds := local.Zone()
+		fixedOffset := time.FixedZone("", offsetSeconds)
+		hourStart := time.Date(
+			local.Year(), local.Month(), local.Day(), local.Hour(), 0, 0, 0, fixedOffset,
+		).UTC().UnixMilli()
+		endAtMS = hourStart + int64(time.Hour/time.Millisecond)
+	} else {
+		local := time.UnixMilli(cursor).In(location)
+		endAtMS = time.Date(
+			local.Year(), local.Month(), local.Day()+1, 0, 0, 0, 0, location,
+		).UTC().UnixMilli()
+	}
+	if endAtMS > filter.EndAtMS {
+		return filter.EndAtMS
+	}
+	return endAtMS
 }
 func addLightCostGroup(
 	groups map[lightCostGroupKey]*lightCostGroup,
@@ -557,13 +709,45 @@ func loadUsageActivityFacts(
 	lightIndex bool,
 ) ([]usageActivityFact, error) {
 	if lightIndex {
+		const activitySlotMS = int64(15 * 60 * 1000)
 		var rows []lightTimedRangeProjection
-		if err := database.Table("light_token_timed AS timed").
-			Select("timed.session_id, timed.observed_at_ms, timed.input_tokens, timed.cached_input_tokens, timed.output_tokens, timed.reasoning_tokens").
-			Joins("JOIN light_sessions AS session ON session.session_id = timed.session_id AND session.active_token_generation = timed.generation").
-			Where("timed.observed_at_ms >= ? AND timed.observed_at_ms < ?", filter.StartAtMS, filter.EndAtMS).
-			Order("timed.observed_at_ms, timed.session_id, timed.source_offset").Find(&rows).Error; err != nil {
-			return nil, err
+		if filter.StartAtMS%activitySlotMS == 0 {
+			if err := database.Raw(`
+				SELECT
+					timed.session_id,
+					(timed.observed_at_ms / ?) * ? AS observed_at_ms,
+					SUM(timed.input_tokens) AS input_tokens,
+					SUM(timed.cached_input_tokens) AS cached_input_tokens,
+					SUM(timed.output_tokens) AS output_tokens,
+					SUM(timed.reasoning_tokens) AS reasoning_tokens
+				FROM light_token_timed AS timed INDEXED BY idx_light_token_timed_usage_summary
+				JOIN light_sessions AS session
+					ON session.session_id = timed.session_id
+					AND session.active_token_generation = timed.generation
+				WHERE timed.observed_at_ms >= ? AND timed.observed_at_ms < ?
+				GROUP BY timed.session_id, (timed.observed_at_ms / ?)`,
+				activitySlotMS, activitySlotMS, filter.StartAtMS, filter.EndAtMS, activitySlotMS,
+			).Scan(&rows).Error; err != nil {
+				return nil, err
+			}
+		} else {
+			if err := database.Raw(`
+				SELECT
+					timed.session_id,
+					timed.observed_at_ms,
+					timed.input_tokens,
+					timed.cached_input_tokens,
+					timed.output_tokens,
+					timed.reasoning_tokens
+				FROM light_token_timed AS timed INDEXED BY idx_light_token_timed_usage_summary
+				JOIN light_sessions AS session
+					ON session.session_id = timed.session_id
+					AND session.active_token_generation = timed.generation
+				WHERE timed.observed_at_ms >= ? AND timed.observed_at_ms < ?`,
+				filter.StartAtMS, filter.EndAtMS,
+			).Scan(&rows).Error; err != nil {
+				return nil, err
+			}
 		}
 		facts := make([]usageActivityFact, 0, len(rows))
 		for _, row := range rows {

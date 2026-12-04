@@ -9,10 +9,10 @@ make verify
 执行顺序：
 
 1. `make verify-architecture`
-2. `make verify-architecture`
-3. `make verify-proto`
-4. `make verify-go`（`go test -race ./...` + `go vet ./...`）
-5. `make verify-helper`（输出 `bin/codex-pulse`）
+2. `make verify-proto`
+3. `make verify-go`（`go test -race ./...`、`go vet ./...`）
+4. `make verify-swift-transport`（构建 Helper，校验 Swift Proto 与客户端传输）
+5. `make verify-swift-app-smoke-isolated`（使用隔离 Home 进行 App smoke）
 
 ## 工具链
 
@@ -25,6 +25,6 @@ Proto 脚本在 `mktemp` 目录安装精确 Go generator，重生成后用 `cmp`
 
 ## CI 边界
 
-GitHub Actions 固定 `macos-15`，checkout 与 setup-go action 使用 commit SHA，repository 权限仅 `contents: read`，dependency cache 关闭。workflow 不读取 token/secret，不签名、不公证、不发布，也不执行 Swift/.app/live E2E。
+GitHub Actions 已关闭，仓库已移除 CI workflow（见 [账号周期 Token 验收记录](../account-cycle-tokens.md)）。本地架构检查始终执行。如果恢复该 workflow，仍需满足以下约束。
 
-CI 完成后检查 tracked、staged 和非忽略 untracked 文件，确保验证没有留下漂移。当前未验证项为 Swift client、`.app` bundle、Developer ID、notarization、Helper 崩溃重启与真实睡眠/唤醒。
+Runner 固定 `macos-15`，checkout 与 setup-go action 使用 commit SHA，repository 权限仅 `contents: read`，dependency cache 关闭。工作流运行 `make verify` 并检查工作树漂移。真实 Home 验收另用 `make verify-live`，签名、公证与发布由发版流程管理。

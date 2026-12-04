@@ -23,8 +23,9 @@ public static class QuotaPresentation
     public static bool Confirmed(CodexAccountBinding? binding)=>binding is{State:"confirmed",HasAccountScope:true,BindingGeneration:>0} && !string.IsNullOrWhiteSpace(binding.AccountScope);
     public static bool SameAccount(CodexAccountBinding? left,CodexAccountBinding? right)=>Confirmed(left) && Confirmed(right) && left!.AccountScope==right!.AccountScope && left.BindingGeneration==right.BindingGeneration;
     public static double? Percent(bool present,double value)=>present && double.IsFinite(value) && value is>=0 and<=100?value:null;
-    public static bool IsExpired(CurrentWindow window,long evaluatedAtMs)=>window.Freshness=="expired_unknown" || window.HasResetsAtMs && window.ResetsAtMs<=evaluatedAtMs;
-    public static double? EffectiveRemaining(CurrentWindow window,long evaluatedAtMs)=>IsExpired(window,evaluatedAtMs)?null:Percent(window.HasRemainingPercent,window.RemainingPercent);
+    public static string WindowKey(CurrentWindow window)=>window.WindowKind+":"+window.LimitId;
+    public static bool IsExpired(CurrentWindow window,long evaluatedAtMs)=>window.IsExpired || window.Freshness=="expired_unknown" || (window.HasResetsAtMs && window.ResetsAtMs<=evaluatedAtMs);
+    public static double? EffectiveRemaining(CurrentWindow window,long evaluatedAtMs)=>IsExpired(window,evaluatedAtMs)?null:window.HasDisplayRemainingPercent?Percent(true,window.DisplayRemainingPercent):Percent(window.HasRemainingPercent,window.RemainingPercent);
     public static string PercentText(double? value,Localization l)
     {
         if(value is null)return "—";
@@ -71,7 +72,8 @@ public static class QuotaPresentation
     {
         var deduped=quota.Windows
             .GroupBy(window=>(window.LimitId,Minutes:window.HasWindowMinutes?window.WindowMinutes:(long?)null,Kind:IsAgyPool(window.LimitId)?window.WindowKind:""))
-            .Select(group=>group.OrderByDescending(window=>window.HasResetsAtMs && window.ResetsAtMs>quota.EvaluatedAtMs)
+            .Select(group=>group.OrderByDescending(window=>!IsExpired(window,quota.EvaluatedAtMs))
+                .ThenByDescending(window=>window.HasResetsAtMs && window.ResetsAtMs>quota.EvaluatedAtMs)
                 .ThenBy(window=>window.Freshness=="fresh"?0:1).ThenByDescending(window=>window.HasLimitName && !string.IsNullOrWhiteSpace(window.LimitName))
                 .ThenBy(window=>window.WindowKind=="primary"?0:1).First());
         if(quota.Windows.Any(window=>IsAgyPool(window.LimitId)))
@@ -83,18 +85,50 @@ public static class QuotaPresentation
                 .ToArray();
         return deduped.OrderBy(window=>window.HasWindowMinutes?window.WindowMinutes:long.MaxValue).ThenBy(window=>window.LimitId,StringComparer.Ordinal).ToArray();
     }
-    public static IReadOnlyList<QuotaPoolGroup> AgyPools(CurrentQuota quota,Localization l)=>Windows(quota)
-        .GroupBy(window=>window.LimitId,StringComparer.Ordinal)
-        .OrderBy(group=>AgyPoolOrderRank(group.Key))
-        .ThenBy(group=>group.Key,StringComparer.Ordinal)
-        .Select(group=>
+    public static CurrentWindow? WindowByKey(CurrentQuota? quota,string? windowKey)
+    {
+        if(quota is null || string.IsNullOrEmpty(windowKey))return null;
+        return Windows(quota).FirstOrDefault(window=>WindowKey(window)==windowKey)
+            ??quota.Windows.FirstOrDefault(window=>WindowKey(window)==windowKey);
+    }
+    private static (CurrentWindow? Primary,CurrentWindow? Secondary) SplitPoolWindows(CurrentWindow[] items)
+    {
+        var primary=items.FirstOrDefault(window=>window.WindowKind=="primary")??items.FirstOrDefault(window=>window.WindowKind!="secondary" && window.HasWindowMinutes && window.WindowMinutes==300);
+        var secondary=items.FirstOrDefault(window=>!ReferenceEquals(window,primary) && window.WindowKind=="secondary")??items.FirstOrDefault(window=>!ReferenceEquals(window,primary));
+        return (primary,secondary);
+    }
+    private static string? FirstLimitName(CurrentWindow[] items)=>items.Select(window=>window.HasLimitName && !string.IsNullOrWhiteSpace(window.LimitName)?window.LimitName:null).FirstOrDefault(name=>name is not null);
+    public static IReadOnlyList<QuotaPoolGroup> AgyPools(QuotaCurrentResponse response,Localization l)=>AgyPools(response.Current,l,response.DisplayPools);
+    public static IReadOnlyList<QuotaPoolGroup> AgyPools(CurrentQuota? quota,Localization l,IReadOnlyList<QuotaDisplayPool>? displayPools=null)
+    {
+        if(quota is null)return [];
+        if(displayPools is {Count:>0})
         {
-            var items=group.ToArray();
-            var primary=items.FirstOrDefault(window=>window.WindowKind=="primary")??items.FirstOrDefault(window=>window.HasWindowMinutes && window.WindowMinutes==300);
-            var secondary=items.FirstOrDefault(window=>!ReferenceEquals(window,primary) && window.WindowKind=="secondary")??items.FirstOrDefault(window=>!ReferenceEquals(window,primary));
-            var rawName=items.Select(window=>window.HasLimitName && !string.IsNullOrWhiteSpace(window.LimitName)?window.LimitName:null).FirstOrDefault(name=>name is not null);
-            return new QuotaPoolGroup(group.Key,PoolDisplayName(group.Key,rawName,l),primary,secondary);
-        }).ToArray();
+            var byKey=new Dictionary<string,CurrentWindow>(StringComparer.Ordinal);
+            foreach(var window in Windows(quota))byKey.TryAdd(WindowKey(window),window);
+            foreach(var window in quota.Windows)byKey.TryAdd(WindowKey(window),window);
+            var groups=new List<QuotaPoolGroup>(displayPools.Count);
+            foreach(var pool in displayPools)
+            {
+                var items=pool.WindowKeys.Select(key=>byKey.GetValueOrDefault(key)).OfType<CurrentWindow>().ToArray();
+                if(items.Length==0)continue;
+                var (primary,secondary)=SplitPoolWindows(items);
+                var label=!string.IsNullOrWhiteSpace(pool.Label)?pool.Label:PoolDisplayName(pool.PoolKey,FirstLimitName(items),l);
+                groups.Add(new QuotaPoolGroup(pool.PoolKey,label,primary,secondary));
+            }
+            if(groups.Count>0)return groups;
+        }
+        return Windows(quota)
+            .GroupBy(window=>window.LimitId,StringComparer.Ordinal)
+            .OrderBy(group=>AgyPoolOrderRank(group.Key))
+            .ThenBy(group=>group.Key,StringComparer.Ordinal)
+            .Select(group=>
+            {
+                var items=group.ToArray();
+                var (primary,secondary)=SplitPoolWindows(items);
+                return new QuotaPoolGroup(group.Key,PoolDisplayName(group.Key,FirstLimitName(items),l),primary,secondary);
+            }).ToArray();
+    }
     public static IReadOnlyList<QuotaPacePoolGroup> AgyPacePools(CurrentQuotaPace pace,CurrentQuota? current,Localization l)=>pace.Windows
         .GroupBy(window=>window.LimitId,StringComparer.Ordinal)
         .OrderBy(group=>AgyPoolOrderRank(group.Key))
@@ -114,11 +148,9 @@ public static class QuotaPresentation
     public static string Plan(CodexSubscriptionPlan? plan,Localization l)=>plan switch
     {CodexSubscriptionPlan.Free=>"Free",CodexSubscriptionPlan.Go=>"Go",CodexSubscriptionPlan.Plus=>"Plus",CodexSubscriptionPlan.Pro5X=>"Pro 5×",CodexSubscriptionPlan.Pro20X=>"Pro 20×",CodexSubscriptionPlan.Team=>"Team",CodexSubscriptionPlan.Business=>"Business",CodexSubscriptionPlan.Enterprise=>"Enterprise",CodexSubscriptionPlan.Edu=>"Edu",_=>l.Text("套餐未知","Unknown plan")};
     public static string AccountTitle(CodexSubscriptionAccount account,Localization l)=>account.HasAlias && !string.IsNullOrWhiteSpace(account.Alias)?account.Alias:account.HasDisplayEmail && !string.IsNullOrWhiteSpace(account.DisplayEmail)?account.DisplayEmail:l.Text("已识别账号","Detected account");
-    public static bool ReferenceModelVisible(string model)
-    {
-        var normalized=model.ToLowerInvariant();
-        return normalized!="gpt-5.6" && !new[]{"gpt-5","gpt-5.1","gpt-5.2","gpt-5.3","gpt-5.4","gpt-5.5"}.Any(family=>normalized==family || normalized.StartsWith(family+"-",StringComparison.Ordinal));
-    }
+    // Go Helper owns reference-model visibility via ModelReferencePrice.Hidden;
+    // proto3 bool defaults to false (visible) when talking to older/mock payloads.
+    public static bool ReferenceModelVisible(ModelReferencePrice item)=>!item.Hidden;
     public static string SubscriptionDate(CodexSubscriptionAccount account,Localization l)
     {
         if(!account.HasMembershipDate || !account.HasDateKind)return l.Text("尚未设置会员日期","No membership date set");

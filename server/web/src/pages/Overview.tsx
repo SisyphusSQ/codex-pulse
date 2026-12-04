@@ -4,7 +4,7 @@ import {useIsFetching, useQueryClient} from '@tanstack/react-query';
 import {refreshQueriesWithFeedback, useFeedbackQuery as useQuery} from '../components/QueryNotifications';
 import { Link,useSearchParams } from 'react-router-dom';
 import type { EChartsCoreOption } from 'echarts/core';
-import { getDevices, getAnnual, getTotals, getBreakdown, type StatsFilter, type Decimal, type Slice } from '../api/statistics';
+import { getDevices, getAnnual, getBreakdown, type StatsFilter, type Decimal, type Slice } from '../api/statistics';
 import { getUsage, type Usage } from '../api/usage';
 import { usageChartOption } from '../components/ModelTrend';
 import { SourceTable } from '../components/SourceTable';
@@ -74,23 +74,26 @@ function UsageChart({ data, metric, selection }: { data: Usage; metric: Metric; 
 }
 
 
-function OverviewUsageTrend({filter}:{filter:StatsFilter}){
- const [metric,setMetric]=useState<Metric>('tokens');
- const [chosen,setChosen]=useState<string[]|null>(null);
- const usage=useQuery({queryKey:['usage',filter],queryFn:({signal})=>getUsage(filter,signal),refetchInterval:60_000});
- const available=usage.data?.models??[];
- const selection=chosen?.filter(k=>available.some(r=>`${r.provider}:${r.model}`===k))??available.slice(0,12).map(r=>`${r.provider}:${r.model}`);
- const coverage=usage.data?.coverage;
- return <>
-        <Card className="section-card overview-trend" title={<div className="trend-title"><span>模型用量趋势</span>{coverage && <span className="metric-note">{coverage.stale?'采集陈旧 · ':''}{coverage.collected_at_ms===null?'暂无采集':`更新 ${dayjs(coverage.collected_at_ms).tz(filter.time_zone).format('MM-DD HH:mm')}`}</span>}{usage.data?.cache_hit_rate?.basis_points!=null&&<span className="metric-note">范围缓存命中率 <CacheHitRateCell value={usage.data.cache_hit_rate} /></span>}</div>} extra={<div className="overview-chart-controls">
-          <Segmented aria-label="图表指标" size="small" options={metricOptions} value={metric} onChange={value => setMetric(value as Metric)} />
-        </div>}>
-          <Select aria-label="概览趋势模型" className="usage-model-selector" mode="multiple" maxCount={12} maxTagCount="responsive" value={selection} onChange={setChosen} options={available.map(r=>({value:`${r.provider}:${r.model}`,label:`${providerLabel(r.provider)} · ${r.model==='unknown'?'模型未归因':r.model}`}))} placeholder="选择趋势模型" />
-          {usage.isPending?<LoadingState label="正在读取模型日桶…" />:usage.error&&!usage.data?<ErrorState error={usage.error} retry={()=>void usage.refetch()} />:<>
-
-          {selection.length && usage.data?<UsageChart data={usage.data} metric={metric} selection={selection} />:<EmptyState description="暂无模型用量" />}
-          </>}
-        </Card></>;
+function OverviewUsageTrend({ filter, usage }: { filter: StatsFilter; usage: { data?: Usage; isPending: boolean; error: Error | null; refetch: () => Promise<unknown> } }) {
+  const [metric, setMetric] = useState<Metric>('tokens');
+  const [chosen, setChosen] = useState<string[] | null>(null);
+  const available = usage.data?.models ?? [];
+  const availableKeys = useMemo(() => new Set(available.map(r => `${r.provider}:${r.model}`)), [available]);
+  const selection = useMemo(
+    () => chosen ? chosen.filter(k => availableKeys.has(k)) : available.slice(0, 12).map(r => `${r.provider}:${r.model}`),
+    [chosen, available, availableKeys],
+  );
+  const coverage = usage.data?.coverage;
+  return <>
+    <Card className="section-card overview-trend" title={<div className="trend-title"><span>模型用量趋势</span>{coverage && <span className="metric-note">{coverage.stale?'采集陈旧 · ':''}{coverage.collected_at_ms===null?'暂无采集':`更新 ${dayjs(coverage.collected_at_ms).tz(filter.time_zone).format('MM-DD HH:mm')}`}</span>}{usage.data?.cache_hit_rate?.basis_points!=null&&<span className="metric-note">范围缓存命中率 <CacheHitRateCell value={usage.data.cache_hit_rate} /></span>}</div>} extra={<div className="overview-chart-controls">
+      <Segmented aria-label="图表指标" size="small" options={metricOptions} value={metric} onChange={value => setMetric(value as Metric)} />
+    </div>}>
+      <Select aria-label="概览趋势模型" className="usage-model-selector" mode="multiple" maxCount={12} maxTagCount="responsive" value={selection} onChange={setChosen} options={available.map(r=>({value:`${r.provider}:${r.model}`,label:`${providerLabel(r.provider)} · ${r.model==='unknown'?'模型未归因':r.model}`}))} placeholder="选择趋势模型" />
+      {usage.isPending?<LoadingState label="正在读取模型日桶…" />:usage.error&&!usage.data?<ErrorState error={usage.error} retry={()=>void usage.refetch()} />:<>
+        {selection.length && usage.data?<UsageChart data={usage.data} metric={metric} selection={selection} />:<EmptyState description="暂无模型用量" />}
+      </>}
+    </Card>
+  </>;
 }
 function BreakdownQuery({filter,kind,distribution=false}:{filter:StatsFilter;kind:'providers'|'models';distribution?:boolean}){
  const query=useQuery({queryKey:['statistics',kind,filter],queryFn:({signal})=>getBreakdown(filter,kind,signal),refetchInterval:60_000});
@@ -104,9 +107,10 @@ export default function Overview() {
   const [params]=useSearchParams();
   const [filter, setFilter] = useState(()=>({...initialFilter([1,7,30,90].includes(Number(params.get('days')))?Number(params.get('days')):1),...Object.fromEntries([...params].filter(([key])=>['start_date','end_date_exclusive','time_zone','provider','client_id'].includes(key)))}));
   const [breakdown,setBreakdown]=useState<'providers'|'models'>('providers');
-  const usage=useQuery({queryKey:['statistics','totals',filter],queryFn:({signal})=>getTotals(filter,signal),refetchInterval:60_000});
-  const {start_date:_start,end_date_exclusive:_end,...annualFilter}=filter;
-  const query=useQuery({queryKey:['statistics','annual',annualFilter],queryFn:({signal})=>getAnnual(filter,signal),refetchInterval:60_000});
+  const usage = useQuery({ queryKey: ['usage', filter], queryFn: ({ signal }) => getUsage(filter, signal), refetchInterval: 60_000 });
+  const { start_date: _start, end_date_exclusive: _end, ...annualFilter } = filter;
+  const query = useQuery({ queryKey: ['statistics', 'annual', annualFilter], queryFn: ({ signal }) => getAnnual(filter, signal), refetchInterval: 300_000 });
+  const showMachineUsage = !filter.provider || filter.provider === 'codex';
   const data=query.data;
   const totals=usage.data?.totals;
   const annualEmpty = data ? data.heatmap_totals ? emptyUsage(data.heatmap_totals) : data.heatmap.every(day=>emptyUsage(day.totals)) && (data.heatmap_activity.total_tokens===null || data.heatmap_activity.total_tokens==='0') : false;
@@ -148,9 +152,9 @@ export default function Overview() {
       </div>}</Card>
 
       <DeferredSection title="活动分布与高消耗会话" height={530}><IndependentOverviewActivity filter={filter} onDay={date=>setFilter({...filter,start_date:date,end_date_exclusive:dayjs(date).add(1,'day').format('YYYY-MM-DD')})}/></DeferredSection>
-      <DeferredSection title="各机器采集的 Codex 用量" height={280}><MachineUsage filter={filter} onSelect={client_id=>setFilter({...filter,client_id})}/></DeferredSection>
+      {showMachineUsage && <DeferredSection title="各机器采集的 Codex 用量" height={280}><MachineUsage filter={filter} onSelect={client_id=>setFilter({...filter,client_id})}/></DeferredSection>}
       <DeferredSection title="模型用量趋势" height={400}>
-        <OverviewUsageTrend filter={filter} />
+        <OverviewUsageTrend filter={filter} usage={usage} />
       </DeferredSection>
         <div className="overview-support">
           <DeferredSection title="平台 / 模型明细" height={360}><Card title="平台 / 模型明细" extra={<div className="overview-chart-controls"><Segmented size="small" aria-label="用量明细维度" value={breakdown} options={[{value:'providers',label:'平台'},{value:'models',label:'模型'}]} onChange={value=>setBreakdown(value as 'providers'|'models')} /><Link to="/usage/models">查看用量</Link></div>}><BreakdownQuery filter={filter} kind={breakdown}/></Card></DeferredSection>

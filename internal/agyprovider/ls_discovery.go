@@ -352,31 +352,34 @@ func probeLoopbackEndpoint(
 		if !isStrictLoopbackURL(baseURL) {
 			continue
 		}
-		probeCtx, cancel := context.WithTimeout(ctx, lsProbeTimeout)
-		req, err := http.NewRequestWithContext(
-			probeCtx,
-			http.MethodPost,
-			baseURL+lsServicePath+lsMethodGetUserStatus,
-			bytes.NewReader([]byte("{}")),
-		)
-		if err != nil {
-			cancel()
-			continue
-		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("x-codeium-csrf-token", csrfToken)
-		resp, err := client.Do(req)
-		cancel()
-		if err != nil {
-			continue
-		}
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
-		_ = resp.Body.Close()
-		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		if probeLoopbackOnce(ctx, client, baseURL, csrfToken) {
 			return LSEndpoint{BaseURL: baseURL, CSRFToken: csrfToken}, true
 		}
 	}
 	return LSEndpoint{}, false
+}
+
+func probeLoopbackOnce(ctx context.Context, client *http.Client, baseURL, csrfToken string) bool {
+	probeCtx, cancel := context.WithTimeout(ctx, lsProbeTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(
+		probeCtx,
+		http.MethodPost,
+		baseURL+lsServicePath+lsMethodGetUserStatus,
+		bytes.NewReader([]byte("{}")),
+	)
+	if err != nil {
+		return false
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("x-codeium-csrf-token", csrfToken)
+	resp, err := client.Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+	return resp.StatusCode >= 200 && resp.StatusCode < 300
 }
 
 func validPort(p int) bool {

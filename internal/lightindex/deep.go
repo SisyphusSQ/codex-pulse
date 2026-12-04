@@ -95,7 +95,7 @@ func (runtime *Runtime) DeepIndexSession(ctx context.Context, sessionID string) 
 		return DeepIndexResult{}, err
 	}
 	offset := cursor.CommittedOffset
-	atMS := runtime.clock().UnixMilli()
+	atMS := max(runtime.clock().UnixMilli(), cursor.UpdatedAtMS+1)
 	_, err = reader.Read(ctx, snapshot, offset, func(chunk []byte, eof bool) error {
 		result, feedErr := stream.Feed(ctx, chunk, eof, atMS)
 		if feedErr != nil {

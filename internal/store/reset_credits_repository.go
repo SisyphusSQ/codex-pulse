@@ -153,9 +153,9 @@ func resetCreditsSummaryFromDatabase(
 		if err := validateSourceState(state); err != nil {
 			return ResetCreditsSummary{}, invalidRecord("stored reset credits source state is invalid")
 		}
-		summary.LastSuccessAtMS = cloneQuotaInt64Pointer(state.LastSuccessAtMS)
-		summary.LastAttemptAtMS = cloneQuotaInt64Pointer(state.LastAttemptAtMS)
-		summary.LastFailureCode = cloneSourceFailureCode(state.LastFailureCode)
+		summary.LastSuccessAtMS = clonePtr(state.LastSuccessAtMS)
+		summary.LastAttemptAtMS = clonePtr(state.LastAttemptAtMS)
+		summary.LastFailureCode = clonePtr(state.LastFailureCode)
 		summary.FreshnessState = state.FreshnessState
 	}
 	var snapshotModel resetCreditsSnapshotModel
@@ -385,7 +385,7 @@ func resetCreditModelFromDomain(snapshotID string, credit ResetCredit) resetCred
 		SnapshotID: snapshotID, CreditIDHash: credit.CreditIDHash.String(),
 		Status: string(credit.Status), ResetType: string(credit.Type),
 		GrantedAtMS: credit.GrantedAtMS, ExpiresAtMS: credit.ExpiresAtMS,
-		RedeemedAtMS: cloneQuotaInt64Pointer(credit.RedeemedAtMS),
+		RedeemedAtMS: clonePtr(credit.RedeemedAtMS),
 	}
 }
 
@@ -416,7 +416,7 @@ func resetCreditsSnapshotFromModels(
 		result.Credits[index] = ResetCredit{
 			CreditIDHash: digest, Status: ResetCreditStatus(model.Status), Type: ResetCreditType(model.ResetType),
 			GrantedAtMS: model.GrantedAtMS, ExpiresAtMS: model.ExpiresAtMS,
-			RedeemedAtMS: cloneQuotaInt64Pointer(model.RedeemedAtMS),
+			RedeemedAtMS: clonePtr(model.RedeemedAtMS),
 		}
 	}
 	normalizeResetCreditsDetailsStatus(&result)

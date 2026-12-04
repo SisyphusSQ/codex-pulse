@@ -270,7 +270,7 @@ func (repository *Repository) ListProjectAnalytics(
 	page := ProjectAnalyticsPage{
 		Records: make([]ProjectAnalyticsRecord, 0), PricingVersions: make([]string, 0),
 	}
-	err := repository.database.View(ctx, func(ctx context.Context, connection *gorm.DB) error {
+	err := repository.database.ViewSnapshot(ctx, func(ctx context.Context, connection *gorm.DB) error {
 		database := connection.WithContext(ctx)
 		lightPage, handled, err := listLightProjectAnalytics(database, filter)
 		if err != nil {
@@ -403,8 +403,8 @@ func decorateProjectAnalyticsRecords(
 			record.Trend = append(record.Trend, ProjectUsageDaily{
 				GenerationID: generation.GenerationID, BucketStartMS: filter.StartAtMS,
 				ReportingTimezone: filter.ReportingTimezone, DimensionKey: record.DimensionKey,
-				ProjectID:             cloneStringPointerStore(record.ProjectID),
-				ProjectDisplayName:    cloneStringPointerStore(record.ProjectDisplayName),
+				ProjectID:             clonePtr(record.ProjectID),
+				ProjectDisplayName:    clonePtr(record.ProjectDisplayName),
 				AttributionConfidence: record.AttributionConfidence,
 				AttributionSource:     record.AttributionSource, AttributionReason: record.AttributionReason,
 				RollupTotals: record.Totals,
@@ -479,7 +479,7 @@ func (repository *Repository) ProjectAnalytics(
 		Daily: make([]ProjectUsageDaily, 0), Sessions: make([]ProjectSessionAnalyticsRecord, 0),
 		Models: make([]ProjectModelAnalyticsRecord, 0), PricingVersions: make([]string, 0),
 	}
-	err := repository.database.View(ctx, func(ctx context.Context, connection *gorm.DB) error {
+	err := repository.database.ViewSnapshot(ctx, func(ctx context.Context, connection *gorm.DB) error {
 		database := connection.WithContext(ctx)
 		lightSnapshot, handled, err := lightProjectAnalytics(database, filter)
 		if err != nil {
@@ -711,7 +711,7 @@ func loadProjectContributionPages(
 			GenerationID: generation.GenerationID, DimensionKey: filter.DimensionKey,
 			ModelDimensionKey: last.DimensionKey,
 			Null:              last.Totals.TotalTokens == nil,
-			TotalTokens:       cloneInt64Pointer(last.Totals.TotalTokens),
+			TotalTokens:       clonePtr(last.Totals.TotalTokens),
 		}
 	}
 	return nil
@@ -796,8 +796,8 @@ func projectSessionRecordFromProjection(
 		TitleSource:     attribution.Source(projection.TitleSource),
 		TitleReason:     attribution.Reason(projection.TitleReason),
 		Model: ModelAttribution{
-			ModelKey:    cloneAttributionString(projection.ModelKey),
-			DisplayName: cloneAttributionString(projection.ModelDisplay),
+			ModelKey:    clonePtr(projection.ModelKey),
+			DisplayName: clonePtr(projection.ModelDisplay),
 			Confidence:  attribution.Confidence(projection.ModelConfidence),
 			Source:      attribution.Source(projection.ModelSource),
 			Reason:      attribution.Reason(projection.ModelReason),
@@ -838,8 +838,8 @@ func projectModelRecordFromProjection(
 		*projection.ModelKeyMin == *projection.ModelKeyMax &&
 		*projection.ModelDisplayMin == *projection.ModelDisplayMax &&
 		*projection.ModelKeyMin == projection.DimensionKey && *projection.ModelDisplayMin != "":
-		model.ModelKey = cloneAttributionString(projection.ModelKeyMin)
-		model.DisplayName = cloneAttributionString(projection.ModelDisplayMin)
+		model.ModelKey = clonePtr(projection.ModelKeyMin)
+		model.DisplayName = clonePtr(projection.ModelDisplayMin)
 	default:
 		return ProjectModelAnalyticsRecord{}, invalidRecord("stored project model identity tuple is inconsistent")
 	}
@@ -1141,8 +1141,8 @@ func projectRecordFromProjection(
 		*projection.ProjectIDMin == *projection.ProjectIDMax &&
 		*projection.ProjectIDMin == projection.DimensionKey && projection.ProjectDisplayName != nil &&
 		*projection.ProjectDisplayName != "":
-		record.ProjectID = cloneStringPointerStore(projection.ProjectIDMin)
-		record.ProjectDisplayName = cloneStringPointerStore(projection.ProjectDisplayName)
+		record.ProjectID = clonePtr(projection.ProjectIDMin)
+		record.ProjectDisplayName = clonePtr(projection.ProjectDisplayName)
 	default:
 		return ProjectAnalyticsRecord{}, invalidRecord("stored project identity tuple is inconsistent")
 	}
@@ -1184,8 +1184,8 @@ func projectDailyFromModel(
 	return ProjectUsageDaily{
 		GenerationID: model.GenerationID, BucketStartMS: model.BucketStartMS,
 		ReportingTimezone: model.ReportingTimezone, DimensionKey: model.DimensionKey,
-		ProjectID:             cloneStringPointerStore(model.ProjectID),
-		ProjectDisplayName:    cloneStringPointerStore(model.ProjectDisplayName),
+		ProjectID:             clonePtr(model.ProjectID),
+		ProjectDisplayName:    clonePtr(model.ProjectDisplayName),
 		AttributionConfidence: model.AttributionConfidence,
 		AttributionSource:     model.AttributionSource, AttributionReason: model.AttributionReason,
 		RollupTotals: totals,
@@ -1247,13 +1247,13 @@ func projectCursorForRecord(
 	cursor := &ProjectAnalyticsCursor{DimensionKey: record.DimensionKey}
 	switch field {
 	case ProjectAnalyticsSortTotalTokens:
-		cursor.NumericValue = cloneInt64Pointer(record.Totals.TotalTokens)
+		cursor.NumericValue = clonePtr(record.Totals.TotalTokens)
 	case ProjectAnalyticsSortEstimatedCost:
-		cursor.NumericValue = cloneInt64Pointer(record.Totals.EstimatedUSDMicros)
+		cursor.NumericValue = clonePtr(record.Totals.EstimatedUSDMicros)
 	case ProjectAnalyticsSortDisplayName:
-		cursor.TextValue = cloneStringPointerStore(record.ProjectDisplayName)
+		cursor.TextValue = clonePtr(record.ProjectDisplayName)
 	default:
-		cursor.NumericValue = cloneInt64Pointer(&record.Totals.LastActivityAtMS)
+		cursor.NumericValue = clonePtr(&record.Totals.LastActivityAtMS)
 	}
 	cursor.Null = cursor.NumericValue == nil && cursor.TextValue == nil
 	return cursor
@@ -1401,12 +1401,4 @@ func dereferenceProjectCursorValue(value any) any {
 	default:
 		return nil
 	}
-}
-
-func cloneStringPointerStore(value *string) *string {
-	if value == nil {
-		return nil
-	}
-	cloned := *value
-	return &cloned
 }

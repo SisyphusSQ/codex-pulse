@@ -1,4 +1,4 @@
-package controller
+package http_test
 
 import (
 	"bytes"

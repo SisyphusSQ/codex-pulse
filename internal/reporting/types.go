@@ -15,6 +15,7 @@ var (
 	ErrUnavailable       = errors.New("reporting storage unavailable")
 	ErrReconnect         = errors.New("reporting requires pairing")
 	ErrProtocol          = errors.New("reporting protocol rejected")
+	ErrBatchRejected     = errors.New("reporting batch rejected")
 	ErrTransport         = errors.New("reporting transport unavailable")
 	ErrProcessing        = errors.New("center snapshot is processing")
 	ErrPublicationFailed = errors.New("center snapshot was rejected")

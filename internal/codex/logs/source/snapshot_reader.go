@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 const maxSnapshotReadChunkBytes = 4 << 20
@@ -78,7 +79,7 @@ func (reader *SnapshotReader) Read(
 	startOffset int64,
 	consume func(chunk []byte, eof bool) error,
 ) (int64, error) {
-	result, err := reader.read(ctx, snapshot, startOffset, nil, consume)
+	result, err := reader.read(ctx, snapshot, startOffset, nil, false, consume)
 	return result.Offset, err
 }
 
@@ -92,10 +93,18 @@ func (reader *SnapshotReader) ReadLimited(
 	maxBytes int64,
 	consume func(chunk []byte, eof bool) error,
 ) (SnapshotReadResult, error) {
-	if maxBytes <= 0 {
-		return SnapshotReadResult{Offset: startOffset}, ErrInvalidSnapshot
-	}
-	return reader.read(ctx, snapshot, startOffset, &maxBytes, consume)
+	return reader.read(ctx, snapshot, startOffset, &maxBytes, false, consume)
+}
+
+// ReadGrowingLimited lets the light index finish a discovered plain rollout range
+// when the file has grown. Strict ingest and bootstrap readers must bind exact snapshots.
+func (reader *SnapshotReader) ReadGrowingLimited(
+	ctx context.Context,
+	snapshot Snapshot,
+	startOffset, maxBytes int64,
+	consume func(chunk []byte, eof bool) error,
+) (SnapshotReadResult, error) {
+	return reader.read(ctx, snapshot, startOffset, &maxBytes, true, consume)
 }
 
 func (reader *SnapshotReader) read(
@@ -103,9 +112,13 @@ func (reader *SnapshotReader) read(
 	snapshot Snapshot,
 	startOffset int64,
 	maxBytes *int64,
+	allowGrowth bool,
 	consume func(chunk []byte, eof bool) error,
 ) (SnapshotReadResult, error) {
 	result := SnapshotReadResult{Offset: startOffset}
+	if maxBytes != nil && *maxBytes <= 0 {
+		return result, ErrInvalidSnapshot
+	}
 	if reader == nil || reader.chunkBytes <= 0 || reader.readAt == nil || consume == nil {
 		return result, ErrInvalidSnapshot
 	}
@@ -147,7 +160,9 @@ func (reader *SnapshotReader) read(
 	if err != nil {
 		return result, err
 	}
-	if !snapshotMatchesStat(snapshot, before) {
+	allowTailAppend := allowGrowth && !strings.HasSuffix(snapshot.Path, ".jsonl.zst")
+	beforeExact := snapshotMatchesStat(snapshot, before)
+	if !beforeExact && (!allowTailAppend || !snapshotAllowsPureTailAppend(snapshot, before)) {
 		return result, ErrChangedDuringScan
 	}
 	prefix, proofBytes, proofErr := reader.readAndVerifySnapshotPrefix(file, snapshot)
@@ -165,6 +180,15 @@ func (reader *SnapshotReader) read(
 		if err := consume(nil, true); err != nil {
 			return result, err
 		}
+	}
+	var chunkBuf []byte
+	if offset < snapshot.Fingerprint.SizeBytes {
+		allocSize := int64(reader.chunkBytes)
+		if remaining := snapshot.Fingerprint.SizeBytes - offset; remaining < allocSize {
+			allocSize = remaining
+		}
+		chunkBuf = make([]byte, int(allocSize))
+		defer clear(chunkBuf)
 	}
 	for offset < snapshot.Fingerprint.SizeBytes {
 		if err := ctx.Err(); err != nil {
@@ -192,7 +216,7 @@ func (reader *SnapshotReader) read(
 				chunkSize = budgetRemaining
 			}
 		}
-		chunk := make([]byte, int(chunkSize))
+		chunk := chunkBuf[:int(chunkSize)]
 		if cached {
 			copy(chunk, prefix[offset:offset+chunkSize])
 		} else {
@@ -226,7 +250,27 @@ func (reader *SnapshotReader) read(
 		return result, err
 	}
 	if !sameFileStat(before, after) || !snapshotMatchesStat(snapshot, after) {
-		return result, ErrChangedDuringScan
+		if !allowTailAppend {
+			return result, ErrChangedDuringScan
+		}
+		// 仅允许同一 inode/device 在 [0, snapshot.SizeBytes] 之外的纯末尾追加：
+		// 若读取期间文件进一步增长，须重新校验 prefix SHA-256 防止前缀被原位改写。
+		grewDuringRead := sameFileTailAppended(before, after)
+		stableAfterPriorAppend := !beforeExact && sameFileStat(before, after)
+		if (!grewDuringRead && !stableAfterPriorAppend) || !snapshotAllowsPureTailAppend(snapshot, after) {
+			return result, ErrChangedDuringScan
+		}
+		if grewDuringRead {
+			if maxBytes != nil && snapshot.Fingerprint.PrefixBytes > *maxBytes-result.BytesRead {
+				return result, ErrChangedDuringScan
+			}
+			recheckPrefix, n, recheckErr := reader.readAndVerifySnapshotPrefix(file, snapshot)
+			result.BytesRead += n
+			clear(recheckPrefix)
+			if recheckErr != nil {
+				return result, recheckErr
+			}
+		}
 	}
 	result.Offset = offset
 	result.ContentBytes = offset - startOffset

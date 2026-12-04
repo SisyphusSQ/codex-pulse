@@ -49,7 +49,7 @@ const (
 	ReasonFailed        = "failed"
 )
 
-var providerOrder = []string{agentprovider.Codex, agentprovider.Cursor, agentprovider.Grok, agentprovider.DSH, agentprovider.AGY}
+var providerOrder = agentprovider.IDs()
 
 // ComponentResult is one settled local or online refresh outcome. It never
 // carries error text, URLs, paths, or credential material.
@@ -187,21 +187,20 @@ func DisabledProvider(provider string, components ...string) ProviderResult {
 	return skippedProvider(provider, StatusSkippedDisabled, ReasonDisabled, components...)
 }
 
+var providerComponents = map[string][]string{
+	agentprovider.Codex:  {ComponentCodexLocal, ComponentCodexQuota, ComponentCodexResetCredits},
+	agentprovider.Cursor: {ComponentCursorLocal, ComponentCursorDashboard, ComponentCursorGrokBot},
+	agentprovider.Grok:   {ComponentGrokLocal, ComponentGrokBilling},
+	agentprovider.DSH:    {ComponentDSHLocal},
+	agentprovider.AGY:    {ComponentAGYLocal, ComponentAGYQuota},
+}
+
 func ComponentsFor(provider string) []string {
-	switch provider {
-	case agentprovider.Codex:
-		return []string{ComponentCodexLocal, ComponentCodexQuota, ComponentCodexResetCredits}
-	case agentprovider.Cursor:
-		return []string{ComponentCursorLocal, ComponentCursorDashboard, ComponentCursorGrokBot}
-	case agentprovider.DSH:
-		return []string{ComponentDSHLocal}
-	case agentprovider.Grok:
-		return []string{ComponentGrokLocal, ComponentGrokBilling}
-	case agentprovider.AGY:
-		return []string{ComponentAGYLocal, ComponentAGYQuota}
-	default:
+	components := providerComponents[provider]
+	if len(components) == 0 {
 		return nil
 	}
+	return append([]string(nil), components...)
 }
 
 func skippedProvider(provider, status, reason string, components ...string) ProviderResult {

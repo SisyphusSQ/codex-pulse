@@ -1,9 +1,11 @@
 package dashboardsummary
 
 import (
+	"container/list"
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"sync"
 	"time"
@@ -15,6 +17,8 @@ import (
 	"github.com/SisyphusSQ/codex-pulse/internal/query/runtimeinfo"
 	"github.com/SisyphusSQ/codex-pulse/internal/query/usagecost"
 )
+
+const maxUsageCacheEntries = 64
 
 var summaryProviders = []string{agentprovider.Codex, agentprovider.Cursor, agentprovider.Grok, agentprovider.DSH, agentprovider.AGY}
 
@@ -42,6 +46,20 @@ type usageCacheKey struct {
 type cachedUsage struct {
 	generation uint64
 	response   usagecost.UsageCostResponse
+	order      *list.Element
+}
+
+type usageFlightKey struct {
+	key        usageCacheKey
+	generation uint64
+}
+
+type usageFlightCall struct {
+	done     chan struct{}
+	cancel   context.CancelFunc
+	waiters  int
+	response usagecost.UsageCostResponse
+	err      error
 }
 
 type cachedQuota struct {
@@ -57,11 +75,13 @@ type Service struct {
 	now       func() time.Time
 	providers providercontrol.StateReader
 
-	mu         sync.Mutex
-	usageGen   uint64
-	quotaGen   uint64
-	usageCache map[usageCacheKey]cachedUsage
-	quotaCache map[string]cachedQuota
+	mu            sync.Mutex
+	usageGen      uint64
+	quotaGen      uint64
+	usageCache    map[usageCacheKey]cachedUsage
+	usageOrder    *list.List
+	usageInFlight map[usageFlightKey]*usageFlightCall
+	quotaCache    map[string]cachedQuota
 }
 
 func New(usage UsageQuery, quota QuotaQuery, now func() time.Time) (*Service, error) {
@@ -73,8 +93,10 @@ func New(usage UsageQuery, quota QuotaQuery, now func() time.Time) (*Service, er
 	}
 	return &Service{
 		usage: usage, quota: quota, now: now,
-		usageCache: make(map[usageCacheKey]cachedUsage),
-		quotaCache: make(map[string]cachedQuota),
+		usageCache:    make(map[usageCacheKey]cachedUsage),
+		usageOrder:    list.New(),
+		usageInFlight: make(map[usageFlightKey]*usageFlightCall),
+		quotaCache:    make(map[string]cachedQuota),
 	}, nil
 }
 
@@ -92,6 +114,9 @@ func (service *Service) InvalidateUsage() {
 	service.mu.Lock()
 	service.usageGen++
 	service.usageCache = make(map[usageCacheKey]cachedUsage)
+	if service.usageOrder != nil {
+		service.usageOrder.Init()
+	}
 	service.mu.Unlock()
 }
 
@@ -103,6 +128,9 @@ func (service *Service) InvalidateUsageAndQuota() {
 	service.usageGen++
 	service.quotaGen++
 	service.usageCache = make(map[usageCacheKey]cachedUsage)
+	if service.usageOrder != nil {
+		service.usageOrder.Init()
+	}
 	service.quotaCache = make(map[string]cachedQuota)
 	service.mu.Unlock()
 }
@@ -229,6 +257,7 @@ func knownEmptySummary(
 		UsageGeneration: usageGen, QuotaGeneration: quotaGen,
 		ActivityRange: activityRange, ActivityCoverageState: CoverageEmpty,
 		Activity: []TrendPoint{}, ActivityProviderCoverage: []ActivityProviderCoverage{},
+		ActivitySummary: computeDashboardActivitySummary(activityRange, CoverageEmpty, nil),
 	}, nil
 }
 
@@ -258,18 +287,71 @@ func (service *Service) loadUsage(
 	provider := request.Provider.Provider
 	key := usageKey(request)
 	key.control = controlGen
-	if cached, ok := service.lookupUsage(key, generation); ok {
+	flightKey := usageFlightKey{key: key, generation: generation}
+
+	service.mu.Lock()
+	if cached, ok := service.lookupUsageLocked(key, generation); ok {
+		service.mu.Unlock()
 		return cached, nil
 	}
-	response, err := service.usage.UsageCost(ctx, request)
-	if err != nil {
-		return usagecost.UsageCostResponse{}, err
+	if service.usageInFlight == nil {
+		service.usageInFlight = make(map[usageFlightKey]*usageFlightCall)
 	}
-	if err := validateUsageResponse(provider, expectedRange, response); err != nil {
-		return usagecost.UsageCostResponse{}, err
+	call, joining := service.usageInFlight[flightKey]
+	if joining {
+		call.waiters++
+		service.mu.Unlock()
+	} else {
+		flightCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+		call = &usageFlightCall{
+			done:    make(chan struct{}),
+			cancel:  cancel,
+			waiters: 1,
+		}
+		service.usageInFlight[flightKey] = call
+		service.mu.Unlock()
+
+		go func() {
+			defer cancel()
+			response, err := service.usage.UsageCost(flightCtx, request)
+			if err == nil {
+				err = validateUsageResponse(provider, expectedRange, response)
+			}
+			if err == nil {
+				service.storeUsage(key, generation, response)
+				call.response = response
+			} else {
+				call.err = err
+			}
+			service.mu.Lock()
+			if service.usageInFlight[flightKey] == call {
+				delete(service.usageInFlight, flightKey)
+			}
+			close(call.done)
+			service.mu.Unlock()
+		}()
 	}
-	service.storeUsage(key, generation, response)
-	return response, nil
+
+	select {
+	case <-call.done:
+		return call.response, call.err
+	case <-ctx.Done():
+		service.leaveUsageFlight(flightKey, call)
+		return usagecost.UsageCostResponse{}, ctx.Err()
+	}
+}
+
+func (service *Service) leaveUsageFlight(flightKey usageFlightKey, call *usageFlightCall) {
+	service.mu.Lock()
+	call.waiters--
+	shouldCancel := call.waiters == 0
+	if shouldCancel && service.usageInFlight[flightKey] == call {
+		delete(service.usageInFlight, flightKey)
+	}
+	service.mu.Unlock()
+	if shouldCancel {
+		call.cancel()
+	}
 }
 
 func (service *Service) loadQuota(
@@ -293,12 +375,13 @@ func (service *Service) loadQuota(
 	return response, nil
 }
 
-func (service *Service) lookupUsage(key usageCacheKey, generation uint64) (usagecost.UsageCostResponse, bool) {
-	service.mu.Lock()
-	defer service.mu.Unlock()
+func (service *Service) lookupUsageLocked(key usageCacheKey, generation uint64) (usagecost.UsageCostResponse, bool) {
 	cached, ok := service.usageCache[key]
 	if !ok || cached.generation != generation {
 		return usagecost.UsageCostResponse{}, false
+	}
+	if service.usageOrder != nil && cached.order != nil {
+		service.usageOrder.MoveToFront(cached.order)
 	}
 	return cached.response, true
 }
@@ -309,10 +392,34 @@ func (service *Service) storeUsage(key usageCacheKey, generation uint64, respons
 	if service.usageGen != generation {
 		return
 	}
-	if existing, ok := service.usageCache[key]; ok && existing.generation > generation {
+	if service.usageOrder == nil {
+		service.usageOrder = list.New()
+	}
+	if existing, ok := service.usageCache[key]; ok {
+		if existing.generation > generation {
+			return
+		}
+		existing.generation = generation
+		existing.response = response
+		if existing.order != nil {
+			service.usageOrder.MoveToFront(existing.order)
+		} else {
+			existing.order = service.usageOrder.PushFront(key)
+		}
+		service.usageCache[key] = existing
 		return
 	}
-	service.usageCache[key] = cachedUsage{generation: generation, response: response}
+	elem := service.usageOrder.PushFront(key)
+	service.usageCache[key] = cachedUsage{generation: generation, response: response, order: elem}
+	for len(service.usageCache) > maxUsageCacheEntries {
+		back := service.usageOrder.Back()
+		if back == nil {
+			break
+		}
+		evictKey := back.Value.(usageCacheKey)
+		service.usageOrder.Remove(back)
+		delete(service.usageCache, evictKey)
+	}
 }
 
 func (service *Service) lookupQuota(
@@ -322,12 +429,20 @@ func (service *Service) lookupQuota(
 	controlGen uint64,
 ) (runtimeinfo.QuotaCurrentResponse, bool) {
 	service.mu.Lock()
-	defer service.mu.Unlock()
 	cached, ok := service.quotaCache[provider]
-	if !ok || cached.generation != generation || cached.control != controlGen || cached.evaluated != evaluatedAt {
+	service.mu.Unlock()
+	if !ok || cached.generation != generation || cached.control != controlGen {
 		return runtimeinfo.QuotaCurrentResponse{}, false
 	}
-	return cached.response, true
+	if cached.evaluated == evaluatedAt {
+		return cached.response, true
+	}
+	if provider != agentprovider.Codex || cached.response.Meta.Status == basequery.ResponseUnavailable {
+		return runtimeinfo.QuotaCurrentResponse{}, false
+	}
+	current, ok := cached.response.Current.AdvanceClock(evaluatedAt)
+	cached.response.Current = current
+	return cached.response, ok
 }
 
 func (service *Service) storeQuota(
@@ -498,7 +613,40 @@ func assembleSummary(
 		UsageGeneration: usageGen, QuotaGeneration: quotaGen,
 		ActivityRange: activityRange, ActivityCoverageState: activityCoverageState,
 		Activity: activity, ActivityProviderCoverage: activityProviderCoverage,
+		ActivitySummary: computeDashboardActivitySummary(activityRange, activityCoverageState, activity),
 	}, nil
+}
+
+func computeDashboardActivitySummary(
+	activityRange basequery.UTCTimeRange,
+	coverage CoverageState,
+	activity []TrendPoint,
+) *usagecost.ActivitySummary {
+	var status basequery.ResponseStatus
+	switch coverage {
+	case CoverageComplete, CoverageEmpty:
+		status = basequery.ResponseComplete
+	case CoveragePartial, CoverageUnknown:
+		status = basequery.ResponsePartial
+	default:
+		return nil
+	}
+	points := make([]usagecost.ActivityDayPoint, 0, len(activity))
+	var total int64
+	for _, point := range activity {
+		if point.TotalTokens.Value == nil || *point.TotalTokens.Value < 0 {
+			return nil
+		}
+		if *point.TotalTokens.Value > math.MaxInt64-total {
+			return nil
+		}
+		total += *point.TotalTokens.Value
+		points = append(points, usagecost.ActivityDayPoint{
+			Key:         point.Key,
+			TotalTokens: point.TotalTokens,
+		})
+	}
+	return usagecost.ComputeActivitySummary(activityRange.TimeZone, activityRange, status, &total, points)
 }
 
 func mapProviderSlice(item providerFetch) ProviderSlice {

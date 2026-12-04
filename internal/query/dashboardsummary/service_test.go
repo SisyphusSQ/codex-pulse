@@ -14,6 +14,7 @@ import (
 	basequery "github.com/SisyphusSQ/codex-pulse/internal/query"
 	"github.com/SisyphusSQ/codex-pulse/internal/query/runtimeinfo"
 	"github.com/SisyphusSQ/codex-pulse/internal/query/usagecost"
+	"github.com/SisyphusSQ/codex-pulse/internal/store"
 )
 
 func TestDashboardSummaryReconcilesCompleteProviders(t *testing.T) {
@@ -652,8 +653,10 @@ func (stub *usageStub) clearBlock(provider string) {
 }
 
 type quotaStub struct {
+	mu        sync.Mutex
 	responses map[string]runtimeinfo.QuotaCurrentResponse
 	errors    map[string]error
+	calls     map[string]int
 }
 
 func (stub *quotaStub) QuotaCurrent(
@@ -661,14 +664,27 @@ func (stub *quotaStub) QuotaCurrent(
 	scope agentprovider.Scope,
 	_ int64,
 ) (runtimeinfo.QuotaCurrentResponse, error) {
-	if err := stub.errors[scope.Provider]; err != nil {
+	stub.mu.Lock()
+	if stub.calls == nil {
+		stub.calls = map[string]int{}
+	}
+	stub.calls[scope.Provider]++
+	err := stub.errors[scope.Provider]
+	response, ok := stub.responses[scope.Provider]
+	stub.mu.Unlock()
+	if err != nil {
 		return runtimeinfo.QuotaCurrentResponse{}, err
 	}
-	response, ok := stub.responses[scope.Provider]
 	if !ok {
 		return runtimeinfo.QuotaCurrentResponse{}, basequery.NewUnavailableFailure(errors.New("missing quota"))
 	}
 	return response, nil
+}
+
+func (stub *quotaStub) callCount(provider string) int {
+	stub.mu.Lock()
+	defer stub.mu.Unlock()
+	return stub.calls[provider]
 }
 
 func newSummaryService(t *testing.T, usage UsageQuery, quota QuotaQuery) *Service {
@@ -953,4 +969,256 @@ func TestDSHParticipatesInSummaryWithoutInventingQuota(t *testing.T) {
 	if err != nil || len(response.Providers) != 1 || response.Providers[0].Provider != "dsh" || numericValue(response.Totals.TotalTokens) != 50 {
 		t.Fatalf("DSH summary: %v", err)
 	}
+}
+
+type codexClockFixture struct {
+	observation store.QuotaObservation
+	calls       int
+}
+
+func (f *codexClockFixture) QuotaCurrentSnapshot(_ context.Context, scope string, at int64) (store.QuotaCurrentSnapshot, error) {
+	f.calls++
+	window, err := store.ComputeQuotaWindow([]store.QuotaObservation{f.observation}, at, store.DefaultQuotaArbitrationRule())
+	return store.QuotaCurrentSnapshot{
+		AccountScope: scope, EvaluatedAtMS: at, Windows: []store.QuotaCurrentWindowSnapshot{window},
+		ResetCredits: store.ResetCreditsSummary{AccountScope: scope, EvaluationAtMS: at, FreshnessState: store.SourceFreshnessUnknown},
+	}, err
+}
+
+type scopedCodexQuota struct {
+	provider *quotaquery.CurrentQueryService
+}
+
+func (s scopedCodexQuota) QuotaCurrent(ctx context.Context, scope agentprovider.Scope, at int64) (runtimeinfo.QuotaCurrentResponse, error) {
+	current, err := s.provider.Query(ctx, at)
+	response := runtimeinfo.QuotaCurrentResponse{
+		Meta:            basequery.ResponseMeta{Version: basequery.ContractVersion, Status: basequery.ResponseComplete},
+		ProviderContext: agentprovider.Context{EffectiveProvider: scope.Provider}, Current: current,
+	}
+	runtimeinfo.NormalizeQuotaCurrentResponse(&response)
+	return response, err
+}
+
+func TestDashboardCodexQuotaReusesStableClockAndReadsTransitions(t *testing.T) {
+	t.Parallel()
+	const observedAt = int64(1_751_400_000_000)
+	resetAt := observedAt + 3_600_000
+	for _, source := range []store.QuotaSource{store.QuotaSourceWham, store.QuotaSourceLocalJSONL} {
+		t.Run(string(source), func(t *testing.T) {
+			limitID := "codex"
+			reader := &codexClockFixture{observation: store.QuotaObservation{
+				ObservationID: "quota-1", WindowKind: store.QuotaWindowPrimary, AccountScope: store.QuotaAccountScopeDefault,
+				Source: source, LimitID: &limitID, UsedPercent: 25, WindowMinutes: 300,
+				ResetsAtMS: resetAt, Validity: store.QuotaValidityAccepted, SampleCount: 1, FirstObservedAtMS: observedAt, LastObservedAtMS: observedAt,
+			}}
+			provider, err := quotaquery.NewCurrentQueryService(reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			service, err := New(&usageStub{}, scopedCodexQuota{provider}, time.Now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			freshUntil := observedAt + store.DefaultQuotaArbitrationRule().FreshForMS
+			cases := []struct {
+				at        int64
+				freshness store.QuotaCurrentFreshness
+				reads     int
+			}{
+				{observedAt, store.QuotaCurrentFresh, 1}, {observedAt + 1, store.QuotaCurrentFresh, 1},
+				{freshUntil, store.QuotaCurrentFresh, 1}, {freshUntil + 1, store.QuotaCurrentStale, 2},
+				{resetAt - 1, store.QuotaCurrentStale, 2}, {resetAt, store.QuotaCurrentExpiredUnknown, 3},
+			}
+			var first runtimeinfo.QuotaCurrentResponse
+			for i, tc := range cases {
+				got, err := service.loadQuota(t.Context(), agentprovider.Codex, tc.at, 0, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				w := got.Current.Windows[0]
+				if w.Freshness != tc.freshness || reader.calls != tc.reads || got.Current.EvaluatedAtMS != tc.at {
+					t.Fatalf("at %d: freshness %s, reads %d, evaluated %d", tc.at, w.Freshness, reader.calls, got.Current.EvaluatedAtMS)
+				}
+				if source == store.QuotaSourceLocalJSONL {
+					want := store.SourceFreshnessCurrent
+					if tc.at > freshUntil || tc.at >= resetAt {
+						want = store.SourceFreshnessStale
+					}
+					if got.Current.Sources[0].Freshness != want {
+						t.Fatalf("local freshness at %d = %s, want %s", tc.at, got.Current.Sources[0].Freshness, want)
+					}
+				}
+				if w.DisplayRemainingPercent == nil || *w.DisplayRemainingPercent != 75 {
+					t.Fatalf("display percent at %d: %v", tc.at, w.DisplayRemainingPercent)
+				}
+				if tc.at < resetAt {
+					if w.IsExpired || got.TightestWindowKey == nil || w.ResetRemainingMS == nil || *w.ResetRemainingMS != resetAt-tc.at ||
+						got.Current.NextReset.RemainingMS == nil || *got.Current.NextReset.RemainingMS != resetAt-tc.at {
+						t.Fatalf("countdown at %d: %+v", tc.at, got.Current.NextReset)
+					}
+				} else if !w.IsExpired || w.ResetRemainingMS != nil || got.TightestWindowKey != nil || got.Current.NextReset.AtMS != nil {
+					t.Fatalf("expired projection: %+v", got)
+				}
+				if i == 0 {
+					first = got
+				}
+			}
+			if first.Current.Windows[0].IsExpired || *first.Current.Windows[0].ResetRemainingMS != resetAt-observedAt {
+				t.Fatal("clock advance mutated an earlier response")
+			}
+		})
+	}
+}
+
+func TestDashboardSummaryUsageCacheLRUAndSingleflight(t *testing.T) {
+	t.Parallel()
+
+	t.Run("bounded 64-entry LRU eviction", func(t *testing.T) {
+		t.Parallel()
+		usage := &usageStub{responses: map[string]usagecost.UsageCostResponse{
+			agentprovider.Codex: completeUsage("codex", "gpt-5", 10, 1, "2026-07-01"),
+		}}
+		quota := &quotaStub{responses: map[string]runtimeinfo.QuotaCurrentResponse{
+			agentprovider.Codex: completeQuota("codex", "codex"),
+		}}
+		service := newSummaryService(t, usage, quota)
+		service.BindStates(&summaryStates{enabled: []string{agentprovider.Codex}, gen: 1})
+
+		// Issue 70 distinct primary date ranges (plus 1 shared activity range => 71 unique keys).
+		baseDay := time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC)
+		for i := range 70 {
+			start := baseDay.AddDate(0, 0, i).Format("2006-01-02")
+			end := baseDay.AddDate(0, 0, i+1).Format("2006-01-02")
+			usage.setResponse(agentprovider.Codex, completeUsage("codex", "gpt-5", 10, 1, start))
+			req := summaryRequest()
+			req.Range = basequery.LocalDateRange{StartDate: start, EndDateExclusive: end, TimeZone: "Asia/Shanghai"}
+			if _, err := service.DashboardSummary(context.Background(), req); err != nil {
+				t.Fatalf("DashboardSummary(day %d) error = %v", i, err)
+			}
+		}
+		service.mu.Lock()
+		cacheSize := len(service.usageCache)
+		orderLen := service.usageOrder.Len()
+		service.mu.Unlock()
+		if cacheSize != maxUsageCacheEntries || orderLen != maxUsageCacheEntries {
+			t.Fatalf("usageCache len=%d order=%d, want %d", cacheSize, orderLen, maxUsageCacheEntries)
+		}
+
+		// The newest range (day 69) MUST be a cache hit.
+		usage.mu.Lock()
+		callsBeforeHit := usage.calls[agentprovider.Codex]
+		usage.mu.Unlock()
+		newestStart := baseDay.AddDate(0, 0, 69).Format("2006-01-02")
+		usage.setResponse(agentprovider.Codex, completeUsage("codex", "gpt-5", 10, 1, newestStart))
+		newestReq := summaryRequest()
+		newestReq.Range = basequery.LocalDateRange{
+			StartDate:        newestStart,
+			EndDateExclusive: baseDay.AddDate(0, 0, 70).Format("2006-01-02"),
+			TimeZone:         "Asia/Shanghai",
+		}
+		if _, err := service.DashboardSummary(context.Background(), newestReq); err != nil {
+			t.Fatalf("DashboardSummary(newest) error = %v", err)
+		}
+		usage.mu.Lock()
+		callsAfterHit := usage.calls[agentprovider.Codex]
+		usage.mu.Unlock()
+		if callsAfterHit != callsBeforeHit {
+			t.Fatalf("newest entry missed cache: calls %d -> %d", callsBeforeHit, callsAfterHit)
+		}
+
+		// The oldest range (day 0) MUST have been evicted and trigger a miss.
+		oldestStart := baseDay.Format("2006-01-02")
+		usage.setResponse(agentprovider.Codex, completeUsage("codex", "gpt-5", 10, 1, oldestStart))
+		oldestReq := summaryRequest()
+		oldestReq.Range = basequery.LocalDateRange{
+			StartDate:        oldestStart,
+			EndDateExclusive: baseDay.AddDate(0, 0, 1).Format("2006-01-02"),
+			TimeZone:         "Asia/Shanghai",
+		}
+		if _, err := service.DashboardSummary(context.Background(), oldestReq); err != nil {
+			t.Fatalf("DashboardSummary(oldest) error = %v", err)
+		}
+		usage.mu.Lock()
+		callsAfterMiss := usage.calls[agentprovider.Codex]
+		usage.mu.Unlock()
+		if callsAfterMiss != callsBeforeHit+1 {
+			t.Fatalf("evicted oldest entry did not miss: calls %d -> %d", callsBeforeHit, callsAfterMiss)
+		}
+	})
+
+	t.Run("concurrent misses coalesce via singleflight and tolerate partial cancellation", func(t *testing.T) {
+		t.Parallel()
+		block := make(chan struct{})
+		usage := &usageStub{
+			responses: map[string]usagecost.UsageCostResponse{
+				agentprovider.Codex: completeUsage("codex", "gpt-5", 42, 4, "2026-07-01"),
+			},
+			blocks: map[string]<-chan struct{}{agentprovider.Codex: block},
+		}
+		quota := &quotaStub{responses: map[string]runtimeinfo.QuotaCurrentResponse{
+			agentprovider.Codex: completeQuota("codex", "codex"),
+		}}
+		service := newSummaryService(t, usage, quota)
+		service.BindStates(&summaryStates{enabled: []string{agentprovider.Codex}, gen: 1})
+
+		cancelCtx, cancel := context.WithCancel(context.Background())
+		var wg sync.WaitGroup
+		results := make([]Response, 3)
+		errs := make([]error, 3)
+
+		// Caller 0 starts the flight; callers 1 and 2 join the same flight.
+		wg.Add(3)
+		go func() {
+			defer wg.Done()
+			results[0], errs[0] = service.DashboardSummary(cancelCtx, summaryRequest())
+		}()
+		waitUntil(t, func() bool { return usage.active.Load() > 0 })
+		for idx := 1; idx < 3; idx++ {
+			go func(i int) {
+				defer wg.Done()
+				results[i], errs[i] = service.DashboardSummary(context.Background(), summaryRequest())
+			}(idx)
+		}
+		waitUntil(t, func() bool {
+			service.mu.Lock()
+			defer service.mu.Unlock()
+			for _, flight := range service.usageInFlight {
+				if flight.waiters >= 3 {
+					return true
+				}
+			}
+			return false
+		})
+
+		// Cancel caller 0 while flight is still blocked: callers 1 and 2 must NOT be canceled.
+		cancel()
+		waitUntil(t, func() bool {
+			service.mu.Lock()
+			defer service.mu.Unlock()
+			for _, flight := range service.usageInFlight {
+				if flight.waiters == 2 {
+					return true
+				}
+			}
+			return false
+		})
+
+		close(block)
+		wg.Wait()
+
+		if !errors.Is(errs[0], context.Canceled) {
+			t.Fatalf("canceled caller error = %v, want context.Canceled", errs[0])
+		}
+		for idx := 1; idx < 3; idx++ {
+			if errs[idx] != nil || numericValue(results[idx].Totals.TotalTokens) != 42 {
+				t.Fatalf("coalesced caller %d = %#v, %v", idx, results[idx].Totals, errs[idx])
+			}
+		}
+		usage.mu.Lock()
+		codexCalls := usage.calls[agentprovider.Codex]
+		usage.mu.Unlock()
+		if codexCalls != 1 {
+			t.Fatalf("coalesced downstream calls = %d, want 1", codexCalls)
+		}
+	})
 }

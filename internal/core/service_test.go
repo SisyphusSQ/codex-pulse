@@ -13,6 +13,7 @@ import (
 	quotaonline "github.com/SisyphusSQ/codex-pulse/internal/codex/quota"
 	"github.com/SisyphusSQ/codex-pulse/internal/codex/subscriptionaccounts"
 	"github.com/SisyphusSQ/codex-pulse/internal/codex/subscriptiontier"
+	"github.com/SisyphusSQ/codex-pulse/internal/lightindex"
 	"github.com/SisyphusSQ/codex-pulse/internal/preferences"
 	"github.com/SisyphusSQ/codex-pulse/internal/providercontrol"
 	basequery "github.com/SisyphusSQ/codex-pulse/internal/query"
@@ -599,4 +600,44 @@ func (runtimeQueryStub) DataHealth(context.Context, int64) (runtimeinfo.DataHeal
 
 func (runtimeQueryStub) Settings(context.Context) (runtimeinfo.SettingsResponse, error) {
 	return runtimeinfo.SettingsResponse{}, nil
+}
+
+type sessionTrendQuery struct {
+	usageQueryStub
+	reads int64
+}
+
+func (q *sessionTrendQuery) SessionDetail(context.Context, usagecost.SessionDetailRequest) (usagecost.SessionDetailResponse, error) {
+	q.reads++
+	tokens, err := basequery.KnownNumeric(q.reads, basequery.NumericTokens)
+	if err != nil {
+		return usagecost.SessionDetailResponse{}, err
+	}
+	trend := []usagecost.TrendPoint{{Key: "bucket", Totals: usagecost.UsageTotals{TotalTokens: tokens}}}
+	return usagecost.SessionDetailResponse{Trend: trend, Models: []usagecost.UsageModelItem{{DimensionKey: "m", Trend: trend}}}, nil
+}
+
+type successfulSessionIndex struct{}
+
+func (successfulSessionIndex) DeepIndexSession(context.Context, string) (lightindex.DeepIndexResult, error) {
+	return lightindex.DeepIndexResult{}, nil
+}
+
+func TestSessionDetailReconcilesModelSegmentsAfterFinalRead(t *testing.T) {
+	for _, provider := range []string{agentprovider.Cursor, agentprovider.Codex} {
+		query := &sessionTrendQuery{}
+		svc := &Service{usageCost: query, sessionDeepIndex: successfulSessionIndex{}}
+		response, err := svc.SessionDetail(context.Background(), usagecost.SessionDetailRequest{Provider: agentprovider.Scope{Provider: provider}})
+		want := int64(1)
+		if provider == agentprovider.Codex {
+			want = 2
+		}
+		if err != nil || len(response.Trend) != 1 {
+			t.Fatalf("%s: response=%+v err=%v", provider, response, err)
+		}
+		bd := response.Trend[0].ModelBreakdown
+		if bd == nil || !bd.Available || len(bd.Segments) != 1 || bd.Segments[0].Tokens != want {
+			t.Fatalf("%s: final breakdown=%+v want %d", provider, bd, want)
+		}
+	}
 }

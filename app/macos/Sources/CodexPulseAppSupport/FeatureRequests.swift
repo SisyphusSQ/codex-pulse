@@ -47,6 +47,23 @@ public enum AgentProvider: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
+    public var supportedOverviewRanges: [DateRangePreset] {
+        switch self {
+        case .grok: [.quotaWeek, .quotaMonth, .today, .sevenDays, .thirtyDays]
+        case .dsh, .agy: [.today, .sevenDays, .thirtyDays]
+        case .cursor: [.quotaMonth, .today, .sevenDays, .thirtyDays]
+        case .codex: [.quotaWeek, .today, .sevenDays, .thirtyDays]
+        }
+    }
+
+    public func resolvedOverviewRange(configuredRawValue: String?) -> DateRangePreset {
+        guard let configuredRawValue,
+              let preset = DateRangePreset(rawValue: configuredRawValue),
+              preset != .all
+        else { return defaultOverviewRange }
+        return supportedOverviewRanges.contains(preset) ? preset : defaultOverviewRange
+    }
+
     public func officialPeriodPreset(windowMinutes: Int64?) -> DateRangePreset {
         switch self {
         case .cursor:
@@ -500,14 +517,14 @@ public enum FeatureRequestFactory {
         let normalizedDays = max(days, 1)
         let start = calendar.date(byAdding: .day, value: -(normalizedDays - 1), to: today) ?? today
         let end = calendar.date(byAdding: .day, value: 1, to: today) ?? now
-        let formatter = DateFormatter()
-        formatter.calendar = calendar
-        formatter.timeZone = calendar.timeZone
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd"
+        let posixLocale = Locale(identifier: "en_US_POSIX")
         var result = Codexpulse_Core_V1_LocalDateRange()
-        result.startDate = formatter.string(from: start)
-        result.endDateExclusive = formatter.string(from: end)
+        result.startDate = FormatterPool.shared.formatDate(
+            start, format: "yyyy-MM-dd", locale: posixLocale, timeZone: calendar.timeZone
+        )
+        result.endDateExclusive = FormatterPool.shared.formatDate(
+            end, format: "yyyy-MM-dd", locale: posixLocale, timeZone: calendar.timeZone
+        )
         result.timeZone = calendar.timeZone.identifier
         return result
     }

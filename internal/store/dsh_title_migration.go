@@ -2,8 +2,6 @@ package store
 
 import (
 	"context"
-	"crypto/sha256"
-	"fmt"
 	"strings"
 
 	"gorm.io/gorm"
@@ -20,15 +18,6 @@ func currentDSHTitleSchemaObjects() []storeschema.Object {
 		}
 	}
 	return objects
-}
-
-func applicationSchemaV37Checksum() string {
-	hasher := sha256.New()
-	_, _ = fmt.Fprintln(hasher, 37, "dsh-session-titles")
-	for _, object := range currentDSHTitleSchemaObjects() {
-		_, _ = fmt.Fprintln(hasher, object.ObjectType, object.Name, strings.TrimSpace(storeschema.NormalizeSQL(storeschema.CanonicalSQL(object.Statement))))
-	}
-	return fmt.Sprintf("%x", hasher.Sum(nil))
 }
 
 func migrateDSHTitlesForV37(ctx context.Context, transaction *gorm.DB) error {

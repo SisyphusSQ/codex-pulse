@@ -30,6 +30,26 @@ type Service struct {
 	lastDeepSeekEpoch string
 	lastOpenCodeGo    *Quota
 	lastOpenCodeAtMS  *int64
+	lastOpenCodeEpoch string
+}
+
+// InvalidateService 清理指定服务（或全部服务）在内存中的历史缓存，用于 API 凭据热重载。
+func (service *Service) InvalidateService(name string) {
+	if service == nil {
+		return
+	}
+	service.mu.Lock()
+	defer service.mu.Unlock()
+	if name == "" || name == ServiceDeepSeek {
+		service.lastDeepSeek = nil
+		service.lastDeepSeekAtMS = nil
+		service.lastDeepSeekEpoch = ""
+	}
+	if name == "" || name == ServiceOpenCodeGo {
+		service.lastOpenCodeGo = nil
+		service.lastOpenCodeAtMS = nil
+		service.lastOpenCodeEpoch = ""
+	}
 }
 
 func NewService(config ServiceConfig) (*Service, error) {
@@ -126,7 +146,7 @@ func (service *Service) resolveDeepSeek(
 		if periodErr != nil {
 			return DeepSeekSnapshot{}, fmt.Errorf("read DeepSeek balance history: %w", periodErr)
 		}
-		if service.lastDeepSeekAtMS == nil || evaluatedAtMS >= *service.lastDeepSeekAtMS {
+		if service.lastDeepSeekAtMS == nil || service.lastDeepSeekEpoch != epoch || evaluatedAtMS >= *service.lastDeepSeekAtMS {
 			service.lastDeepSeek = &copy
 			service.lastDeepSeekAtMS = int64Pointer(evaluatedAtMS)
 			service.lastDeepSeekEpoch = epoch
@@ -136,11 +156,19 @@ func (service *Service) resolveDeepSeek(
 		}, nil
 	}
 	if errors.Is(err, ErrUnconfigured) {
+		service.lastDeepSeek = nil
+		service.lastDeepSeekAtMS = nil
+		service.lastDeepSeekEpoch = ""
 		return DeepSeekSnapshot{Status: SourceStatus{State: StateUnconfigured}}, nil
+	}
+	epoch, hasEpoch := credentialEpoch(service.deepSeek.base.credentials, ServiceDeepSeek)
+	if service.lastDeepSeek != nil && (!hasEpoch || service.lastDeepSeekEpoch != epoch) {
+		service.lastDeepSeek = nil
+		service.lastDeepSeekAtMS = nil
+		service.lastDeepSeekEpoch = ""
 	}
 	var periods []BalancePeriod
 	if service.lastDeepSeek == nil {
-		epoch, hasEpoch := credentialEpoch(service.deepSeek.base.credentials, ServiceDeepSeek)
 		if history, ok := service.history.(latestBalanceHistory); ok && hasEpoch {
 			latest, found, latestErr := history.Latest(ctx, epoch, evaluatedAtMS)
 			if latestErr != nil {
@@ -209,14 +237,24 @@ func (service *Service) resolveOpenCodeGo(
 		}); recordErr != nil {
 			return OpenCodeGoSnapshot{}, fmt.Errorf("record OpenCode Go quota history: %w", recordErr)
 		}
-		if service.lastOpenCodeAtMS == nil || evaluatedAtMS >= *service.lastOpenCodeAtMS {
+		if service.lastOpenCodeAtMS == nil || service.lastOpenCodeEpoch != epoch || evaluatedAtMS >= *service.lastOpenCodeAtMS {
 			service.lastOpenCodeGo = &copy
 			service.lastOpenCodeAtMS = int64Pointer(evaluatedAtMS)
+			service.lastOpenCodeEpoch = epoch
 		}
 		return OpenCodeGoSnapshot{Status: currentStatus(evaluatedAtMS), Quota: quotaPointer(copy)}, nil
 	}
 	if errors.Is(err, ErrUnconfigured) {
+		service.lastOpenCodeGo = nil
+		service.lastOpenCodeAtMS = nil
+		service.lastOpenCodeEpoch = ""
 		return OpenCodeGoSnapshot{Status: SourceStatus{State: StateUnconfigured}}, nil
+	}
+	epoch, hasEpoch := credentialEpoch(service.openCodeGo.base.credentials, ServiceOpenCodeGo)
+	if service.lastOpenCodeGo != nil && (!hasEpoch || service.lastOpenCodeEpoch != epoch) {
+		service.lastOpenCodeGo = nil
+		service.lastOpenCodeAtMS = nil
+		service.lastOpenCodeEpoch = ""
 	}
 	status := failureStatus(err, service.lastOpenCodeAtMS, service.lastOpenCodeGo != nil)
 	if service.lastOpenCodeGo == nil {

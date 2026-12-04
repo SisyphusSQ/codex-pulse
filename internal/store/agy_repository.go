@@ -109,9 +109,14 @@ func (repository *Repository) ReplaceAGYSnapshot(ctx context.Context, snapshot A
 	}
 	return repository.database.Write(ctx, func(ctx context.Context, transaction *gorm.DB) error {
 		database := transaction.WithContext(ctx)
+		externalIDs := make([]string, 0, len(snapshot.Sessions))
 		for _, session := range snapshot.Sessions {
+			externalIDs = append(externalIDs, session.ExternalSessionID)
+		}
+		for start := 0; start < len(externalIDs); start += providerDeleteBatchSize {
+			batchIDs := externalIDs[start:min(start+providerDeleteBatchSize, len(externalIDs))]
 			for _, model := range []any{&agyUsageModel{}, &agySessionModel{}} {
-				if err := database.Where("external_session_id = ?", session.ExternalSessionID).Delete(model).Error; err != nil {
+				if err := database.Where("external_session_id IN ?", batchIDs).Delete(model).Error; err != nil {
 					return err
 				}
 			}
@@ -124,65 +129,82 @@ func (repository *Repository) ReplaceAGYSnapshot(ctx context.Context, snapshot A
 		}).Error; err != nil {
 			return err
 		}
-		for _, source := range snapshot.Sources {
-			if err := database.Create(&cursorSourceModel{
-				Provider: source.Provider, SourceKey: source.SourceKey, SourceType: source.SourceType,
-				State: source.State, CoverageState: source.CoverageState, SchemaVersion: source.SchemaVersion,
-				CheckpointKind: source.CheckpointKind, CheckpointValue: source.CheckpointValue,
-				RowCount: source.RowCount, LastAttemptAtMS: source.LastAttemptAtMS,
-				LastSuccessAtMS: source.LastSuccessAtMS, FailureCode: source.FailureCode, UpdatedAtMS: source.UpdatedAtMS,
-			}).Error; err != nil {
+		if len(snapshot.Sources) > 0 {
+			sourceModels := make([]cursorSourceModel, 0, len(snapshot.Sources))
+			for _, source := range snapshot.Sources {
+				sourceModels = append(sourceModels, cursorSourceModel{
+					Provider: source.Provider, SourceKey: source.SourceKey, SourceType: source.SourceType,
+					State: source.State, CoverageState: source.CoverageState, SchemaVersion: source.SchemaVersion,
+					CheckpointKind: source.CheckpointKind, CheckpointValue: source.CheckpointValue,
+					RowCount: source.RowCount, LastAttemptAtMS: source.LastAttemptAtMS,
+					LastSuccessAtMS: source.LastSuccessAtMS, FailureCode: source.FailureCode, UpdatedAtMS: source.UpdatedAtMS,
+				})
+			}
+			if err := database.CreateInBatches(&sourceModels, providerInsertBatchSize).Error; err != nil {
 				return err
 			}
 		}
 		sessionIDs := make(map[string]int64, len(snapshot.Sessions))
-		for _, session := range snapshot.Sessions {
-			var capsule *string
-			if session.Throughput != nil {
-				encoded, err := json.Marshal(session.Throughput)
-				if err != nil {
-					return err
+		if len(snapshot.Sessions) > 0 {
+			sessionModels := make([]agySessionModel, 0, len(snapshot.Sessions))
+			for _, session := range snapshot.Sessions {
+				var capsule *string
+				if session.Throughput != nil {
+					encoded, err := json.Marshal(session.Throughput)
+					if err != nil {
+						return err
+					}
+					value := string(encoded)
+					capsule = &value
 				}
-				value := string(encoded)
-				capsule = &value
+				sessionModels = append(sessionModels, agySessionModel{
+					Provider: "agy", ExternalSessionID: session.ExternalSessionID,
+					DisplayTitle: session.DisplayTitle, TitleSource: session.TitleSource,
+					ParentExternalSessionID: session.ParentExternalSessionID, SessionRole: session.SessionRole,
+					ProjectKey: session.ProjectKey, ProjectDisplayName: session.ProjectDisplayName,
+					ProjectSource: session.ProjectSource, CreatedAtMS: session.CreatedAtMS,
+					LastActivityAtMS: session.LastActivityAtMS, ModelKey: session.ModelKey,
+					RequestCount: session.RequestCount, LineageConflict: session.LineageConflict,
+					CoverageState: session.CoverageState, Throughput: capsule, UpdatedAtMS: session.UpdatedAtMS,
+				})
 			}
-			model := agySessionModel{
-				Provider: "agy", ExternalSessionID: session.ExternalSessionID,
-				DisplayTitle: session.DisplayTitle, TitleSource: session.TitleSource,
-				ParentExternalSessionID: session.ParentExternalSessionID, SessionRole: session.SessionRole,
-				ProjectKey: session.ProjectKey, ProjectDisplayName: session.ProjectDisplayName,
-				ProjectSource: session.ProjectSource, CreatedAtMS: session.CreatedAtMS,
-				LastActivityAtMS: session.LastActivityAtMS, ModelKey: session.ModelKey,
-				RequestCount: session.RequestCount, LineageConflict: session.LineageConflict,
-				CoverageState: session.CoverageState, Throughput: capsule, UpdatedAtMS: session.UpdatedAtMS,
-			}
-			if err := database.Create(&model).Error; err != nil {
+			if err := database.CreateInBatches(&sessionModels, providerInsertBatchSize).Error; err != nil {
 				return err
 			}
-			sessionIDs[session.ExternalSessionID] = model.ID
-		}
-		for _, lineage := range snapshot.Lineage {
-			sessionID, ok := sessionIDs[lineage.ExternalSessionID]
-			if !ok {
-				return invalidRecord("agy lineage session is missing")
+			for _, model := range sessionModels {
+				sessionIDs[model.ExternalSessionID] = model.ID
 			}
-			if err := database.Create(&agyLineageModel{
-				SessionID: sessionID, SourceKey: lineage.SourceKey, LineageKey: lineage.LineageKey,
-				ContentDigest: lineage.ContentDigest, ObservedAtMS: lineage.ObservedAtMS,
-			}).Error; err != nil {
+		}
+		if len(snapshot.Lineage) > 0 {
+			lineageModels := make([]agyLineageModel, 0, len(snapshot.Lineage))
+			for _, lineage := range snapshot.Lineage {
+				sessionID, ok := sessionIDs[lineage.ExternalSessionID]
+				if !ok {
+					return invalidRecord("agy lineage session is missing")
+				}
+				lineageModels = append(lineageModels, agyLineageModel{
+					SessionID: sessionID, SourceKey: lineage.SourceKey, LineageKey: lineage.LineageKey,
+					ContentDigest: lineage.ContentDigest, ObservedAtMS: lineage.ObservedAtMS,
+				})
+			}
+			if err := database.CreateInBatches(&lineageModels, providerInsertBatchSize).Error; err != nil {
 				return err
 			}
 		}
-		for _, event := range snapshot.UsageEvents {
-			if err := database.Create(&agyUsageModel{
-				EventID: event.EventID, ExternalSessionID: event.ExternalSessionID,
-				StepIndex: event.StepIndex, OccurredAtMS: event.OccurredAtMS, ModelKey: event.ModelKey,
-				UncachedInputTokens: event.UncachedInputTokens, CacheReadTokens: event.CacheReadTokens,
-				OutputTokens: event.OutputTokens, ReasoningTokens: event.ReasoningTokens, TotalTokens: event.TotalTokens,
-				CacheReadKnown: event.CacheReadKnown, ReasoningKnown: event.ReasoningKnown, TotalKnown: event.TotalKnown,
-				StartedAtMS: event.StartedAtMS, EndedAtMS: event.EndedAtMS,
-				Provenance: event.Provenance, UpdatedAtMS: event.UpdatedAtMS,
-			}).Error; err != nil {
+		if len(snapshot.UsageEvents) > 0 {
+			usageModels := make([]agyUsageModel, 0, len(snapshot.UsageEvents))
+			for _, event := range snapshot.UsageEvents {
+				usageModels = append(usageModels, agyUsageModel{
+					EventID: event.EventID, ExternalSessionID: event.ExternalSessionID,
+					StepIndex: event.StepIndex, OccurredAtMS: event.OccurredAtMS, ModelKey: event.ModelKey,
+					UncachedInputTokens: event.UncachedInputTokens, CacheReadTokens: event.CacheReadTokens,
+					OutputTokens: event.OutputTokens, ReasoningTokens: event.ReasoningTokens, TotalTokens: event.TotalTokens,
+					CacheReadKnown: event.CacheReadKnown, ReasoningKnown: event.ReasoningKnown, TotalKnown: event.TotalKnown,
+					StartedAtMS: event.StartedAtMS, EndedAtMS: event.EndedAtMS,
+					Provenance: event.Provenance, UpdatedAtMS: event.UpdatedAtMS,
+				})
+			}
+			if err := database.CreateInBatches(&usageModels, providerInsertBatchSize).Error; err != nil {
 				return err
 			}
 		}
@@ -331,13 +353,17 @@ func (repository *Repository) ReplaceAGYQuotaSnapshots(
 		if err := database.Where("account_scope = ?", accountScope).Delete(&agyQuotaSnapshotModel{}).Error; err != nil {
 			return err
 		}
-		for _, item := range snapshots {
-			if err := database.Create(&agyQuotaSnapshotModel{
-				AccountScope: item.AccountScope, Generation: item.Generation, PlanType: item.PlanType,
-				LimitID: item.LimitID, LimitName: item.LimitName, WindowKind: item.WindowKind,
-				WindowMinutes: item.WindowMinutes, UsedPercent: item.UsedPercent, ResetsAtMS: item.ResetsAtMS,
-				DataAsOfMS: item.DataAsOfMS, UpdatedAtMS: item.UpdatedAtMS,
-			}).Error; err != nil {
+		if len(snapshots) > 0 {
+			models := make([]agyQuotaSnapshotModel, 0, len(snapshots))
+			for _, item := range snapshots {
+				models = append(models, agyQuotaSnapshotModel{
+					AccountScope: item.AccountScope, Generation: item.Generation, PlanType: item.PlanType,
+					LimitID: item.LimitID, LimitName: item.LimitName, WindowKind: item.WindowKind,
+					WindowMinutes: item.WindowMinutes, UsedPercent: item.UsedPercent, ResetsAtMS: item.ResetsAtMS,
+					DataAsOfMS: item.DataAsOfMS, UpdatedAtMS: item.UpdatedAtMS,
+				})
+			}
+			if err := database.CreateInBatches(&models, providerInsertBatchSize).Error; err != nil {
 				return err
 			}
 		}

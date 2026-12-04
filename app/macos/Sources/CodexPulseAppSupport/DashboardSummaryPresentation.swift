@@ -313,6 +313,7 @@ public struct DashboardSummaryPresentation: Equatable, Sendable {
         public let provider: AgentProvider
         public let coverage: Coverage.State
         public let windows: [QuotaWindowPresentation]
+        public let evaluatedAtMS: Int64
         public let freshness: String
 
         public init?(_ value: Codexpulse_Core_V1_DashboardSummaryQuotaCard) {
@@ -320,6 +321,7 @@ public struct DashboardSummaryPresentation: Equatable, Sendable {
             self.provider = provider
             coverage = Coverage.State(rawValue: value.coverageState)
             windows = value.current.windows.map(QuotaWindowPresentation.init)
+            evaluatedAtMS = value.current.evaluatedAtMs
             freshness = value.current.windows.first?.freshness ?? value.meta.status
         }
     }
@@ -330,13 +332,10 @@ public struct DashboardSummaryPresentation: Equatable, Sendable {
     }
 
     public func tokenActivity(provider: AgentProvider?) -> TokenActivityPresentation {
-        var synthetic = Codexpulse_Core_V1_UsageCostResponse()
-        synthetic.range = response.activityRange
-        synthetic.reportingTimeZone = response.activityRange.timeZone
         let state = provider.flatMap { selected in
             activityProviderCoverage.first(where: { $0.provider == selected })?.coverage
         } ?? activityCoverage
-        synthetic.meta.status = switch state {
+        let status = switch state {
         case .complete, .empty: "complete"
         case .partial, .unknown: "partial"
         case .unavailable: "unavailable"
@@ -344,11 +343,7 @@ public struct DashboardSummaryPresentation: Equatable, Sendable {
 
         var total: Int64 = 0
         var totalIsKnown = true
-        synthetic.trend = response.activity.map { point in
-            var result = Codexpulse_Core_V1_TrendPoint()
-            result.key = point.key
-            result.startAtMs = point.startAtMs
-            result.endAtMs = point.endAtMs
+        let points: [TokenActivityDayInput] = response.activity.map { point in
             let metric: Codexpulse_Core_V1_NumericValue
             if let provider {
                 metric = point.shares.first(where: { $0.provider == provider.rawValue })?.totalTokens
@@ -356,7 +351,6 @@ public struct DashboardSummaryPresentation: Equatable, Sendable {
             } else {
                 metric = point.totalTokens
             }
-            result.totals.totalTokens = metric
             if metric.hasValue && metric.value >= 0 {
                 let addition = total.addingReportingOverflow(metric.value)
                 if addition.overflow {
@@ -367,16 +361,30 @@ public struct DashboardSummaryPresentation: Equatable, Sendable {
             } else {
                 totalIsKnown = false
             }
-            return result
+            return TokenActivityDayInput(key: point.key, tokens: metric)
         }
+        var expectedTotal: Codexpulse_Core_V1_NumericValue?
         if totalIsKnown {
-            synthetic.totals.totalTokens.value = total
-            synthetic.totals.totalTokens.unit = "tokens"
+            var numeric = Codexpulse_Core_V1_NumericValue()
+            numeric.value = total
+            numeric.unit = "tokens"
+            expectedTotal = numeric
         }
         let now = response.activityRange.endAtMs > response.activityRange.startAtMs
             ? Date(timeIntervalSince1970: Double(response.activityRange.endAtMs - 1) / 1_000)
             : nil
-        return TokenActivityPresentation(synthetic, now: now)
+        let serverSummary = provider == nil && response.hasActivitySummary
+            ? response.activitySummary
+            : nil
+        return TokenActivityPresentation(
+            timeZoneID: response.activityRange.timeZone,
+            range: response.activityRange,
+            status: status,
+            points: points,
+            expectedTotal: expectedTotal,
+            serverSummary: serverSummary,
+            now: now
+        )
     }
 }
 

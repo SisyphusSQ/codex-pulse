@@ -245,17 +245,17 @@ func projectOnlineSourceState(
 			state.LastSuccessAtMS = &finishedAtMS
 		}
 		state.ConsecutiveFailures++
-		state.LastErrorClass = cloneRuntimeErrorClass(attempt.ErrorClass)
-		state.LastFailureCode = cloneSourceFailureCode(attempt.FailureCode)
-		state.NextDueAtMS = cloneQuotaInt64Pointer(attempt.RetryAtMS)
+		state.LastErrorClass = clonePtr(attempt.ErrorClass)
+		state.LastFailureCode = clonePtr(attempt.FailureCode)
+		state.NextDueAtMS = clonePtr(attempt.RetryAtMS)
 		if state.LastSuccessAtMS == nil {
 			state.FreshnessState = SourceFreshnessUnavailable
 		} else {
 			state.FreshnessState = SourceFreshnessStale
 		}
 	case SourceAttemptCancelled:
-		state.LastErrorClass = cloneRuntimeErrorClass(attempt.ErrorClass)
-		state.LastFailureCode = cloneSourceFailureCode(attempt.FailureCode)
+		state.LastErrorClass = clonePtr(attempt.ErrorClass)
+		state.LastFailureCode = clonePtr(attempt.FailureCode)
 	}
 	return state, true, validateSourceState(state)
 }
@@ -339,20 +339,4 @@ func requireOnlineFetchAccountFence(
 		return nil
 	}
 	return requireCodexAccountFence(ctx, transaction, scope, bindingGeneration)
-}
-
-func cloneSourceFailureCode(value *SourceFailureCode) *SourceFailureCode {
-	if value == nil {
-		return nil
-	}
-	cloned := *value
-	return &cloned
-}
-
-func cloneQuotaInt64Pointer(value *int64) *int64 {
-	if value == nil {
-		return nil
-	}
-	cloned := *value
-	return &cloned
 }

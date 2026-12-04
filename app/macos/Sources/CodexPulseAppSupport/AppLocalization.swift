@@ -51,9 +51,32 @@ public enum AppLanguage: String, Sendable {
     }
 }
 
+private final class LocalizationBundleCache: @unchecked Sendable {
+    private let lock = NSLock()
+    private var bundles: [String: Bundle] = [:]
+
+    func bundle(for languageName: String, resolve: () -> Bundle) -> Bundle {
+        lock.lock()
+        if let cached = bundles[languageName] {
+            lock.unlock()
+            return cached
+        }
+        lock.unlock()
+
+        let resolved = resolve()
+        lock.lock()
+        bundles[languageName] = resolved
+        lock.unlock()
+        return resolved
+    }
+}
+
 public struct AppLocalization: Equatable, Sendable {
     private static let swiftPMResourceBundleName =
         "CodexPulseMacOS_CodexPulseAppSupport.bundle"
+    private static let bundleCache = LocalizationBundleCache()
+    private static let zhCNLocale = Locale(identifier: "zh_CN")
+    private static let enUSLocale = Locale(identifier: "en_US")
 
     public let preference: AppLanguagePreference
     public let language: AppLanguage
@@ -71,22 +94,23 @@ public struct AppLocalization: Equatable, Sendable {
         case .englishUS:
             .englishUS
         }
+        _ = Self.cachedBundle(for: language == .englishUS ? "en" : "zh-Hans")
     }
 
     public static let chineseSimplified = AppLocalization(preference: .chineseSimplified)
     public static let englishUS = AppLocalization(preference: .englishUS)
     public static let system = AppLocalization(preference: .system)
 
-    public var locale: Locale { Locale(identifier: language.localeIdentifier) }
+    public var locale: Locale {
+        language == .englishUS ? Self.enUSLocale : Self.zhCNLocale
+    }
 
     public var bundleLanguageName: String {
         language == .englishUS ? "en" : "zh-Hans"
     }
 
     public func text(_ key: String) -> String {
-        let bundle = Self.languageBundle(named: bundleLanguageName, in: .main)
-            ?? Self.swiftPMLanguageBundle(named: bundleLanguageName)
-            ?? Bundle.main
+        let bundle = Self.cachedBundle(for: bundleLanguageName)
         return bundle.localizedString(forKey: key, value: key, table: nil)
     }
 
@@ -105,19 +129,19 @@ public struct AppLocalization: Equatable, Sendable {
     }
 
     public func number(_ value: Int64) -> String {
-        let formatter = NumberFormatter()
-        formatter.locale = locale
-        formatter.numberStyle = .decimal
-        return formatter.string(from: NSNumber(value: value)) ?? String(value)
+        FormatterPool.shared.formatInteger(value, locale: locale)
     }
 
     public func percent(_ value: Double, fractionDigits: Int = 0) -> String {
-        let formatter = NumberFormatter()
-        formatter.locale = locale
-        formatter.numberStyle = .percent
-        formatter.minimumFractionDigits = fractionDigits
-        formatter.maximumFractionDigits = fractionDigits
-        return formatter.string(from: NSNumber(value: value / 100)) ?? "--"
+        FormatterPool.shared.formatPercent(value, locale: locale, fractionDigits: fractionDigits)
+    }
+
+    private static func cachedBundle(for bundleLanguageName: String) -> Bundle {
+        bundleCache.bundle(for: bundleLanguageName) {
+            Self.languageBundle(named: bundleLanguageName, in: .main)
+                ?? Self.swiftPMLanguageBundle(named: bundleLanguageName)
+                ?? Bundle.main
+        }
     }
 
     public static func resolveSystemLanguage(

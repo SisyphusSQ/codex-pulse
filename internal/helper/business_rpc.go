@@ -48,6 +48,7 @@ func (api *grpcAPI) Contracts(ctx context.Context, _ *corev1.ContractsRequest) (
 		DashboardSummaryVersion:          contract.DashboardSummaryVersion,
 		CodexProTierVersion:              contract.CodexProTierVersion,
 		CodexSubscriptionAccountsVersion: contract.CodexSubscriptionAccountsVersion,
+		CodexAccountQuotasVersion:        contract.CodexAccountQuotasVersion,
 		ProviderControlVersion:           contract.ProviderControlVersion,
 		Methods:                          methods, CommandMethods: append([]string(nil), contract.CommandMethods...), ErrorExample: detail,
 	}, nil
@@ -79,7 +80,14 @@ func (api *grpcAPI) UsageCost(
 		return nil, coreServiceUnavailable()
 	}
 	response, err := api.service.UsageCost(ctx, fromProtoUsageCostRequest(request))
-	return encodeRPC(response, &corev1.UsageCostResponse{}, err)
+	if err != nil {
+		return nil, toGRPCError(err)
+	}
+	target, err := encodeDirectUsageCostResponse(response)
+	if err != nil {
+		return nil, toGRPCError(err)
+	}
+	return target, nil
 }
 
 func (api *grpcAPI) DashboardSummary(
@@ -90,7 +98,14 @@ func (api *grpcAPI) DashboardSummary(
 		return nil, coreServiceUnavailable()
 	}
 	response, err := api.service.DashboardSummary(ctx, fromProtoDashboardSummaryRequest(request))
-	return encodeRPC(response, &corev1.DashboardSummaryResponse{}, err)
+	if err != nil {
+		return nil, toGRPCError(err)
+	}
+	target, err := encodeDirectDashboardSummaryResponse(response)
+	if err != nil {
+		return nil, toGRPCError(err)
+	}
+	return target, nil
 }
 
 func (api *grpcAPI) InvocationUsage(
@@ -145,7 +160,14 @@ func (api *grpcAPI) ListProjects(
 		return nil, coreServiceUnavailable()
 	}
 	response, err := api.service.ListProjects(ctx, fromProtoQuery(request.GetQuery()))
-	return encodeRPC(response, &corev1.ProjectListResponse{}, err)
+	if err != nil {
+		return nil, toGRPCError(err)
+	}
+	target, err := encodeDirectProjectListResponse(response)
+	if err != nil {
+		return nil, toGRPCError(err)
+	}
+	return target, nil
 }
 
 func (api *grpcAPI) ProjectDetail(
@@ -180,7 +202,14 @@ func (api *grpcAPI) QuotaCurrent(
 		agentprovider.Scope{Provider: request.GetProvider().GetProvider()},
 		request.GetEvaluatedAtMs(),
 	)
-	return encodeRPC(response, &corev1.QuotaCurrentResponse{}, err)
+	if err != nil {
+		return nil, toGRPCError(err)
+	}
+	target, err := encodeDirectQuotaCurrentResponse(response)
+	if err != nil {
+		return nil, toGRPCError(err)
+	}
+	return target, nil
 }
 
 func (api *grpcAPI) APISubscriptionsCurrent(
@@ -254,7 +283,14 @@ func (api *grpcAPI) QuotaPace(
 		agentprovider.Scope{Provider: request.GetProvider().GetProvider()},
 		request.GetEvaluatedAtMs(),
 	)
-	return encodeRPC(response, &corev1.QuotaPaceResponse{}, err)
+	if err != nil {
+		return nil, toGRPCError(err)
+	}
+	target, err := encodeDirectQuotaPaceResponse(response)
+	if err != nil {
+		return nil, toGRPCError(err)
+	}
+	return target, nil
 }
 
 func (api *grpcAPI) RequestQuotaRefresh(

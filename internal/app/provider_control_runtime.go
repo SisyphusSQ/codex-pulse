@@ -81,6 +81,12 @@ func (runtime *deferredHomeRuntime) Resume(ctx context.Context, generation uint6
 	return nil
 }
 
+type cursorAccountReader func(context.Context) (cursorprovider.DesktopAccountSnapshot, error)
+
+type grokAccountReader func() (grokprovider.AccountSnapshot, error)
+
+type grokProfileReader func(context.Context) (grokprovider.AccountSnapshot, error)
+
 type ApplicationControlRuntimeConfig struct {
 	Database         *storesqlite.Store
 	Preferences      *preferences.FileStore
@@ -89,6 +95,7 @@ type ApplicationControlRuntimeConfig struct {
 	LightMetadata    lightindex.MetadataProvider
 	DefaultCodexHome string
 	EventTimeout     time.Duration
+	AGYAccountReader func(context.Context) (agyprovider.AccountSnapshot, error)
 }
 
 type applicationControlRuntime struct {
@@ -110,7 +117,11 @@ type applicationControlRuntime struct {
 	controlCtx  context.Context
 	controlStop context.CancelFunc
 
+	workerSyncMu  sync.Mutex
+	refreshLoopWG sync.WaitGroup
+
 	mu           sync.Mutex
+	closed       bool
 	worker       *applicationLifecycleRuntime
 	orchestrator *providerrefresh.Orchestrator
 	homePlanID   string
@@ -147,15 +158,16 @@ func startApplicationControlRuntime(
 	}
 	controlCtx, controlStop := context.WithCancel(ctx)
 	runtime := &applicationControlRuntime{
-		controller:      config.Controller,
-		preferences:     service,
-		preferenceStore: config.Preferences,
-		homeRuntime:     homeRuntime,
-		invalidation:    config.Invalidation,
-		database:        config.Database,
-		lightMetadata:   config.LightMetadata,
-		controlCtx:      controlCtx,
-		controlStop:     controlStop,
+		controller:       config.Controller,
+		preferences:      service,
+		preferenceStore:  config.Preferences,
+		homeRuntime:      homeRuntime,
+		invalidation:     config.Invalidation,
+		database:         config.Database,
+		lightMetadata:    config.LightMetadata,
+		agyAccountReader: config.AGYAccountReader,
+		controlCtx:       controlCtx,
+		controlStop:      controlStop,
 	}
 	config.Controller.SetSettledNotifier(runtime.reconcileSettledProviderState)
 	if config.Database != nil {
@@ -212,45 +224,6 @@ func (runtime *applicationControlRuntime) installAccountReaders() {
 			}
 		}
 	}
-	if agyConfig, err := agyprovider.DefaultConfig(); err == nil {
-		lsClient := agyprovider.NewLSClient(agyprovider.NewLSDiscoverer(agyConfig.BaseRoot), nil)
-		runtime.agyAccountReader = func(ctx context.Context) (agyprovider.AccountSnapshot, error) {
-			if admitProviderControl(runtime.controller, agentprovider.AGY) != nil {
-				return agyprovider.AccountSnapshot{}, nil
-			}
-			onlineEnabled := true
-			if runtime.preferenceStore != nil {
-				if current, loadErr := runtime.preferenceStore.LoadPreferences(ctx); loadErr == nil {
-					onlineEnabled = current.Online.AGYOnlineEnabled
-				}
-			}
-			if onlineEnabled {
-				if status, statusErr := lsClient.GetUserStatus(ctx); statusErr == nil {
-					email := strings.TrimSpace(status.Email)
-					plan := agyprovider.NormalizeAGYPlanType(status.PlanName, status.TierName, status.TierID)
-					if email != "" || plan != "" {
-						return agyprovider.AccountSnapshot{Email: email, PlanType: plan}, nil
-					}
-				}
-			}
-			if runtime.repository != nil {
-				if snaps, snapErr := runtime.repository.AGYQuotaSnapshots(ctx, ""); snapErr == nil && len(snaps) > 0 {
-					var latest int64
-					var plan string
-					for _, s := range snaps {
-						if s.UpdatedAtMS >= latest && s.PlanType != nil && *s.PlanType != "" {
-							latest = s.UpdatedAtMS
-							plan = *s.PlanType
-						}
-					}
-					if plan != "" {
-						return agyprovider.AccountSnapshot{PlanType: plan}, nil
-					}
-				}
-			}
-			return agyprovider.AccountSnapshot{}, nil
-		}
-	}
 }
 
 func (runtime *applicationControlRuntime) SetGlobalRefresh(orchestrator *providerrefresh.Orchestrator) {
@@ -260,12 +233,19 @@ func (runtime *applicationControlRuntime) SetGlobalRefresh(orchestrator *provide
 	runtime.mu.Lock()
 	runtime.orchestrator = orchestrator
 	worker := runtime.worker
+	spawnLoop := !runtime.closed && runtime.controlCtx != nil
+	if spawnLoop {
+		runtime.refreshLoopWG.Add(1)
+	}
 	runtime.mu.Unlock()
 	if worker != nil {
 		orchestrator.BindCodex(providerrefresh.NewCodexAdapter(worker, worker, nil))
 	}
-	if runtime.controlCtx != nil {
-		go runtime.runProviderRefreshLoop(orchestrator)
+	if spawnLoop {
+		go func() {
+			defer runtime.refreshLoopWG.Done()
+			runtime.runProviderRefreshLoop(orchestrator)
+		}()
 	}
 }
 
@@ -690,7 +670,13 @@ func (runtime *applicationControlRuntime) grokAccountSnapshot(ctx context.Contex
 		}
 	}
 	var profile grokprovider.AccountSnapshot
-	if runtime.grokProfileReader != nil {
+	grokOnlineAllowed := true
+	if runtime.preferenceStore != nil {
+		if current, loadErr := runtime.preferenceStore.LoadPreferences(ctx); loadErr == nil {
+			grokOnlineAllowed = current.Online.GrokQuotaEnabled
+		}
+	}
+	if grokOnlineAllowed && runtime.grokProfileReader != nil {
 		if account, readErr := runtime.grokProfileReader(ctx); readErr == nil {
 			profile = account
 		}
@@ -745,6 +731,14 @@ func (runtime *applicationControlRuntime) notifySettings(ctx context.Context) {
 
 func (runtime *applicationControlRuntime) syncCodexWorker(ctx context.Context) error {
 	if runtime == nil || runtime.controller == nil || runtime.preferenceStore == nil {
+		return nil
+	}
+	runtime.workerSyncMu.Lock()
+	defer runtime.workerSyncMu.Unlock()
+	runtime.mu.Lock()
+	closed := runtime.closed
+	runtime.mu.Unlock()
+	if closed {
 		return nil
 	}
 	snapshot, err := runtime.preferenceStore.LoadPreferences(ctx)
@@ -811,6 +805,9 @@ func (runtime *applicationControlRuntime) Close(ctx context.Context) error {
 		return ErrApplicationLifecycleRuntime
 	}
 	runtime.closeOnce.Do(func() {
+		runtime.mu.Lock()
+		runtime.closed = true
+		runtime.mu.Unlock()
 		if runtime.controlStop != nil {
 			runtime.controlStop()
 		}
@@ -818,8 +815,25 @@ func (runtime *applicationControlRuntime) Close(ctx context.Context) error {
 			runtime.controller.SetSettledNotifier(nil)
 			_ = runtime.controller.Seal(ctx)
 		}
-		if worker := runtime.currentWorker(); worker != nil {
-			runtime.closeErr = worker.Close(ctx)
+		loopDone := make(chan struct{})
+		go func() {
+			runtime.refreshLoopWG.Wait()
+			close(loopDone)
+		}()
+		if ctx != nil {
+			select {
+			case <-loopDone:
+			case <-ctx.Done():
+				runtime.closeErr = errors.Join(runtime.closeErr, ctx.Err())
+			}
+		} else {
+			<-loopDone
+		}
+		runtime.workerSyncMu.Lock()
+		workerErr := runtime.stopCodexWorker(ctx)
+		runtime.workerSyncMu.Unlock()
+		if workerErr != nil {
+			runtime.closeErr = errors.Join(runtime.closeErr, workerErr)
 		}
 		if runtime.adapter != nil {
 			runtime.closeErr = errors.Join(runtime.closeErr, runtime.adapter.Close(ctx))

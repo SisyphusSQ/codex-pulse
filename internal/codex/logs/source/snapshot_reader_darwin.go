@@ -37,3 +37,20 @@ func snapshotMatchesStat(snapshot Snapshot, stat unix.Stat_t) bool {
 		snapshot.Fingerprint.Inode == int64(stat.Ino) && snapshot.Fingerprint.SizeBytes == stat.Size &&
 		snapshot.Fingerprint.MTimeNS == mtimeNS
 }
+
+func snapshotAllowsPureTailAppend(snapshot Snapshot, stat unix.Stat_t) bool {
+	if stat.Mode&unix.S_IFMT != unix.S_IFREG || stat.Size < 0 || stat.Ino > math.MaxInt64 {
+		return false
+	}
+	mtimeNS := stat.Mtim.Sec*1_000_000_000 + stat.Mtim.Nsec
+	return snapshot.Fingerprint.DeviceID == strconv.FormatUint(uint64(uint32(stat.Dev)), 10) &&
+		snapshot.Fingerprint.Inode == int64(stat.Ino) &&
+		stat.Size > snapshot.Fingerprint.SizeBytes &&
+		mtimeNS >= snapshot.Fingerprint.MTimeNS
+}
+
+func sameFileTailAppended(before, after unix.Stat_t) bool {
+	return before.Dev == after.Dev && before.Ino == after.Ino && before.Mode == after.Mode &&
+		after.Size > before.Size &&
+		(after.Mtim.Sec > before.Mtim.Sec || (after.Mtim.Sec == before.Mtim.Sec && after.Mtim.Nsec >= before.Mtim.Nsec))
+}

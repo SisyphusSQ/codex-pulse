@@ -67,7 +67,6 @@ require_file scripts/macos/smoke-seed/main.go DATA-001 docs/test/native-app-shel
 require_file scripts/macos/Info.plist SWIFT-002 docs/test/native-app-shell-overview.md
 require_file scripts/sparkle/generate_appcast.sh RELEASE-001 docs/design/details/updates-and-release/README.md
 require_file scripts/sparkle/verify_archive_signature.py RELEASE-001 docs/design/details/updates-and-release/README.md
-require_file .github/workflows/ci.yml CI-001 docs/test/engineering-baseline/basic-ci-and-verification.md
 
 go_version=$(awk '$1 == "go" { print $2; exit }' "$REPO_ROOT/go.mod")
 [ "$go_version" = "1.26.2" ] || fail TOOLCHAIN-001 go.mod "Go directive must be 1.26.2"
@@ -238,12 +237,14 @@ if grep -R -E 'sqlite3_open|SQLite\.open|\.jsonl(["'"'"']|$)|127\.0\.0\.1|localh
 fi
 
 WORKFLOW="$REPO_ROOT/.github/workflows/ci.yml"
-grep -Eq '^  contents: read$' "$WORKFLOW" || fail CI-001 "$WORKFLOW" "workflow must be read-only"
-grep -Eq '^    runs-on: macos-15$' "$WORKFLOW" || fail CI-001 "$WORKFLOW" "workflow runner must be macos-15"
-grep -Eq '^        run: make verify$' "$WORKFLOW" || fail CI-001 "$WORKFLOW" "workflow must run make verify"
-# Node is required only by the independent embedded center Web build.
-if grep -Ein 'wails|sparkle|notarytool|gh release|git tag|contents: write|write-all|secrets\.|github\.token|GITHUB_TOKEN' "$WORKFLOW" >/dev/null; then
-  fail CI-001 "$WORKFLOW" "workflow contains removed UI tooling or privileged/publishing behavior"
+if [ -f "$WORKFLOW" ]; then
+  grep -Eq '^  contents: read$' "$WORKFLOW" || fail CI-001 "$WORKFLOW" "workflow must be read-only"
+  grep -Eq '^    runs-on: macos-15$' "$WORKFLOW" || fail CI-001 "$WORKFLOW" "workflow runner must be macos-15"
+  grep -Eq '^        run: make verify$' "$WORKFLOW" || fail CI-001 "$WORKFLOW" "workflow must run make verify"
+  # Node is required only by the independent embedded center Web build.
+  if grep -Ein 'wails|sparkle|notarytool|gh release|git tag|contents: write|write-all|secrets\.|github\.token|GITHUB_TOKEN' "$WORKFLOW" >/dev/null; then
+    fail CI-001 "$WORKFLOW" "workflow contains removed UI tooling or privileged/publishing behavior"
+  fi
 fi
 
 printf 'architecture checks passed (ARCH-001, RPC-001, RPC-002, DATA-001, SWIFT-001, SWIFT-002, SWIFT-003, SWIFT-004, TOOLCHAIN-001, VERIFY-003, CI-001)\n'

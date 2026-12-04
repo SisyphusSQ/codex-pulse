@@ -32,7 +32,7 @@ internal sealed class OverviewPage : FeaturePage
             var row=new Grid {ColumnSpacing=24,RowSpacing=8};
             row.ColumnDefinitions.Add(new(){Width=new GridLength(140)});row.ColumnDefinitions.Add(new(){Width=new GridLength(1,GridUnitType.Star)});row.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
             var title=PresentationControls.Heading(L.Text("额度状态","Quota status"));title.VerticalAlignment=VerticalAlignment.Center;
-            row.Children.Add(title);var values=QuotaSummary.Create(response.Current,provider,L,compact:true);Grid.SetColumn(values,1);row.Children.Add(values);
+            row.Children.Add(title);var values=QuotaSummary.Create(response.Current,provider,L,compact:true,displayPools:response.DisplayPools);Grid.SetColumn(values,1);row.Children.Add(values);
             var details=new HyperlinkButton{Content=L.Text("额度详情","Quota details"),VerticalAlignment=VerticalAlignment.Center,HorizontalAlignment=HorizontalAlignment.Right};
             details.Click+=(_,_)=>Host.Navigate(Feature.Quota);Grid.SetColumn(details,2);row.Children.Add(details);
             row.SizeChanged+=(_,args)=>
@@ -123,18 +123,29 @@ internal sealed class OverviewPage : FeaturePage
     {
         var complete=DashboardPresentation.Complete(response.Meta?.Status);
         var days=DashboardPresentation.Calendar(response.Trend.Select(point=>((NumericValue?)point.StartAtMs,point.Totals?.TotalTokens,point.Totals?.TurnCount)),DateOnly.FromDateTime(DateTime.Today),response.ReportingTimeZone,complete);
-        var statistics=DashboardPresentation.Statistics(days,DashboardPresentation.Value(response.Totals?.TotalTokens));
-        string Number(long? value)=>L.Tokens(value);
+        var statistics=DashboardPresentation.Statistics(response.ActivitySummary,days,complete,DashboardPresentation.Value(response.Totals?.TotalTokens));
         var valid=statistics.Total is not null;
-        panel.Children.Add(PresentationControls.MetricStrip((L.Text("365 天 Token","365-day tokens"),Number(statistics.Total)),(L.Text("峰值日 Token","Peak-day tokens"),Number(statistics.Peak)),
-            (L.Text("活跃天数","Active days"),valid?statistics.ActiveDays.ToString(L.Culture):"—"),(L.Text("当前 / 最长连续天数","Current / longest streak"),valid?$"{statistics.CurrentStreak} / {statistics.LongestStreak}":"—")));
+        var peakLabel=statistics.PeakDate is not null?L.Text("峰值日 Token","Peak-day tokens")+" · "+statistics.PeakDate:L.Text("峰值日 Token","Peak-day tokens");
+        panel.Children.Add(PresentationControls.MetricStrip(
+            (L.Text("365 天 Token","365-day tokens"),L.Tokens(statistics.Total)),
+            (L.Text("活跃日均 Token","Avg active-day tokens"),L.Tokens(statistics.AverageActiveDay)),
+            (peakLabel,L.Tokens(statistics.Peak)),
+            (L.Text("活跃天数","Active days"),valid?statistics.ActiveDays.ToString(L.Culture):"—"),
+            (L.Text("当前 / 最长连续天数","Current / longest streak"),valid?$"{statistics.CurrentStreak} / {statistics.LongestStreak}":"—")));
         panel.Children.Add(Charts.Calendar(days,L));
     }
     private void RenderUsage(StackPanel panel,UsageCostResponse response)
     {
         currentUsage=response;
-        panel.Children.Add(PresentationControls.MetricStrip(("Token",L.Tokens(response.Totals?.TotalTokens)),(L.Text("API 等价估算成本","API-equivalent estimate"),L.Money(response.Totals?.EstimatedUsdMicros)),
-            (L.Text("未定价轮数","Unpriced turns"),L.Number(response.Totals?.UnpricedTurnCount))));
+        var metrics=new List<(string Label,string Value)>
+        {
+            ("Token",L.Tokens(response.Totals?.TotalTokens)),
+            (L.Text("API 等价估算成本","API-equivalent estimate"),L.Money(response.Totals?.EstimatedUsdMicros))
+        };
+        if(DashboardPresentation.CacheHitRate(response) is not null)
+            metrics.Add((L.Text("缓存命中率","Cache hit rate"),DashboardPresentation.CacheHitRateText(response,L)));
+        metrics.Add((L.Text("未定价轮数","Unpriced turns"),L.Number(response.Totals?.UnpricedTurnCount)));
+        panel.Children.Add(PresentationControls.MetricStrip(metrics.ToArray()));
         panel.Children.Add(PresentationControls.TokenBreakdown(response.Totals,L));
         var pricing=new StackPanel {Spacing=8};
         pricing.Children.Add(Text(L.Text("估算不是订阅账单；缓存写入及长上下文等差异不在当前折算合同内。","Estimates are not subscription bills; cache-write, long-context, and other differences are outside this estimate.")));
@@ -157,7 +168,7 @@ internal sealed class OverviewPage : FeaturePage
             }
         }
         panel.Children.Add(Text(L.Text("Token 趋势","Token trend"),"SubtitleTextBlockStyle"));
-        panel.Children.Add(Charts.Bars(DashboardPresentation.UsageTrend(response),L,"Token",true,continuous:true));
+        panel.Children.Add(Charts.Bars(DashboardPresentation.UsageTrend(response,L),L,"Token",true,continuous:true));
         var modelDetails=new StackPanel {Spacing=12};
         var models=response.Models.Select(model=>(Model:model,Value:DashboardPresentation.Value(model.Totals?.TotalTokens))).ToArray();
         if(models.Any(model=>model.Value is null))modelDetails.Children.Add(Text(L.Text("有模型的 Token 未知。","Some model token values are unknown.")));

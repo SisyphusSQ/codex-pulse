@@ -1,6 +1,8 @@
 package store
 
 import (
+	"maps"
+	"math"
 	"sort"
 	"time"
 
@@ -11,6 +13,8 @@ import (
 )
 
 type lightSessionAnalyticsProjection struct {
+	DurableOffset     int64   `gorm:"column:durable_offset"`
+	Fingerprint       string  `gorm:"column:fingerprint_sha256"`
 	SessionID         string  `gorm:"column:session_id"`
 	ThreadName        *string `gorm:"column:thread_name"`
 	CWD               string  `gorm:"column:cwd"`
@@ -25,7 +29,6 @@ type lightSessionAnalyticsProjection struct {
 
 type lightSessionPricingProjection struct {
 	SessionID         string  `gorm:"column:session_id"`
-	ObservedAtMS      int64   `gorm:"column:observed_at_ms"`
 	ModelKey          *string `gorm:"column:model_key"`
 	ModelSource       string  `gorm:"column:model_source"`
 	InputTokens       int64   `gorm:"column:input_tokens"`
@@ -44,7 +47,7 @@ type lightSessionPricingEvidence struct {
 	incompleteSessions map[string]bool
 }
 
-func listLightSessionAnalytics(
+func (repository *Repository) listLightSessionAnalytics(
 	database *gorm.DB,
 	filter SessionAnalyticsFilter,
 ) (SessionAnalyticsPage, bool, error) {
@@ -83,8 +86,9 @@ func listLightSessionAnalytics(
 			Group("timed.session_id")
 		query = database.Table("light_sessions AS session").
 			Joins("JOIN (?) AS scan ON scan.session_id = session.session_id", exactScan).
+			Joins("JOIN light_token_scans AS head ON head.session_id = session.session_id AND head.generation = scan.generation").
 			Select(`session.session_id, session.thread_name, session.cwd,
-				scan.last_activity_at_ms, scan.generation, scan.input_tokens,
+				head.durable_offset, head.fingerprint_sha256, scan.last_activity_at_ms, scan.generation, scan.input_tokens,
 				scan.cached_input_tokens, scan.output_tokens, scan.reasoning_tokens,
 				scan.total_tokens`)
 	} else {
@@ -93,17 +97,23 @@ func listLightSessionAnalytics(
 				ON scan.session_id = session.session_id
 				AND scan.generation = session.active_token_generation`).
 			Select(`session.session_id, session.thread_name, session.cwd,
-				COALESCE(session.recency_at_ms, session.updated_at_ms) AS last_activity_at_ms,
+				scan.durable_offset, scan.fingerprint_sha256, COALESCE(session.recency_at_ms, session.updated_at_ms) AS last_activity_at_ms,
 				scan.generation, scan.input_tokens, scan.cached_input_tokens,
 				scan.output_tokens, scan.reasoning_tokens,
 				CASE WHEN scan.generation IS NULL THEN NULL
 					ELSE scan.input_tokens + scan.output_tokens + scan.reasoning_tokens END AS total_tokens`)
 	}
 	if !filter.RangeExact && filter.LastActivityAtOrAfterMS != nil {
-		query = query.Where("COALESCE(session.recency_at_ms, session.updated_at_ms) >= ?", *filter.LastActivityAtOrAfterMS)
+		query = query.Where(
+			"(session.recency_at_ms IS NOT NULL AND session.recency_at_ms >= ?) OR (session.recency_at_ms IS NULL AND session.updated_at_ms >= ?)",
+			*filter.LastActivityAtOrAfterMS, *filter.LastActivityAtOrAfterMS,
+		)
 	}
 	if !filter.RangeExact && filter.LastActivityBeforeMS != nil {
-		query = query.Where("COALESCE(session.recency_at_ms, session.updated_at_ms) < ?", *filter.LastActivityBeforeMS)
+		query = query.Where(
+			"(session.recency_at_ms IS NOT NULL AND session.recency_at_ms < ?) OR (session.recency_at_ms IS NULL AND session.updated_at_ms < ?)",
+			*filter.LastActivityBeforeMS, *filter.LastActivityBeforeMS,
+		)
 	}
 	var projections []lightSessionAnalyticsProjection
 	if err := query.Find(&projections).Error; err != nil {
@@ -114,22 +124,25 @@ func listLightSessionAnalytics(
 		return SessionAnalyticsPage{}, false, err
 	}
 	records := make([]SessionAnalyticsRecord, 0, len(projections))
+	heads := make(map[string]lightSessionPriceHead, len(projections))
 	for _, projection := range projections {
 		record := lightSessionRecord(projection, projectResolver)
 		if len(filter.ProjectIDs) == 0 || lightProjectIDIncluded(record.Project.ProjectID, filter.ProjectIDs) {
 			records = append(records, record)
+			head := lightSessionPriceHead{fingerprint: projection.Fingerprint, offset: projection.DurableOffset}
+			if projection.Generation != nil {
+				head.generation = *projection.Generation
+			}
+			heads[record.SessionID] = head
 		}
 	}
-	pricingEvidence, err := attachLightSessionPricing(database, filter, records)
+	pricingEvidence, err := repository.priceLightSessionPage(database, filter, records, heads)
 	if err != nil {
-		return SessionAnalyticsPage{}, false, err
+		return SessionAnalyticsPage{}, true, err
 	}
-	page.PricingSource = pricingEvidence.source
-	page.Currency = pricingEvidence.currency
 	sortLightSessionRecords(records, filter)
 	page.MatchedCount = int64(len(records))
 	matchedTotals := lightTotalsForRecords(records, pricingEvidence.incompleteSessions)
-	page.MatchedTotals = &matchedTotals
 	if filter.Cursor != nil {
 		filtered := records[:0]
 		for _, record := range records {
@@ -143,11 +156,14 @@ func listLightSessionAnalytics(
 	if hasMore {
 		records = records[:filter.Limit]
 	}
+	page.PricingSource = pricingEvidence.source
+	page.Currency = pricingEvidence.currency
 	if _, err := attachLightThroughput(database, records); err != nil {
 		return SessionAnalyticsPage{}, true, err
 	}
 	page.Records = records
 	pageTotals := lightTotalsForRecords(records, pricingEvidence.incompleteSessions)
+	page.MatchedTotals = &matchedTotals
 	page.PageTotals = &pageTotals
 	if hasMore && len(records) > 0 {
 		page.NextCursor = sessionCursorForRecord(records[len(records)-1], filter.SortField)
@@ -349,9 +365,9 @@ func lightSessionRecord(
 	}
 	if projection.Generation != nil {
 		record.Rollup = &RollupTotals{
-			InputTokens: cloneInt64Pointer(projection.InputTokens), CachedInputTokens: cloneInt64Pointer(projection.CachedInputTokens),
-			OutputTokens: cloneInt64Pointer(projection.OutputTokens), ReasoningTokens: cloneInt64Pointer(projection.ReasoningTokens),
-			TotalTokens: cloneInt64Pointer(projection.TotalTokens), LastActivityAtMS: projection.LastActivityAtMS,
+			InputTokens: clonePtr(projection.InputTokens), CachedInputTokens: clonePtr(projection.CachedInputTokens),
+			OutputTokens: clonePtr(projection.OutputTokens), ReasoningTokens: clonePtr(projection.ReasoningTokens),
+			TotalTokens: clonePtr(projection.TotalTokens), LastActivityAtMS: projection.LastActivityAtMS,
 			UpdatedAtMS: projection.LastActivityAtMS,
 		}
 	}
@@ -472,6 +488,60 @@ func lightSessionSortValue(record SessionAnalyticsRecord, field SessionAnalytics
 	}
 }
 
+type lightSessionPriceHead struct {
+	fingerprint        string
+	generation, offset int64
+}
+
+type lightSessionPriceGeneration struct {
+	HomePath, HomeDeviceID                                string
+	HomeInode                                             uint64
+	MetadataGeneration, TokenScanGeneration, CatalogCount int64
+	startMS, endMS                                        int64
+}
+
+type lightSessionPriceCache struct {
+	generation lightSessionPriceGeneration
+	heads      map[string]lightSessionPriceHead
+	costs      map[string]int64
+	evidence   lightSessionPricingEvidence
+}
+
+// Keep the last matching set across pages and sorts. All stamps and prices
+// come from the caller's read transaction. Catalog versions are immutable;
+// partial in-place appends advance the durable offset within the same generation.
+func (repository *Repository) priceLightSessionPage(database *gorm.DB, filter SessionAnalyticsFilter, records []SessionAnalyticsRecord, heads map[string]lightSessionPriceHead) (lightSessionPricingEvidence, error) {
+	var generation lightSessionPriceGeneration
+	if err := database.Raw(`SELECT home_path, home_device_id, home_inode, metadata_generation, token_scan_generation,
+		(SELECT COUNT(*) FROM pricing_versions WHERE source = 'openai-api' AND currency = 'USD') AS catalog_count
+		FROM light_index_state WHERE state_id = 1`).Scan(&generation).Error; err != nil {
+		return lightSessionPricingEvidence{}, err
+	}
+	if filter.RangeExact {
+		generation.startMS, generation.endMS = *filter.LastActivityAtOrAfterMS, *filter.LastActivityBeforeMS
+	}
+	if cached := repository.sessionPrices.Load(); cached != nil && generation == cached.generation && maps.Equal(heads, cached.heads) {
+		for i := range records {
+			if cost, known := cached.costs[records[i].SessionID]; known {
+				records[i].Rollup.EstimatedUSDMicros = &cost
+			}
+		}
+		return cached.evidence, nil
+	}
+	evidence, err := attachLightSessionPricing(database, filter, records)
+	if err != nil {
+		return lightSessionPricingEvidence{}, err
+	}
+	costs := make(map[string]int64, len(records))
+	for _, record := range records {
+		if record.Rollup != nil && record.Rollup.EstimatedUSDMicros != nil {
+			costs[record.SessionID] = *record.Rollup.EstimatedUSDMicros
+		}
+	}
+	repository.sessionPrices.Store(&lightSessionPriceCache{generation: generation, heads: heads, costs: costs, evidence: evidence})
+	return evidence, nil
+}
+
 func attachLightSessionPricing(
 	database *gorm.DB,
 	filter SessionAnalyticsFilter,
@@ -484,78 +554,94 @@ func attachLightSessionPricing(
 	for _, record := range records {
 		sessionIDs = append(sessionIDs, record.SessionID)
 	}
-	var rows []lightSessionPricingProjection
-	const sessionBatchSize = 500
-	for start := 0; start < len(sessionIDs); start += sessionBatchSize {
-		end := min(start+sessionBatchSize, len(sessionIDs))
-		query := database.Table("light_token_timed AS timed").
-			Select(`timed.session_id, timed.observed_at_ms, timed.model_key, timed.model_source,
-				timed.input_tokens, timed.cached_input_tokens, timed.output_tokens, timed.reasoning_tokens`).
-			Joins(`JOIN light_sessions AS session ON session.session_id = timed.session_id
-				AND session.active_token_generation = timed.generation`).
-			Where("timed.session_id IN ?", sessionIDs[start:end])
-		if filter.RangeExact {
-			query = query.Where("timed.observed_at_ms >= ? AND timed.observed_at_ms < ?",
-				*filter.LastActivityAtOrAfterMS, *filter.LastActivityBeforeMS)
-		}
-		var batch []lightSessionPricingProjection
-		if err := query.Find(&batch).Error; err != nil {
+	// Keep all matching sessions in the aggregate. Only rows aggregated by their
+	// session, model and effective price interval cross the SQLite boundary.
+	var startMS, endMS int64
+	if filter.RangeExact {
+		startMS, endMS = *filter.LastActivityAtOrAfterMS, *filter.LastActivityBeforeMS
+	} else {
+		// The observed-time index supplies both endpoints without scanning the
+		// events. Avoid querying unused historical and future price intervals.
+		var bounds struct{ First, Last *int64 }
+		err := database.Raw(`SELECT
+			(SELECT MIN(observed_at_ms) FROM light_token_timed) AS first,
+			(SELECT MAX(observed_at_ms) FROM light_token_timed) AS last`).Scan(&bounds).Error
+		if err != nil {
 			return lightSessionPricingEvidence{}, err
 		}
-		rows = append(rows, batch...)
-	}
-	if len(rows) == 0 {
-		return lightSessionPricingEvidence{versions: make([]string, 0)}, nil
-	}
-	pricingEndAtMS := int64(0)
-	for _, row := range rows {
-		if row.ObservedAtMS >= pricingEndAtMS {
-			if row.ObservedAtMS == int64(1<<63-1) {
-				return lightSessionPricingEvidence{}, invalidRecord("light session pricing timestamp overflows")
+		if bounds.Last == nil {
+			return lightSessionPricingEvidence{versions: []string{}}, nil
+		}
+		startMS = *bounds.First
+		endMS = *bounds.Last
+		if endMS < math.MaxInt64 {
+			endMS++
+		} else {
+			// Reject an unrepresentable exclusive end only for a matching,
+			// active event. Other sessions and unpublished generations are isolated.
+			for start := 0; start < len(sessionIDs); start += providerDeleteBatchSize {
+				var exists bool
+				batch := sessionIDs[start:min(start+providerDeleteBatchSize, len(sessionIDs))]
+				err := database.Raw(`SELECT EXISTS(SELECT 1 FROM light_token_timed AS timed
+					JOIN light_sessions AS session ON session.session_id=timed.session_id AND session.active_token_generation=timed.generation
+					WHERE timed.observed_at_ms=? AND timed.session_id IN ?)`, endMS, batch).Scan(&exists).Error
+				if err != nil {
+					return lightSessionPricingEvidence{}, err
+				}
+				if exists {
+					return lightSessionPricingEvidence{}, invalidRecord("light session pricing timestamp overflows")
+				}
 			}
-			pricingEndAtMS = row.ObservedAtMS + 1
 		}
 	}
-	if filter.RangeExact {
-		pricingEndAtMS = *filter.LastActivityBeforeMS
-	}
-	catalogs, err := loadLightPricingCatalogs(database, pricingEndAtMS)
+	catalogs, err := loadLightPricingCatalogs(database, endMS)
 	if err != nil {
 		return lightSessionPricingEvidence{}, err
 	}
-	evidence := lightSessionPricingEvidence{
-		versions: make([]string, 0), incompleteSessions: make(map[string]bool),
-	}
+	evidence := lightSessionPricingEvidence{versions: []string{}, incompleteSessions: make(map[string]bool)}
 	if len(catalogs) == 0 {
 		return evidence, nil
 	}
-	evidence.source, evidence.currency = "openai-api", "USD"
 	catalogByVersion := make(map[string]lightPricingCatalog, len(catalogs))
 	for _, catalog := range catalogs {
 		catalogByVersion[catalog.version.PricingVersion] = catalog
 	}
 	groups := make(map[lightSessionPricingGroupKey]*lightCostGroup)
 	usedVersions := make(map[string]struct{})
-	for _, row := range rows {
-		dimension := lightModelDimension(row.ModelKey, row.ModelSource)
-		catalog := effectiveLightPricingCatalog(catalogs, row.ObservedAtMS)
-		pricingVersion := ""
-		if catalog != nil {
-			pricingVersion = catalog.version.PricingVersion
-			usedVersions[pricingVersion] = struct{}{}
-		}
-		key := lightSessionPricingGroupKey{
-			sessionID: row.SessionID, dimensionKey: dimension.key, pricingVersion: pricingVersion,
-		}
-		group := groups[key]
-		if group == nil {
-			group = &lightCostGroup{dimension: dimension}
-			groups[key] = group
-		}
-		if err := addLightTokens(
-			group, row.InputTokens, row.CachedInputTokens, row.OutputTokens, row.ReasoningTokens,
-		); err != nil {
-			return lightSessionPricingEvidence{}, err
+	segments := splitLightPricingSegments([]lightUsageSegment{{startAtMS: startMS, endAtMS: endMS}}, catalogs)
+	for _, segment := range segments {
+		for start := 0; start < len(sessionIDs); start += providerDeleteBatchSize {
+			batch := sessionIDs[start:min(start+providerDeleteBatchSize, len(sessionIDs))]
+			var rows []lightSessionPricingProjection
+			err := database.Table("light_token_timed AS timed").
+				Select(`timed.session_id, timed.model_key, timed.model_source,
+					SUM(timed.input_tokens) AS input_tokens, SUM(timed.cached_input_tokens) AS cached_input_tokens,
+					SUM(timed.output_tokens) AS output_tokens, SUM(timed.reasoning_tokens) AS reasoning_tokens`).
+				Joins(`JOIN light_sessions AS session ON session.session_id = timed.session_id
+					AND session.active_token_generation = timed.generation`).
+				Where("timed.session_id IN ? AND timed.observed_at_ms >= ? AND timed.observed_at_ms < ?", batch, segment.startAtMS, segment.endAtMS).
+				Group("timed.session_id, timed.model_key, timed.model_source").Scan(&rows).Error
+			if err != nil {
+				return lightSessionPricingEvidence{}, err
+			}
+			if len(rows) > 0 && (filter.RangeExact || segment.pricingVersion != "") {
+				evidence.source, evidence.currency = "openai-api", "USD"
+			}
+			for _, row := range rows {
+				dimension := lightModelDimension(row.ModelKey, row.ModelSource)
+				key := lightSessionPricingGroupKey{row.SessionID, dimension.key, segment.pricingVersion}
+				if segment.pricingVersion != "" {
+					usedVersions[segment.pricingVersion] = struct{}{}
+				}
+				group := groups[key]
+				if group == nil {
+					group = &lightCostGroup{dimension: dimension}
+					groups[key] = group
+				}
+				if err := addLightTokens(group, row.InputTokens, row.CachedInputTokens, row.OutputTokens, row.ReasoningTokens); err != nil {
+					return lightSessionPricingEvidence{}, err
+				}
+			}
 		}
 	}
 	bySession := make(map[string]*lightRollupAccumulator)
@@ -589,7 +675,7 @@ func attachLightSessionPricing(
 			}
 			continue
 		}
-		records[index].Rollup.EstimatedUSDMicros = cloneInt64Pointer(pricedTotals.EstimatedUSDMicros)
+		records[index].Rollup.EstimatedUSDMicros = clonePtr(pricedTotals.EstimatedUSDMicros)
 	}
 	return evidence, nil
 }

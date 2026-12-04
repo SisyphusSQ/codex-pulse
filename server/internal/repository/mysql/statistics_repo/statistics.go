@@ -6,6 +6,7 @@ import (
 
 	"gorm.io/gorm"
 
+	reportingv1 "github.com/SisyphusSQ/codex-pulse/api/codexpulse/reporting/v1"
 	gormv2 "github.com/SisyphusSQ/codex-pulse/server/internal/lib/gorm"
 	access_do "github.com/SisyphusSQ/codex-pulse/server/internal/models/do/mysql/access_do"
 	reporting_do "github.com/SisyphusSQ/codex-pulse/server/internal/models/do/mysql/reporting_do"
@@ -69,8 +70,9 @@ func (r *Statistics) Status(ctx context.Context, q statistics_dto.StatisticsQuer
 	if q.ClientID != "" {
 		db = db.Where("st.client_id = ?", q.ClientID)
 	}
-	err = db.Order("st.client_id,st.provider").Limit(statistics_dto.MaximumStatisticsClients*4 + 1).Find(&rows).Error
-	if len(rows) > statistics_dto.MaximumStatisticsClients*4 {
+	statusBudget := statistics_dto.MaximumStatisticsClients * len(reportingv1.Providers)
+	err = db.Order("st.client_id,st.provider").Limit(statusBudget + 1).Find(&rows).Error
+	if len(rows) > statusBudget {
 		return nil, utils.ErrRequestBudget
 	}
 	return

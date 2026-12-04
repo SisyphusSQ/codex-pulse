@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -18,8 +19,14 @@ const (
 	applicationDirectoryName  = "Codex Pulse"
 	databaseFilename          = "codex-pulse.db"
 	defaultWriteQueueCapacity = 128
-	defaultMaxReadConnections = 4
+	minMaxReadConnections     = 8
+	defaultCacheSizeKiB       = -16384
+	defaultMMapSizeBytes      = 134217728
 )
+
+func defaultMaxReadConnections() int {
+	return max(minMaxReadConnections, runtime.NumCPU())
+}
 
 const defaultBusyTimeout = 5 * time.Second
 
@@ -66,7 +73,7 @@ func normalizeConfig(config Config) (Config, error) {
 		return Config{}, newClassifiedError("normalize config", ErrInvalidConfig, fmt.Errorf("maximum read connections must not be negative"))
 	}
 	if config.MaxReadConnections == 0 {
-		config.MaxReadConnections = defaultMaxReadConnections
+		config.MaxReadConnections = defaultMaxReadConnections()
 	}
 
 	path := config.Path
@@ -189,18 +196,24 @@ func readerDSN(config Config) string {
 func writerPragmas(config Config) []string {
 	return []string{
 		"busy_timeout(" + strconv.FormatInt(config.BusyTimeout.Milliseconds(), 10) + ")",
+		"cache_size(" + strconv.Itoa(defaultCacheSizeKiB) + ")",
 		"foreign_keys(1)",
 		"journal_mode(WAL)",
+		"mmap_size(" + strconv.Itoa(defaultMMapSizeBytes) + ")",
 		"synchronous(NORMAL)",
+		"temp_store(MEMORY)",
 	}
 }
 
 func readerPragmas(config Config) []string {
 	return []string{
 		"busy_timeout(" + strconv.FormatInt(config.BusyTimeout.Milliseconds(), 10) + ")",
+		"cache_size(" + strconv.Itoa(defaultCacheSizeKiB) + ")",
 		"foreign_keys(1)",
+		"mmap_size(" + strconv.Itoa(defaultMMapSizeBytes) + ")",
 		"query_only(1)",
 		"synchronous(NORMAL)",
+		"temp_store(MEMORY)",
 	}
 }
 

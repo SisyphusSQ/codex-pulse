@@ -23,6 +23,7 @@ import (
 	corev1 "github.com/SisyphusSQ/codex-pulse/api/codexpulse/core/v1"
 	"github.com/SisyphusSQ/codex-pulse/internal/agentprovider"
 	"github.com/SisyphusSQ/codex-pulse/internal/apisubscriptions"
+	"github.com/SisyphusSQ/codex-pulse/internal/codex/accountquota"
 	"github.com/SisyphusSQ/codex-pulse/internal/codex/subscriptionaccounts"
 	"github.com/SisyphusSQ/codex-pulse/internal/codex/subscriptiontier"
 	"github.com/SisyphusSQ/codex-pulse/internal/core"
@@ -110,14 +111,34 @@ func TestGRPCServerAuthenticatesHandshakeAndNegotiatesContract(t *testing.T) {
 		t.Fatalf("Contracts() error = %v", err)
 	}
 	if contracts.Version != "core-rpc-v9" ||
+		contracts.QueryVersion != basequery.ContractVersion ||
 		contracts.UsageCostVersion != "usage-cost-v2" ||
+		contracts.RuntimeInfoVersion != runtimeinfo.ContractVersion ||
 		contracts.InvocationUsageVersion != "invocation-usage-v1" ||
 		contracts.PricingCatalogVersion != "pricing-catalog-v1" ||
 		contracts.DashboardSummaryVersion != "dashboard-summary-v2" ||
 		contracts.CodexProTierVersion != subscriptiontier.ContractVersion ||
 		contracts.CodexSubscriptionAccountsVersion != subscriptionaccounts.ContractVersion ||
-		contracts.ProviderControlVersion != core.ProviderControlVersion {
-		t.Fatalf("Contracts() versions = %#v", contracts)
+		contracts.CodexAccountQuotasVersion != accountquota.ContractVersion ||
+		contracts.ProviderControlVersion != core.ProviderControlVersion ||
+		len(contracts.Methods) == 0 ||
+		len(contracts.CommandMethods) == 0 ||
+		contracts.ErrorExample == nil {
+		t.Fatalf("Contracts() = %#v", contracts)
+	}
+	wantContract := business.Contracts()
+	fields := contracts.ProtoReflect().Descriptor().Fields()
+	if fields.Len() != 14 {
+		t.Fatalf("ContractsResponse field count = %d, want 14 (update test when fields change)", fields.Len())
+	}
+	for i := 0; i < fields.Len(); i++ {
+		f := fields.Get(i)
+		if !contracts.ProtoReflect().Has(f) {
+			t.Fatalf("ContractsResponse field %q (#%d) is empty/unset", f.Name(), f.Number())
+		}
+	}
+	if contracts.CodexAccountQuotasVersion != wantContract.CodexAccountQuotasVersion {
+		t.Fatalf("CodexAccountQuotasVersion = %q, want %q", contracts.CodexAccountQuotasVersion, wantContract.CodexAccountQuotasVersion)
 	}
 }
 
@@ -240,7 +261,7 @@ func TestGRPCServerMapsCurrentPricingCatalog(t *testing.T) {
 		Items: []pricingcatalog.ModelReferencePrice{{
 			ModelID: "model-a", InputMicros: zero,
 			CachedInputMicros: unknown, OutputMicros: zero, CacheWriteMicros: zero,
-		}},
+		}, {ModelID: "hidden-model", Hidden: true, InputMicros: zero, CachedInputMicros: unknown, OutputMicros: zero, CacheWriteMicros: zero}},
 	}}
 	business, err := core.NewService(core.ServiceConfig{
 		UsageCost: &helperUsageQueryStub{}, InvocationUsage: &helperInvocationQueryStub{}, PricingCatalog: pricingQuery,
@@ -264,7 +285,8 @@ func TestGRPCServerMapsCurrentPricingCatalog(t *testing.T) {
 	}
 	if response.PricingVersion != "openai-api-test" || response.UnitTokens.GetValue() != 1_000_000 ||
 		response.ProviderContext.GetEffectiveProvider() != agentprovider.Cursor ||
-		len(response.Items) != 1 || response.Items[0].InputMicros.Value == nil ||
+		len(response.Items) != 2 || response.Items[0].Hidden == nil || response.Items[0].GetHidden() ||
+		!response.Items[1].GetHidden() || response.Items[0].InputMicros.Value == nil ||
 		response.Items[0].InputMicros.GetValue() != 0 ||
 		response.Items[0].CacheWriteMicros.GetValue() != 0 ||
 		response.Items[0].CachedInputMicros.Value != nil ||

@@ -359,3 +359,46 @@ func TestCurrentReturnsAGYReferencePrices(t *testing.T) {
 		t.Fatal("gemini-4-carbon missing from AGY pricing catalog")
 	}
 }
+
+func TestIsModelHiddenAndCatalogPreservesHiddenEntries(t *testing.T) {
+	t.Parallel()
+
+	for _, model := range []string{"gpt-5", "GPT-5-mini", "gpt-5.1", "gpt-5.2-codex", "gpt-5.3", "gpt-5.4-nano", "gpt-5.5", "gpt-5.6"} {
+		if !IsModelHidden(model) {
+			t.Fatalf("IsModelHidden(%q) = false, want true", model)
+		}
+	}
+	for _, model := range []string{"gpt-6.1-sol", "GPT-5.6 Sol", "gpt-5.6-pro", "gemini-4-carbon", "OpenAI / gpt-5.4"} {
+		if IsModelHidden(model) {
+			t.Fatalf("IsModelHidden(%q) = true, want false", model)
+		}
+	}
+
+	reader := &readerStub{catalog: pricing.CatalogVersion{
+		PricingVersion: "openai-api-hidden-test", Source: SourceOpenAIAPI, Currency: CurrencyUSD,
+		EffectiveFromMS: 100, VerifiedAtMS: 150,
+		Models: []pricing.ModelPrice{
+			{MatchKind: pricing.ModelMatchExact, ModelPattern: "gpt-5.4", InputMicrosPerMillion: pointerTo(int64(1)), OutputMicrosPerMillion: pointerTo(int64(2))},
+			{MatchKind: pricing.ModelMatchExact, ModelPattern: "gpt-5.6", InputMicrosPerMillion: pointerTo(int64(1)), OutputMicrosPerMillion: pointerTo(int64(2))},
+			{MatchKind: pricing.ModelMatchExact, ModelPattern: "gpt-6.1-sol", InputMicrosPerMillion: pointerTo(int64(1)), OutputMicrosPerMillion: pointerTo(int64(2))},
+		},
+	}}
+	service, err := NewService(reader, func() time.Time { return time.UnixMilli(200) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := service.Current(t.Context(), agentprovider.Scope{Provider: agentprovider.Codex})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Items) != 3 {
+		t.Fatalf("len(Items) = %d, want 3 (hidden items must stay in list)", len(got.Items))
+	}
+	byID := map[string]bool{}
+	for _, item := range got.Items {
+		byID[item.ModelID] = item.Hidden
+	}
+	if !byID["gpt-5.4"] || !byID["gpt-5.6"] || byID["gpt-6.1-sol"] {
+		t.Fatalf("hidden flags = %+v", byID)
+	}
+}

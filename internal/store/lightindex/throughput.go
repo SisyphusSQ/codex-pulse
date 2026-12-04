@@ -79,15 +79,31 @@ func validateTurnEvent(e throughput.Event, offset int64) error {
 }
 
 func commitTurnEvents(db *gorm.DB, batch LightTokenBatch) error {
+	if len(batch.TurnEvents) == 0 {
+		return nil
+	}
+	models := make([]TurnEventModel, 0, len(batch.TurnEvents))
 	for _, e := range batch.TurnEvents {
-		model := TurnEventModel{SessionID: batch.SessionID, Generation: batch.Generation, SourceOffset: e.Offset, Kind: e.Kind, TurnID: e.TurnID, AtMS: e.AtMS, TimeSource: e.TimeSource, StartedAtMS: e.StartedAtMS, DurationMS: e.DurationMS, OutputDelta: e.OutputDelta, OutputObserved: e.OutputObserved}
-		result := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&model)
-		if result.Error != nil {
-			return result.Error
-		}
-		if result.RowsAffected != 1 {
-			return ErrLightTokenConflict
-		}
+		models = append(models, TurnEventModel{
+			SessionID:      batch.SessionID,
+			Generation:     batch.Generation,
+			SourceOffset:   e.Offset,
+			Kind:           e.Kind,
+			TurnID:         e.TurnID,
+			AtMS:           e.AtMS,
+			TimeSource:     e.TimeSource,
+			StartedAtMS:    e.StartedAtMS,
+			DurationMS:     e.DurationMS,
+			OutputDelta:    e.OutputDelta,
+			OutputObserved: e.OutputObserved,
+		})
+	}
+	result := db.Clauses(clause.OnConflict{DoNothing: true}).CreateInBatches(&models, lightTokenInsertBatchSize)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != int64(len(models)) {
+		return ErrLightTokenConflict
 	}
 	return nil
 }

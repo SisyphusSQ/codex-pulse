@@ -1,5 +1,7 @@
 # 未发布结构
 
+TOO-752 的中心结构 v11 已归入 [v0.19.5 发布档案](../releases/v0.19.5/README.md)。
+
 TOO-725 增加按日期读取机器用量的范围索引。启动迁移器创建表和索引，按同机器、同会话的原规则选来源，再将派生数据与 v10 标记一并提交。前置条件是已登记的结构、停止同库旧中心写入及一致备份。DDL 唯一来源为 [MySQL / SeekDB v10](../schema/v10_mysql.sql) 和 [SQLite v10](../schema/v10_sqlite.sql)。
 
 TOO-724 使用 [v9 用量切换 SQL](../schema/v9_usage_cutover.sql)。适用于已登记的中心结构，先停止旧中心写入并备份，再由启动迁移器在一个事务中拷贝有效旧用量、设发布指针和写版本标记。实际验证见 [DEV 验收](../../test/too-724-account-model-usage.md)。

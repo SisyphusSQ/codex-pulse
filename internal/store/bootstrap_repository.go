@@ -1134,8 +1134,6 @@ func sourceFingerprintFromBootstrapColumns(
 	return &value, nil
 }
 
-func pointerToValue[T any](value T) *T { return &value }
-
 func cloneBootstrapPlanItem(value BootstrapPlanItem) BootstrapPlanItem {
 	copy := value
 	if value.Previous != nil {

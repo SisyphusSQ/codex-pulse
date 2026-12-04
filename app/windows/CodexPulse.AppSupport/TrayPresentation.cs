@@ -8,6 +8,9 @@ public sealed record AgyTraySummary(CurrentWindow? TightestWindow,double? Remain
 public static class TrayPresentation
 {
     public const string ClipboardText="Codex Pulse · Usage snapshot · Account details hidden";
+    public static bool DependsOn(string? provider,string? domain)=>
+        domain is null or "settings" or "account" or "index" ||
+        (Workspace.SupportsQuota(provider) && (domain=="quota" || domain=="quota_"+provider));
     public static bool CanShowQuota(string provider,QuotaCurrentResponse? quota,AccountSnapshotResponse? account)=>
         quota?.ProviderContext?.EffectiveProvider==provider &&
         (provider!="codex" || QuotaPresentation.SameAccount(quota.Current?.Binding,account?.Binding));
@@ -27,6 +30,18 @@ public static class TrayPresentation
         if(provider!="codex")return l.Text("此客户端不提供账号资料","This client does not provide account details");
         if(account?.Subscription is not {} profile)return account?.Account?.Email??l.Text("当前已确认账号","Current confirmed account");
         return QuotaPresentation.AccountTitle(profile,l)+" · "+QuotaPresentation.Plan(profile.HasResolvedPlan?profile.ResolvedPlan:null,l)+"\n"+QuotaPresentation.SubscriptionDate(profile,l);
+    }
+    public static CurrentWindow? TightestAgyWindow(QuotaCurrentResponse? response,long evaluatedAtMs)
+    {
+        if(response?.Current is not {} quota)return null;
+        if(response.HasTightestWindowKey)
+        {
+            if(QuotaPresentation.WindowByKey(quota,response.TightestWindowKey) is {} match && QuotaPresentation.EffectiveRemaining(match,evaluatedAtMs) is not null)
+                return match;
+            return TightestAgyWindow(quota,evaluatedAtMs);
+        }
+        if(response.DisplayPools.Count>0)return null;
+        return TightestAgyWindow(quota,evaluatedAtMs);
     }
     public static CurrentWindow? TightestAgyWindow(CurrentQuota? quota,long evaluatedAtMs)
     {
@@ -60,10 +75,11 @@ public static class TrayPresentation
     }
     public static AgyTraySummary SummarizeAgyTray(QuotaCurrentResponse? quota,AccountSnapshotResponse? account,UsageCostResponse? usage,DateOnly today,long evaluatedAtMs,Localization l)
     {
-        if(CanShowQuota("agy",quota,account) && TightestAgyWindow(quota!.Current,evaluatedAtMs) is {} tightest)
+        if(CanShowQuota("agy",quota,account) && TightestAgyWindow(quota,evaluatedAtMs) is {} tightest)
         {
             var remaining=QuotaPresentation.EffectiveRemaining(tightest,evaluatedAtMs)!.Value;
-            var poolLabel=AgyCompactPoolLabel(tightest.LimitId,tightest.HasLimitName?tightest.LimitName:null,l);
+            var poolName=quota!.DisplayPools.FirstOrDefault(pool=>pool.PoolKey==tightest.LimitId)?.Label;
+            var poolLabel=AgyCompactPoolLabel(tightest.LimitId,!string.IsNullOrWhiteSpace(poolName)?poolName:tightest.HasLimitName?tightest.LimitName:null,l);
             var windowLabel=tightest.WindowKind=="primary" || tightest.HasWindowMinutes && tightest.WindowMinutes==300?"5h"
                 :tightest.WindowKind=="secondary" || tightest.HasWindowMinutes && tightest.WindowMinutes==10080?l.Text("周","7d")
                 :QuotaPresentation.Duration(tightest.HasWindowMinutes?tightest.WindowMinutes:null,l);

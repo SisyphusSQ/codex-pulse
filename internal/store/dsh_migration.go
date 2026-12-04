@@ -2,8 +2,6 @@ package store
 
 import (
 	"context"
-	"crypto/sha256"
-	"fmt"
 	"strings"
 
 	"gorm.io/gorm"
@@ -30,31 +28,12 @@ func currentDSHProviderSchemaObjects() []storeschema.Object {
 	return append(objects, currentDSHTitleSchemaObjects()...)
 }
 
-func applicationSchemaV36Checksum() string {
-	hasher := sha256.New()
-	_, _ = fmt.Fprintln(hasher, 36, "dsh-local-facts")
-	for _, object := range append(dshRegistryObjects(), dshProviderSchemaObjects...) {
-		_, _ = fmt.Fprintln(hasher, object.ObjectType, object.Name, strings.TrimSpace(storeschema.NormalizeSQL(storeschema.CanonicalSQL(object.Statement))))
-	}
-	return fmt.Sprintf("%x", hasher.Sum(nil))
-}
-
 func migrateDSHForV36(ctx context.Context, transaction *gorm.DB) error {
-	database := transaction.WithContext(ctx)
 	// 固定 DDL 仅扩大客户端白名单；既有事实与旧 migration checksum 不变。
 	for _, object := range dshRegistryObjects() {
-		if err := database.Exec("ALTER TABLE " + object.Name + " RENAME TO " + object.Name + "_v35").Error; err != nil {
-			return err
-		}
-		if err := storeschema.EnsureObjects(ctx, database, []storeschema.Object{object}); err != nil {
-			return err
-		}
-		if err := database.Exec("INSERT INTO " + object.Name + " SELECT * FROM " + object.Name + "_v35").Error; err != nil {
-			return err
-		}
-		if err := database.Exec("DROP TABLE " + object.Name + "_v35").Error; err != nil {
+		if err := rebuildTableCopyAll(ctx, transaction, object, object.Name+"_v35"); err != nil {
 			return err
 		}
 	}
-	return storeschema.EnsureObjects(ctx, database, dshProviderSchemaObjects)
+	return storeschema.EnsureObjects(ctx, transaction.WithContext(ctx), dshProviderSchemaObjects)
 }

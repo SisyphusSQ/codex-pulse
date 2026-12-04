@@ -29,7 +29,7 @@ func (notifier *dashboardAwareInvalidation) Notify(
 		case core.InvalidationIndex:
 			notifier.summary.InvalidateUsage()
 		case core.InvalidationQuota, core.InvalidationQuotaCodex, core.InvalidationQuotaCursor,
-			core.InvalidationQuotaGrok, core.InvalidationSettings:
+			core.InvalidationQuotaGrok, core.InvalidationQuotaAGY, core.InvalidationSettings:
 			notifier.summary.InvalidateUsageAndQuota()
 		}
 	}

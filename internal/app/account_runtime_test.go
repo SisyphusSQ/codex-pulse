@@ -381,17 +381,14 @@ func TestAccountSnapshotDoesNotStartReaderAfterConfirmedHomeSwitch(t *testing.T)
 }
 
 func TestAccountSnapshotReadsGrokIdentityFromAuthWhitelist(t *testing.T) {
-	runtime := &applicationLifecycleRuntime{
+	runtime := &applicationControlRuntime{
 		grokAccountReader: func() (grokprovider.AccountSnapshot, error) {
 			return grokprovider.AccountSnapshot{Email: "person@example.com", PrincipalType: "User"}, nil
 		},
 	}
-	account, err := runtime.AccountSnapshot(
-		context.Background(),
-		lifecycleAccountQuery(agentprovider.Grok),
-	)
+	account, err := runtime.grokAccountSnapshot(context.Background())
 	if err != nil {
-		t.Fatalf("AccountSnapshot(grok) error = %v", err)
+		t.Fatalf("grokAccountSnapshot() error = %v", err)
 	}
 	if account.Account == nil || account.Account.Type != agentprovider.Grok ||
 		account.Account.Email == nil || *account.Account.Email != "person@example.com" ||
@@ -401,7 +398,7 @@ func TestAccountSnapshotReadsGrokIdentityFromAuthWhitelist(t *testing.T) {
 }
 
 func TestAccountSnapshotUsesGrokSubscriptionProfile(t *testing.T) {
-	runtime := &applicationLifecycleRuntime{
+	runtime := &applicationControlRuntime{
 		grokAccountReader: func() (grokprovider.AccountSnapshot, error) {
 			return grokprovider.AccountSnapshot{Email: "cached@example.com", PrincipalType: "User"}, nil
 		},
@@ -411,12 +408,9 @@ func TestAccountSnapshotUsesGrokSubscriptionProfile(t *testing.T) {
 			}, nil
 		},
 	}
-	account, err := runtime.AccountSnapshot(
-		context.Background(),
-		lifecycleAccountQuery(agentprovider.Grok),
-	)
+	account, err := runtime.grokAccountSnapshot(context.Background())
 	if err != nil {
-		t.Fatalf("AccountSnapshot(grok) error = %v", err)
+		t.Fatalf("grokAccountSnapshot() error = %v", err)
 	}
 	if account.Account == nil || account.Account.Type != agentprovider.Grok ||
 		account.Account.Email == nil || *account.Account.Email != "person@example.com" ||
@@ -459,7 +453,7 @@ func TestAccountSnapshotCombinesGrokIdentityAndBillingPlan(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("CommitGrokBillingSnapshot() error = %v", err)
 	}
-	runtime := &applicationLifecycleRuntime{
+	runtime := &applicationControlRuntime{
 		repository: repository,
 		grokAccountReader: func() (grokprovider.AccountSnapshot, error) {
 			return grokprovider.AccountSnapshot{Email: "person@example.com", PrincipalType: "User"}, nil
@@ -468,12 +462,9 @@ func TestAccountSnapshotCombinesGrokIdentityAndBillingPlan(t *testing.T) {
 			return grokprovider.AccountSnapshot{}, errors.New("profile unavailable")
 		},
 	}
-	account, err := runtime.AccountSnapshot(
-		context.Background(),
-		lifecycleAccountQuery(agentprovider.Grok),
-	)
+	account, err := runtime.grokAccountSnapshot(context.Background())
 	if err != nil {
-		t.Fatalf("AccountSnapshot(grok) error = %v", err)
+		t.Fatalf("grokAccountSnapshot() error = %v", err)
 	}
 	if account.Account == nil || account.Account.Type != agentprovider.Grok ||
 		account.Account.Email == nil || *account.Account.Email != "person@example.com" ||
@@ -483,19 +474,16 @@ func TestAccountSnapshotCombinesGrokIdentityAndBillingPlan(t *testing.T) {
 }
 
 func TestAccountSnapshotReadsCursorIdentityFromDesktopState(t *testing.T) {
-	runtime := &applicationLifecycleRuntime{
+	runtime := &applicationControlRuntime{
 		cursorAccountReader: func(context.Context) (cursorprovider.DesktopAccountSnapshot, error) {
 			return cursorprovider.DesktopAccountSnapshot{
 				Email: "person@example.com", MembershipType: "pro", SubscriptionStatus: "active",
 			}, nil
 		},
 	}
-	account, err := runtime.AccountSnapshot(
-		context.Background(),
-		lifecycleAccountQuery(agentprovider.Cursor),
-	)
+	account, err := runtime.cursorAccountSnapshot(context.Background())
 	if err != nil {
-		t.Fatalf("AccountSnapshot(cursor) error = %v", err)
+		t.Fatalf("cursorAccountSnapshot() error = %v", err)
 	}
 	if account.Account == nil || account.Account.Type != agentprovider.Cursor ||
 		account.Account.Email == nil || *account.Account.Email != "person@example.com" ||

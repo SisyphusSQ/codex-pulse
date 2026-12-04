@@ -126,7 +126,7 @@ func (e *EchoMiddleware) Auth(next echo.HandlerFunc) echo.HandlerFunc {
 			return err
 		}
 		if request.Method == http.MethodPost && request.URL.Path == "/api/v1/pair" {
-			if !e.pairing.Allow(request.RemoteAddr, time.Now()) {
+			if !e.pairing.Allow(clientIP(request, e.config), time.Now()) {
 				return echo.NewHTTPError(http.StatusTooManyRequests, http.StatusText(http.StatusTooManyRequests))
 			}
 			return next(c)

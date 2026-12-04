@@ -98,8 +98,8 @@ func (api *grpcAPI) ListSessions(
 	if err != nil {
 		return nil, toGRPCError(err)
 	}
-	target := &corev1.SessionListResponse{}
-	if err := core.EncodeResponse(response, target); err != nil {
+	target, err := encodeDirectSessionListResponse(response)
+	if err != nil {
 		return nil, toGRPCError(err)
 	}
 	return target, nil

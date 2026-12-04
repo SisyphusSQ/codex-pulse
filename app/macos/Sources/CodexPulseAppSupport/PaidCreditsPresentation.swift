@@ -6,9 +6,7 @@ public enum PaidCreditsPresentation {
         if unlimited { return localization.textValue("无限额") }
         guard let value, value.range(of: #"^(0|[1-9][0-9]*)(\.[0-9]+)?$"#, options: .regularExpression) != nil else { return "--" }
         let parts = value.split(separator: ".", omittingEmptySubsequences: false)
-        let formatter = NumberFormatter()
-        formatter.locale = localization.locale
-        let separator = formatter.groupingSeparator ?? ","
+        let separator = FormatterPool.shared.groupingSeparator(locale: localization.locale)
         let integer = String(parts[0])
         var groups: [String] = []
         var end = integer.endIndex

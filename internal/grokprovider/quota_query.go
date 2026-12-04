@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	quotaquery "github.com/SisyphusSQ/codex-pulse/internal/codex/quota"
+	"github.com/SisyphusSQ/codex-pulse/internal/providerquery"
 	"github.com/SisyphusSQ/codex-pulse/internal/query/runtimeinfo"
 	"github.com/SisyphusSQ/codex-pulse/internal/store"
 )
@@ -31,10 +32,10 @@ func (service *QueryService) QuotaCurrent(
 	}
 	facts := grokQuotaSnapshot(snapshot, evaluatedAtMS, stale)
 	sourceFreshness := store.SourceFreshnessCurrent
-	meta := completeMeta(nil)
+	meta := providerquery.CompleteMeta(nil)
 	if stale {
 		sourceFreshness = store.SourceFreshnessStale
-		meta = partialMeta(nil)
+		meta = providerquery.PartialMeta(nil)
 	}
 	current := quotaquery.CurrentResponse{
 		Version: quotaquery.CurrentContractVersion, AccountScope: store.QuotaAccountScopeDefault,
@@ -49,7 +50,7 @@ func (service *QueryService) QuotaCurrent(
 		remaining := 100 - used
 		resetRemaining := *window.Current.ResetsAtMS - evaluatedAtMS
 		name := grokQuotaLimitName(window.Current.LimitID, snapshot)
-		current.Windows = append(current.Windows, quotaquery.CurrentWindow{
+		currentWindow := quotaquery.CurrentWindow{
 			WindowKind: window.Current.WindowKind, LimitID: window.Current.LimitID, LimitName: &name,
 			UsedPercent: &used, RemainingPercent: &remaining,
 			WindowMinutes: window.Current.WindowMinutes, ResetsAtMS: window.Current.ResetsAtMS,
@@ -57,7 +58,9 @@ func (service *QueryService) QuotaCurrent(
 			SelectedSource: window.Current.SelectedSource, Freshness: window.Current.FreshnessState,
 			Conflict: store.QuotaConflictNone, ExplanationCode: store.QuotaExplanationTrusted,
 			LastSuccessAtMS: window.Current.LastSuccessAtMS,
-		})
+		}
+		quotaquery.NormalizeCurrentWindow(&currentWindow, evaluatedAtMS)
+		current.Windows = append(current.Windows, currentWindow)
 	}
 	if len(current.Windows) > 0 {
 		reset := *current.Windows[0].ResetsAtMS
@@ -66,9 +69,11 @@ func (service *QueryService) QuotaCurrent(
 			AtMS: &reset, RemainingMS: &remaining, TrustedWindowCount: int64(len(current.Windows)),
 		}
 	}
-	return runtimeinfo.QuotaCurrentResponse{
+	response := runtimeinfo.QuotaCurrentResponse{
 		Meta: meta, Current: current, ProviderContext: contextFor(snapshot),
-	}, nil
+	}
+	runtimeinfo.NormalizeQuotaCurrentResponse(&response)
+	return response, nil
 }
 
 func (service *QueryService) QuotaPace(
@@ -88,9 +93,9 @@ func (service *QueryService) QuotaPace(
 	if err != nil {
 		return runtimeinfo.QuotaPaceResponse{}, err
 	}
-	meta := completeMeta(nil)
+	meta := providerquery.CompleteMeta(nil)
 	if stale {
-		meta = partialMeta(nil)
+		meta = providerquery.PartialMeta(nil)
 	}
 	return runtimeinfo.QuotaPaceResponse{
 		Meta: meta, Pace: pace, ProviderContext: contextFor(snapshot),
@@ -105,9 +110,7 @@ func (service *QueryService) quotaSnapshot(ctx context.Context, evaluatedAtMS in
 	stale := snapshot.BillingStale
 	if snapshot.Billing != nil && evaluatedAtMS >= snapshot.Billing.PeriodEndMS {
 		stale = true
-		if evaluatedAtMS >= snapshot.Billing.PeriodEndMS {
-			snapshot.Billing = nil
-		}
+		snapshot.Billing = nil
 	}
 	return snapshot, stale, nil
 }

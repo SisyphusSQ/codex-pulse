@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 
 	"github.com/SisyphusSQ/codex-pulse/internal/creditbalance"
@@ -54,16 +55,17 @@ const (
 )
 
 type CurrentResponse struct {
-	PaidCredits   []creditbalance.View       `json:"paidCredits,omitempty"`
-	Version       string                     `json:"version"`
-	AccountScope  string                     `json:"accountScope"`
-	EvaluatedAtMS int64                      `json:"evaluatedAtMs"`
-	Binding       *store.CodexAccountBinding `json:"binding,omitempty"`
-	Windows       []CurrentWindow            `json:"windows"`
-	Sources       []CurrentSource            `json:"sources"`
-	NextReset     CurrentNextReset           `json:"nextReset"`
-	ResetCredits  CurrentResetCredits        `json:"resetCredits"`
-	Refresh       CurrentRefresh             `json:"refresh"`
+	validThroughMS int64
+	PaidCredits    []creditbalance.View       `json:"paidCredits,omitempty"`
+	Version        string                     `json:"version"`
+	AccountScope   string                     `json:"accountScope"`
+	EvaluatedAtMS  int64                      `json:"evaluatedAtMs"`
+	Binding        *store.CodexAccountBinding `json:"binding,omitempty"`
+	Windows        []CurrentWindow            `json:"windows"`
+	Sources        []CurrentSource            `json:"sources"`
+	NextReset      CurrentNextReset           `json:"nextReset"`
+	ResetCredits   CurrentResetCredits        `json:"resetCredits"`
+	Refresh        CurrentRefresh             `json:"refresh"`
 }
 
 func publishedBinding(binding store.CodexAccountBinding) *store.CodexAccountBinding {
@@ -75,23 +77,25 @@ func publishedBinding(binding store.CodexAccountBinding) *store.CodexAccountBind
 }
 
 type CurrentWindow struct {
-	WindowKind       store.QuotaWindowKind       `json:"windowKind"`
-	LimitID          string                      `json:"limitId"`
-	LimitName        *string                     `json:"limitName"`
-	UsedPercent      *float64                    `json:"usedPercent"`
-	RemainingPercent *float64                    `json:"remainingPercent"`
-	WindowMinutes    *int64                      `json:"windowMinutes"`
-	ResetsAtMS       *int64                      `json:"resetsAtMs"`
-	ResetRemainingMS *int64                      `json:"resetRemainingMs"`
-	WindowGeneration *int64                      `json:"windowGeneration"`
-	SelectedSource   *store.QuotaSource          `json:"selectedSource"`
-	Freshness        store.QuotaCurrentFreshness `json:"freshness"`
-	Conflict         store.QuotaConflictState    `json:"conflict"`
-	ExplanationCode  store.QuotaExplanationCode  `json:"explanationCode"`
-	UnknownReason    *CurrentUnknownReason       `json:"unknownReason"`
-	LastSuccessAtMS  *int64                      `json:"lastSuccessAtMs"`
-	LastAttemptAtMS  *int64                      `json:"lastAttemptAtMs"`
-	Explanations     []CurrentExplanation        `json:"explanations"`
+	WindowKind              store.QuotaWindowKind       `json:"windowKind"`
+	LimitID                 string                      `json:"limitId"`
+	LimitName               *string                     `json:"limitName"`
+	UsedPercent             *float64                    `json:"usedPercent"`
+	RemainingPercent        *float64                    `json:"remainingPercent"`
+	WindowMinutes           *int64                      `json:"windowMinutes"`
+	ResetsAtMS              *int64                      `json:"resetsAtMs"`
+	ResetRemainingMS        *int64                      `json:"resetRemainingMs"`
+	WindowGeneration        *int64                      `json:"windowGeneration"`
+	SelectedSource          *store.QuotaSource          `json:"selectedSource"`
+	Freshness               store.QuotaCurrentFreshness `json:"freshness"`
+	Conflict                store.QuotaConflictState    `json:"conflict"`
+	ExplanationCode         store.QuotaExplanationCode  `json:"explanationCode"`
+	UnknownReason           *CurrentUnknownReason       `json:"unknownReason"`
+	LastSuccessAtMS         *int64                      `json:"lastSuccessAtMs"`
+	LastAttemptAtMS         *int64                      `json:"lastAttemptAtMs"`
+	Explanations            []CurrentExplanation        `json:"explanations"`
+	DisplayRemainingPercent *float64                    `json:"displayRemainingPercent,omitempty"`
+	IsExpired               bool                        `json:"isExpired"`
 }
 
 type CurrentExplanation struct {
@@ -216,6 +220,53 @@ func (service *CurrentQueryService) Query(ctx context.Context, evaluatedAtMS int
 	return mapCurrentResponse(snapshot, evaluatedAtMS)
 }
 
+// stableThrough bounds reuse by the deadlines of the selected projections. Paid
+// and reset credit queries have independent history and inventory clocks.
+func (response CurrentResponse) stableThrough(snapshot store.QuotaCurrentSnapshot, localThrough int64) int64 {
+	if len(response.PaidCredits) > 0 || response.ResetCredits.NextExpiresAtMS != nil || len(response.ResetCredits.Items) > 0 {
+		return response.EvaluatedAtMS
+	}
+	until := int64(runtimeclock.MaxTimestampMS)
+	if snapshot.Binding.State == "" && localThrough >= response.EvaluatedAtMS {
+		until = min(until, localThrough)
+	}
+	if snapshot.NextPaidCreditAtMS != nil {
+		until = min(until, *snapshot.NextPaidCreditAtMS-1)
+	}
+	for _, window := range snapshot.Windows {
+		current := window.Current
+		if current.FreshnessState == store.QuotaCurrentFresh && current.FreshUntilMS != nil {
+			until = min(until, *current.FreshUntilMS)
+		}
+		if current.ResetsAtMS != nil && *current.ResetsAtMS > response.EvaluatedAtMS {
+			until = min(until, *current.ResetsAtMS-1)
+		}
+	}
+	return until
+}
+
+// AdvanceClock updates countdowns while every projected fact remains valid.
+// Crossing a factual boundary requires evaluating a new source snapshot.
+func (response CurrentResponse) AdvanceClock(at int64) (CurrentResponse, bool) {
+	if at < response.EvaluatedAtMS || at > response.validThroughMS {
+		return CurrentResponse{}, false
+	}
+	response.EvaluatedAtMS = at
+	response.Windows = slices.Clone(response.Windows)
+	for i := range response.Windows {
+		window := &response.Windows[i]
+		if window.ResetRemainingMS != nil {
+			remaining := *window.ResetsAtMS - at
+			window.ResetRemainingMS = &remaining
+		}
+	}
+	if response.NextReset.RemainingMS != nil {
+		remaining := *response.NextReset.AtMS - at
+		response.NextReset.RemainingMS = &remaining
+	}
+	return response, true
+}
+
 func mapCurrentResponse(snapshot store.QuotaCurrentSnapshot, evaluatedAtMS int64) (CurrentResponse, error) {
 	if snapshot.Binding.State != "" {
 		return mapCodexBoundCurrentResponse(snapshot, evaluatedAtMS)
@@ -291,7 +342,8 @@ func mapBoundCurrentResponse(
 		response.Windows = append(response.Windows, window)
 		currents = append(currents, facts.Current)
 	}
-	response.Sources = mapCurrentSources(
+	var localThrough int64
+	response.Sources, localThrough = mapCurrentSources(
 		response.Windows, snapshot.OnlineSourceState, evaluatedAtMS, quotaSourceType,
 	)
 	resetSummary, err := CalculateQuotaResetSummary(currents, evaluatedAtMS)
@@ -335,6 +387,7 @@ func mapBoundCurrentResponse(
 		}
 		response.Sources = filtered
 	}
+	response.validThroughMS = response.stableThrough(snapshot, localThrough)
 	return response, nil
 }
 
@@ -385,6 +438,7 @@ func mapCurrentWindow(
 		return CurrentWindow{}, err
 	}
 	window.Explanations = explanations
+	NormalizeCurrentWindow(&window, evaluatedAtMS)
 	return window, nil
 }
 
@@ -437,6 +491,8 @@ func currentLimitName(
 	return latestName, nil
 }
 
+const maxCurrentWindowExplanations = 16
+
 func mapCurrentExplanations(
 	facts store.QuotaCurrentWindowSnapshot,
 	selectedID *string,
@@ -451,13 +507,12 @@ func mapCurrentExplanations(
 		}
 		observations[observation.ObservationID] = observation
 	}
-	evidence := append([]store.QuotaArbitrationEvidence(nil), facts.Evidence...)
-	sort.Slice(evidence, func(left, right int) bool {
-		return evidence[left].ObservationID < evidence[right].ObservationID
-	})
-	result := make([]CurrentExplanation, 0, len(evidence))
+	if len(observations) != len(facts.Evidence) {
+		return nil, fmt.Errorf("%w: explanation set is incomplete", ErrInvalidCurrentQuery)
+	}
+	all := make([]CurrentExplanation, 0, len(facts.Evidence))
 	selectedFound := selectedID == nil
-	for _, item := range evidence {
+	for _, item := range facts.Evidence {
 		observation, found := observations[item.ObservationID]
 		if !found || observation.LimitID == nil || *observation.LimitID != facts.Current.LimitID ||
 			observation.WindowKind != facts.Current.WindowKind || observation.AccountScope != facts.Current.AccountScope {
@@ -467,7 +522,7 @@ func mapCurrentExplanations(
 		remaining := 100 - used
 		minutes := observation.WindowMinutes
 		reset := observation.ResetsAtMS
-		result = append(result, CurrentExplanation{
+		all = append(all, CurrentExplanation{
 			ObservationID: item.ObservationID, Source: observation.Source,
 			UsedPercent: &used, RemainingPercent: &remaining, WindowMinutes: &minutes,
 			ResetsAtMS: &reset, WindowGeneration: cloneInt64(item.WindowGeneration),
@@ -479,9 +534,58 @@ func mapCurrentExplanations(
 			selectedFound = true
 		}
 	}
-	if len(observations) != len(evidence) || !selectedFound {
+	if !selectedFound {
 		return nil, fmt.Errorf("%w: explanation set is incomplete", ErrInvalidCurrentQuery)
 	}
+
+	// 只向 CurrentWindow.Explanations 暴露当前周期及必要的最新解释，避免无界全历史膨胀；
+	// 完整历史周期仍留在 QuotaCurrentSnapshot 中供 QuotaPace 使用。
+	selectedGeneration := facts.Current.WindowGeneration
+	latestBySource := make(map[store.QuotaSource]int, 3)
+	for index, item := range all {
+		prev, exists := latestBySource[item.Source]
+		if !exists || item.ObservedAtMS > all[prev].ObservedAtMS ||
+			(item.ObservedAtMS == all[prev].ObservedAtMS && item.ObservationID > all[prev].ObservationID) {
+			latestBySource[item.Source] = index
+		}
+	}
+	keep := make(map[int]struct{}, min(len(all), maxCurrentWindowExplanations))
+	for _, index := range latestBySource {
+		keep[index] = struct{}{}
+	}
+	currentCandidates := make([]int, 0, len(all))
+	for index, item := range all {
+		isSelected := selectedID != nil && item.ObservationID == *selectedID
+		inCurrentGeneration := selectedGeneration != nil && item.WindowGeneration != nil &&
+			*item.WindowGeneration == *selectedGeneration
+		if isSelected {
+			keep[index] = struct{}{}
+			continue
+		}
+		if inCurrentGeneration || selectedGeneration == nil {
+			currentCandidates = append(currentCandidates, index)
+		}
+	}
+	sort.Slice(currentCandidates, func(left, right int) bool {
+		a, b := all[currentCandidates[left]], all[currentCandidates[right]]
+		if a.ObservedAtMS != b.ObservedAtMS {
+			return a.ObservedAtMS > b.ObservedAtMS
+		}
+		return a.ObservationID > b.ObservationID
+	})
+	for _, index := range currentCandidates {
+		if len(keep) >= maxCurrentWindowExplanations {
+			break
+		}
+		keep[index] = struct{}{}
+	}
+	result := make([]CurrentExplanation, 0, len(keep))
+	for index := range keep {
+		result = append(result, all[index])
+	}
+	sort.Slice(result, func(left, right int) bool {
+		return result[left].ObservationID < result[right].ObservationID
+	})
 	return result, nil
 }
 
@@ -490,7 +594,7 @@ func mapCurrentSources(
 	onlineState *store.SourceState,
 	evaluatedAtMS int64,
 	onlineSourceType string,
-) []CurrentSource {
+) ([]CurrentSource, int64) {
 	local := CurrentSource{
 		Source: CurrentSourceLocal, Freshness: store.SourceFreshnessUnknown,
 		UnknownReason: currentUnknownPointer(CurrentUnknownSourceUnavailable),
@@ -503,7 +607,7 @@ func mapCurrentSources(
 		online.Source = CurrentSourceAppServer
 	}
 	localHasAccepted := false
-	localHasFresh := false
+	localThrough := int64(-1)
 	for _, window := range windows {
 		for _, explanation := range window.Explanations {
 			target := &local
@@ -523,9 +627,7 @@ func mapCurrentSources(
 			if explanation.Source == store.QuotaSourceLocalJSONL &&
 				explanation.Validity == store.QuotaValidityAccepted {
 				localHasAccepted = true
-				if currentLocalObservationIsFresh(explanation, evaluatedAtMS) {
-					localHasFresh = true
-				}
+				localThrough = max(localThrough, currentLocalFreshThrough(explanation))
 			}
 		}
 		if window.Conflict == store.QuotaConflictPresent {
@@ -545,7 +647,7 @@ func mapCurrentSources(
 	}
 	if localHasAccepted {
 		local.Freshness = store.SourceFreshnessStale
-		if localHasFresh {
+		if evaluatedAtMS <= localThrough {
 			local.Freshness = store.SourceFreshnessCurrent
 		}
 		local.UnknownReason = nil
@@ -557,24 +659,19 @@ func mapCurrentSources(
 		online.FailureCode = cloneSourceFailureCode(onlineState.LastFailureCode)
 		online.UnknownReason = nil
 	}
-	return []CurrentSource{local, online}
+	return []CurrentSource{local, online}, localThrough
 }
 
 func currentWindowResetIsTrusted(freshness store.QuotaCurrentFreshness) bool {
 	return freshness == store.QuotaCurrentFresh || freshness == store.QuotaCurrentStale
 }
 
-func currentLocalObservationIsFresh(explanation CurrentExplanation, evaluatedAtMS int64) bool {
-	if explanation.ResetsAtMS == nil || *explanation.ResetsAtMS <= evaluatedAtMS {
-		return false
+func currentLocalFreshThrough(explanation CurrentExplanation) int64 {
+	if explanation.ResetsAtMS == nil {
+		return -1
 	}
 	freshForMS := store.DefaultQuotaArbitrationRule().FreshForMS
-	freshUntilMS := *explanation.ResetsAtMS
-	if explanation.ObservedAtMS <= runtimeclock.MaxTimestampMS-freshForMS &&
-		explanation.ObservedAtMS+freshForMS < freshUntilMS {
-		freshUntilMS = explanation.ObservedAtMS + freshForMS
-	}
-	return evaluatedAtMS <= freshUntilMS
+	return min(*explanation.ResetsAtMS-1, explanation.ObservedAtMS+freshForMS)
 }
 
 func mapCurrentResetCredits(

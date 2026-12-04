@@ -35,8 +35,8 @@ func MachineUsageSource(sessionKey, clientID string, sources []reporting_dto.Sou
 	}
 	snapshot := decision.Source.Snapshot
 	row := &reporting_do.MachineUsageSource{
-		SessionKey: sessionKey, ClientID: clientID, SourceID: decision.Source.ID,
-		SessionID: snapshot.SessionID, Title: snapshot.Title, ProjectID: reportingv1.Key(clientID, "codex", snapshot.ProjectID),
+		SessionKey: sessionKey, ClientID: clientID, Provider: snapshot.Provider, SourceID: decision.Source.ID,
+		SessionID: snapshot.SessionID, Title: snapshot.Title, ProjectID: reportingv1.Key(clientID, snapshot.Provider, snapshot.ProjectID),
 		CollectedAtMS: snapshot.CollectedAtMS, Complete: snapshot.Complete, Conflict: decision.Conflict,
 	}
 	untimed := map[string]int64{}

@@ -42,7 +42,18 @@ type SQLiteCredentialStore struct {
 
 	mu          sync.RWMutex
 	credentials map[string]MemoryAPICredential
+	onChange    func(service string)
 	closed      bool
+}
+
+// SetOnChange 注册凭据变更（保存或删除）后的内存热重载回调。
+func (store *SQLiteCredentialStore) SetOnChange(fn func(service string)) {
+	if store == nil {
+		return
+	}
+	store.mu.Lock()
+	store.onChange = fn
+	store.mu.Unlock()
 }
 
 type sqliteCredentialModel struct {
@@ -179,8 +190,8 @@ func (store *SQLiteCredentialStore) Save(ctx context.Context, service string, se
 		Key: append([]byte(nil), normalized...), Epoch: "db:" + uuid.NewString(),
 	}
 	store.mu.Lock()
-	defer store.mu.Unlock()
 	if store.closed {
+		store.mu.Unlock()
 		clear(credential.Key)
 		return ErrCredentialStore
 	}
@@ -196,6 +207,7 @@ func (store *SQLiteCredentialStore) Save(ctx context.Context, service string, se
 			}),
 		}).Create(&model).Error
 	}); err != nil {
+		store.mu.Unlock()
 		clear(credential.Key)
 		return fmt.Errorf("%w: save credential: %w", ErrCredentialStore, err)
 	}
@@ -203,6 +215,11 @@ func (store *SQLiteCredentialStore) Save(ctx context.Context, service string, se
 		clear(previous.Key)
 	}
 	store.credentials[service] = credential
+	onChange := store.onChange
+	store.mu.Unlock()
+	if onChange != nil {
+		onChange(service)
+	}
 	return nil
 }
 
@@ -212,8 +229,8 @@ func (store *SQLiteCredentialStore) Delete(ctx context.Context, service string) 
 		return ErrInvalidCredential
 	}
 	store.mu.Lock()
-	defer store.mu.Unlock()
 	if store.closed {
+		store.mu.Unlock()
 		return ErrCredentialStore
 	}
 	if err := store.database.Write(ctx, func(ctx context.Context, transaction *gorm.DB) error {
@@ -221,11 +238,17 @@ func (store *SQLiteCredentialStore) Delete(ctx context.Context, service string) 
 			Where("service = ?", service).
 			Delete(&sqliteCredentialModel{}).Error
 	}); err != nil {
+		store.mu.Unlock()
 		return fmt.Errorf("%w: delete credential: %w", ErrCredentialStore, err)
 	}
 	if previous, ok := store.credentials[service]; ok {
 		clear(previous.Key)
 		delete(store.credentials, service)
+	}
+	onChange := store.onChange
+	store.mu.Unlock()
+	if onChange != nil {
+		onChange(service)
 	}
 	return nil
 }

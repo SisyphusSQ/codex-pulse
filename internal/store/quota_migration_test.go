@@ -14,16 +14,16 @@ import (
 
 func TestApplicationSchemaV9ChecksumIsFrozen(t *testing.T) {
 	const want = "b578ed511ccb376738a5638a8fe37afb637c38d9d0621ae2fd2a4c32d84642b4"
-	if got := applicationSchemaV9Checksum(); got != want {
-		t.Fatalf("applicationSchemaV9Checksum() = %q, want frozen %q", got, want)
+	if got := applicationSchemaChecksum(9); got != want {
+		t.Fatalf("applicationSchemaChecksum(9) = %q, want frozen %q", got, want)
 	}
 }
 
 func TestApplicationSchemaV9CreatesQuotaObservationFacts(t *testing.T) {
 	t.Parallel()
 
-	if applicationSchemaVersion != applicationSchemaV40Version {
-		t.Fatalf("applicationSchemaVersion = %d, want 34", applicationSchemaVersion)
+	if applicationSchemaVersion != applicationSchemaV41Version {
+		t.Fatalf("applicationSchemaVersion = %d, want %d", applicationSchemaVersion, applicationSchemaV41Version)
 	}
 	database := openTestDatabase(t)
 	if err := NewRepository(database).EnsureApplicationSchema(context.Background()); err != nil {

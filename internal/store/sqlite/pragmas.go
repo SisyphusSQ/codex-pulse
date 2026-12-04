@@ -11,6 +11,9 @@ import (
 // SynchronousNormal is SQLite's numeric readback for PRAGMA synchronous=NORMAL.
 const SynchronousNormal = 1
 
+// TempStoreMemory is SQLite's numeric readback for PRAGMA temp_store=MEMORY.
+const TempStoreMemory = 2
+
 // ConnectionPragmas is the startup readback from one physical connection.
 type ConnectionPragmas struct {
 	JournalMode       string
@@ -18,6 +21,9 @@ type ConnectionPragmas struct {
 	BusyTimeoutMillis int
 	Synchronous       int
 	QueryOnly         bool
+	CacheSize         int
+	TempStore         int
+	MMapSizeBytes     int64
 }
 
 // PragmaSnapshot records the validated writer and reader connection settings.
@@ -45,6 +51,9 @@ func readPragmas(ctx context.Context, database *sql.DB) (ConnectionPragmas, erro
 		{name: "busy_timeout", target: &pragmas.BusyTimeoutMillis},
 		{name: "synchronous", target: &pragmas.Synchronous},
 		{name: "query_only", target: &queryOnly},
+		{name: "cache_size", target: &pragmas.CacheSize},
+		{name: "temp_store", target: &pragmas.TempStore},
+		{name: "mmap_size", target: &pragmas.MMapSizeBytes},
 	}
 	for _, query := range queries {
 		if err := connection.QueryRowContext(ctx, "PRAGMA "+query.name).Scan(query.target); err != nil {
@@ -71,6 +80,12 @@ func validatePragmas(role string, got ConnectionPragmas, config Config, queryOnl
 		return newClassifiedError("validate "+role+" pragmas", ErrInvalidConfig, fmt.Errorf("synchronous=%d, want %d", got.Synchronous, SynchronousNormal))
 	case got.QueryOnly != queryOnly:
 		return newClassifiedError("validate "+role+" pragmas", ErrInvalidConfig, fmt.Errorf("query_only=%t, want %t", got.QueryOnly, queryOnly))
+	case got.CacheSize != defaultCacheSizeKiB:
+		return newClassifiedError("validate "+role+" pragmas", ErrInvalidConfig, fmt.Errorf("cache_size=%d, want %d", got.CacheSize, defaultCacheSizeKiB))
+	case got.TempStore != TempStoreMemory:
+		return newClassifiedError("validate "+role+" pragmas", ErrInvalidConfig, fmt.Errorf("temp_store=%d, want %d", got.TempStore, TempStoreMemory))
+	case got.MMapSizeBytes < 0:
+		return newClassifiedError("validate "+role+" pragmas", ErrInvalidConfig, fmt.Errorf("mmap_size=%d, want non-negative", got.MMapSizeBytes))
 	default:
 		return nil
 	}

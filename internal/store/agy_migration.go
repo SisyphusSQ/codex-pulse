@@ -2,8 +2,6 @@ package store
 
 import (
 	"context"
-	"crypto/sha256"
-	"fmt"
 	"strings"
 
 	"gorm.io/gorm"
@@ -30,31 +28,12 @@ func currentAGYProviderSchemaObjects() []storeschema.Object {
 	return append(objects, agyProviderSchemaObjects...)
 }
 
-func applicationSchemaV40Checksum() string {
-	hasher := sha256.New()
-	_, _ = fmt.Fprintln(hasher, 40, "agy-local-facts")
-	for _, object := range append(agyRegistryObjects(), agyProviderSchemaObjects...) {
-		_, _ = fmt.Fprintln(hasher, object.ObjectType, object.Name, strings.TrimSpace(storeschema.NormalizeSQL(storeschema.CanonicalSQL(object.Statement))))
-	}
-	return fmt.Sprintf("%x", hasher.Sum(nil))
-}
-
 func migrateAGYForV40(ctx context.Context, transaction *gorm.DB) error {
-	database := transaction.WithContext(ctx)
 	// 固定 DDL 仅扩大客户端白名单并建立独立 agy_* 事实表；既有事实与历史 migration checksum 不变。
 	for _, object := range agyRegistryObjects() {
-		if err := database.Exec("ALTER TABLE " + object.Name + " RENAME TO " + object.Name + "_v39").Error; err != nil {
-			return err
-		}
-		if err := storeschema.EnsureObjects(ctx, database, []storeschema.Object{object}); err != nil {
-			return err
-		}
-		if err := database.Exec("INSERT INTO " + object.Name + " SELECT * FROM " + object.Name + "_v39").Error; err != nil {
-			return err
-		}
-		if err := database.Exec("DROP TABLE " + object.Name + "_v39").Error; err != nil {
+		if err := rebuildTableCopyAll(ctx, transaction, object, object.Name+"_v39"); err != nil {
 			return err
 		}
 	}
-	return storeschema.EnsureObjects(ctx, database, agyProviderSchemaObjects)
+	return storeschema.EnsureObjects(ctx, transaction.WithContext(ctx), agyProviderSchemaObjects)
 }

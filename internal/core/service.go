@@ -667,7 +667,12 @@ func (service *Service) UsageCost(
 		return usagecost.UsageCostResponse{}, newServiceFailure(ErrService)
 	}
 	return serviceQueryCall(service, func() (usagecost.UsageCostResponse, error) {
-		return service.usageCost.UsageCost(ctx, request)
+		response, err := service.usageCost.UsageCost(ctx, request)
+		if err != nil {
+			return response, err
+		}
+		response.Trend = usagecost.WithModelBreakdowns(response.Trend, response.Models)
+		return response, nil
 	})
 }
 
@@ -727,25 +732,33 @@ func (service *Service) SessionDetail(
 		return usagecost.SessionDetailResponse{}, newServiceFailure(ErrService)
 	}
 	return serviceQueryCall(service, func() (usagecost.SessionDetailResponse, error) {
-		response, err := service.usageCost.SessionDetail(ctx, request)
-		provider, providerErr := agentprovider.Normalize(request.Provider.Provider)
-		if err != nil || providerErr != nil || provider != agentprovider.Codex || len(response.Turns) != 0 {
-			return response, err
+		response, err := service.readSessionDetail(ctx, request)
+		if err == nil {
+			response.Trend = usagecost.WithModelBreakdowns(response.Trend, response.Models)
 		}
-		service.deepMu.RLock()
-		command := service.sessionDeepIndex
-		service.deepMu.RUnlock()
-		if command == nil {
-			return response, nil
-		}
-		if _, deepErr := command.DeepIndexSession(ctx, request.SessionID); deepErr != nil {
-			if errors.Is(deepErr, context.Canceled) || errors.Is(deepErr, context.DeadlineExceeded) {
-				return usagecost.SessionDetailResponse{}, deepErr
-			}
-			return response, nil
-		}
-		return service.usageCost.SessionDetail(ctx, request)
+		return response, err
 	})
+}
+
+func (service *Service) readSessionDetail(ctx context.Context, request usagecost.SessionDetailRequest) (usagecost.SessionDetailResponse, error) {
+	response, err := service.usageCost.SessionDetail(ctx, request)
+	provider, providerErr := agentprovider.Normalize(request.Provider.Provider)
+	if err != nil || providerErr != nil || provider != agentprovider.Codex || len(response.Turns) != 0 {
+		return response, err
+	}
+	service.deepMu.RLock()
+	command := service.sessionDeepIndex
+	service.deepMu.RUnlock()
+	if command == nil {
+		return response, nil
+	}
+	if _, deepErr := command.DeepIndexSession(ctx, request.SessionID); deepErr != nil {
+		if errors.Is(deepErr, context.Canceled) || errors.Is(deepErr, context.DeadlineExceeded) {
+			return usagecost.SessionDetailResponse{}, deepErr
+		}
+		return response, nil
+	}
+	return service.usageCost.SessionDetail(ctx, request)
 }
 
 func (service *Service) ListProjects(
@@ -782,13 +795,16 @@ func (service *Service) QuotaCurrent(
 	}
 	return serviceQueryCall(service, func() (runtimeinfo.QuotaCurrentResponse, error) {
 		decorate := func(response runtimeinfo.QuotaCurrentResponse, err error) (runtimeinfo.QuotaCurrentResponse, error) {
-			if err == nil && response.ProviderContext.EffectiveProvider == agentprovider.Codex {
-				service.quotaMu.RLock()
-				reader, _ := service.quotaRefresh.(quotaRefreshStatusReader)
-				service.quotaMu.RUnlock()
-				if reader != nil {
-					response.Current.Refresh.Runtime = new(reader.QuotaRefreshStatus())
+			if err == nil {
+				if response.ProviderContext.EffectiveProvider == agentprovider.Codex {
+					service.quotaMu.RLock()
+					reader, _ := service.quotaRefresh.(quotaRefreshStatusReader)
+					service.quotaMu.RUnlock()
+					if reader != nil {
+						response.Current.Refresh.Runtime = new(reader.QuotaRefreshStatus())
+					}
 				}
+				runtimeinfo.NormalizeQuotaCurrentResponse(&response)
 			}
 			return response, err
 		}

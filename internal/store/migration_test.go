@@ -18,78 +18,78 @@ import (
 
 func TestApplicationSchemaV1ChecksumIsFrozen(t *testing.T) {
 	const want = "b48a4015a94f844f54aee2152589681406c20d90f016c2806ae5f6206ca0370a"
-	if got := applicationSchemaV1Checksum(); got != want {
-		t.Fatalf("applicationSchemaV1Checksum() = %q, want frozen %q", got, want)
+	if got := applicationSchemaChecksum(1); got != want {
+		t.Fatalf("applicationSchemaChecksum(1) = %q, want frozen %q", got, want)
 	}
 }
 
 func TestApplicationSchemaV2ChecksumIsFrozen(t *testing.T) {
 	const want = "d546de752413306483a942e89f89234dfd694d12c65b5dd1894d457c13117399"
-	if got := applicationSchemaV2Checksum(); got != want {
-		t.Fatalf("applicationSchemaV2Checksum() = %q, want frozen %q", got, want)
+	if got := applicationSchemaChecksum(2); got != want {
+		t.Fatalf("applicationSchemaChecksum(2) = %q, want frozen %q", got, want)
 	}
 }
 
 func TestApplicationSchemaV3ChecksumIsFrozen(t *testing.T) {
 	const want = "390fa8d40b543eb51ec72417462d3a6aa7d641ed9cb6b8ea7a5bd5a165274b92"
-	if got := applicationSchemaV3Checksum(); got != want {
-		t.Fatalf("applicationSchemaV3Checksum() = %q, want frozen %q", got, want)
+	if got := applicationSchemaChecksum(3); got != want {
+		t.Fatalf("applicationSchemaChecksum(3) = %q, want frozen %q", got, want)
 	}
 }
 
 func TestApplicationSchemaV4ChecksumIsFrozen(t *testing.T) {
 	const want = "fc6c1d6dfc52b2220d80f515d4550fb01ecd4238efcd514098b4f89dfe11c33c"
-	if got := applicationSchemaV4Checksum(); got != want {
-		t.Fatalf("applicationSchemaV4Checksum() = %q, want frozen %q", got, want)
+	if got := applicationSchemaChecksum(4); got != want {
+		t.Fatalf("applicationSchemaChecksum(4) = %q, want frozen %q", got, want)
 	}
 }
 
 func TestApplicationSchemaV5ChecksumIsFrozen(t *testing.T) {
 	const want = "a4fc5d2a78988b7df11d4540a0e005bf1c37bb6cd52291a153b70f4cf0eb034f"
-	if got := applicationSchemaV5Checksum(); got != want {
-		t.Fatalf("applicationSchemaV5Checksum() = %q, want frozen %q", got, want)
+	if got := applicationSchemaChecksum(5); got != want {
+		t.Fatalf("applicationSchemaChecksum(5) = %q, want frozen %q", got, want)
 	}
 }
 
 func TestApplicationSchemaV6ChecksumIsFrozen(t *testing.T) {
 	const want = "718ce635056ffedad225e7e5918b1df49803d21b752c5cc91fa1cd2bd0c1e215"
-	if got := applicationSchemaV6Checksum(); got != want {
-		t.Fatalf("applicationSchemaV6Checksum() = %q, want frozen %q", got, want)
+	if got := applicationSchemaChecksum(6); got != want {
+		t.Fatalf("applicationSchemaChecksum(6) = %q, want frozen %q", got, want)
 	}
 }
 
 func TestApplicationSchemaV18ChecksumIsFrozen(t *testing.T) {
 	const want = "22de26d29dd8271f4945c9cd76088b140a3eb1343322371bed9b4758d9bdbe0e"
-	if got := applicationSchemaV18Checksum(); got != want {
-		t.Fatalf("applicationSchemaV18Checksum() = %q, want frozen %q", got, want)
+	if got := applicationSchemaChecksum(18); got != want {
+		t.Fatalf("applicationSchemaChecksum(18) = %q, want frozen %q", got, want)
 	}
 }
 
 func TestApplicationSchemaV19ChecksumIsFrozen(t *testing.T) {
 	const want = "187efe7d93c58c513d18b5e9e99283ef5588b04b78364b7a51f27063efd6642c"
-	if got := applicationSchemaV19Checksum(); got != want {
-		t.Fatalf("applicationSchemaV19Checksum() = %q, want frozen %q", got, want)
+	if got := applicationSchemaChecksum(19); got != want {
+		t.Fatalf("applicationSchemaChecksum(19) = %q, want frozen %q", got, want)
 	}
 }
 
 func TestApplicationSchemaV20ChecksumIsFrozen(t *testing.T) {
 	const want = "b9abe758f97cab952f4b22c8a7426780af428c9938d8e981e34a0b331c71ea43"
-	if got := applicationSchemaV20Checksum(); got != want {
-		t.Fatalf("applicationSchemaV20Checksum() = %q, want frozen %q", got, want)
+	if got := applicationSchemaChecksum(20); got != want {
+		t.Fatalf("applicationSchemaChecksum(20) = %q, want frozen %q", got, want)
 	}
 }
 
 func TestApplicationSchemaV21ChecksumIsFrozen(t *testing.T) {
 	const want = "5ade6240b26d258dbb210ce52607167c21f908ec6ae7e3e239ad9e9fc83eaf82"
-	if got := applicationSchemaV21Checksum(); got != want {
-		t.Fatalf("applicationSchemaV21Checksum() = %q, want frozen %q", got, want)
+	if got := applicationSchemaChecksum(21); got != want {
+		t.Fatalf("applicationSchemaChecksum(21) = %q, want frozen %q", got, want)
 	}
 }
 
 func TestApplicationSchemaV23ChecksumIsFrozen(t *testing.T) {
 	const want = "0a7440c220de79f1421a55f8de1cfa4847b2a91f922062f0e8c75f50b2675015"
-	if got := applicationSchemaV23Checksum(); got != want {
-		t.Fatalf("applicationSchemaV23Checksum() = %q, want frozen %q", got, want)
+	if got := applicationSchemaChecksum(23); got != want {
+		t.Fatalf("applicationSchemaChecksum(23) = %q, want frozen %q", got, want)
 	}
 }
 
@@ -203,7 +203,7 @@ func TestApplicationMigrationAppendsIngestSchemaToFrozenV2(t *testing.T) {
 		t.Fatalf("run() error = %v", err)
 	}
 	if report.FromVersion != 2 || report.TargetVersion != applicationSchemaVersion ||
-		!equalInts(report.AppliedVersions, []int{3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40}) || report.BackupPath == "" {
+		!equalInts(report.AppliedVersions, []int{3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41}) || report.BackupPath == "" {
 		t.Fatalf("run() report = %#v, want v2 to v34 with backup", report)
 	}
 	if backupVersions != [2]int{2, applicationSchemaVersion} {
@@ -261,7 +261,7 @@ func TestApplicationMigrationAppendsRetentionIndexesToFrozenV1(t *testing.T) {
 		t.Fatalf("run() error = %v", err)
 	}
 	if report.FromVersion != 1 || report.TargetVersion != applicationSchemaVersion ||
-		!equalInts(report.AppliedVersions, []int{2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40}) || report.BackupPath == "" {
+		!equalInts(report.AppliedVersions, []int{2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41}) || report.BackupPath == "" {
 		t.Fatalf("run() report = %#v, want v1 to v34 with backup", report)
 	}
 	if backupVersions != [2]int{1, applicationSchemaVersion} {
@@ -275,8 +275,8 @@ func TestApplicationMigrationAppendsRetentionIndexesToFrozenV1(t *testing.T) {
 			Where("version = ?", 1).Pluck("checksum", &checksum).Error; err != nil {
 			return err
 		}
-		if checksum != applicationSchemaV1Checksum() {
-			t.Errorf("v1 checksum = %q, want frozen %q", checksum, applicationSchemaV1Checksum())
+		if checksum != applicationSchemaChecksum(1) {
+			t.Errorf("v1 checksum = %q, want frozen %q", checksum, applicationSchemaChecksum(1))
 		}
 		for _, index := range []struct{ table, name string }{
 			{table: "health_events", name: "idx_health_events_retention"},
@@ -745,7 +745,7 @@ func seedApplicationSchemaV1(t *testing.T, database *storesqlite.Store) {
 		}
 		if err := transaction.WithContext(ctx).Create(&schemaMigrationModel{
 			Version: 1, Name: "initial-application-schema",
-			Checksum: applicationSchemaV1Checksum(), AppliedAtMS: 1,
+			Checksum: applicationSchemaChecksum(1), AppliedAtMS: 1,
 		}).Error; err != nil {
 			return err
 		}

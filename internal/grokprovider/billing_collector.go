@@ -59,15 +59,16 @@ func (collector *BillingCollector) Refresh(ctx context.Context) error {
 	if collector == nil {
 		return ErrCollector
 	}
-	_, err := collector.refresh(ctx, min(collector.config.MinimumRefresh, billingInteractiveRefreshInterval))
-	return err
+	res := collector.refreshCore(ctx, min(collector.config.MinimumRefresh, billingInteractiveRefreshInterval), true)
+	return res.Err
 }
 
 func (collector *BillingCollector) RefreshIfDue(ctx context.Context) (bool, error) {
 	if collector == nil {
 		return false, ErrCollector
 	}
-	return collector.refresh(ctx, collector.config.MinimumRefresh)
+	res := collector.refreshCore(ctx, collector.config.MinimumRefresh, true)
+	return res.Attempted, res.Err
 }
 
 // BillingRefreshClass is the settled outcome of one Grok billing collector call.
@@ -86,12 +87,13 @@ func (collector *BillingCollector) RefreshClassified(ctx context.Context, intera
 	if interactive {
 		minimum = min(minimum, billingInteractiveRefreshInterval)
 	}
-	return collector.refreshClassified(ctx, minimum)
+	return collector.refreshCore(ctx, minimum, false)
 }
 
-func (collector *BillingCollector) refreshClassified(
+func (collector *BillingCollector) refreshCore(
 	ctx context.Context,
 	minimumRefresh time.Duration,
+	recordLocalFailure bool,
 ) BillingRefreshClass {
 	if collector == nil || collector.client == nil || collector.writer == nil || ctx == nil {
 		return BillingRefreshClass{Err: ErrCollector}
@@ -109,14 +111,16 @@ func (collector *BillingCollector) refreshClassified(
 	credits, err := collector.client.GetCredits(ctx)
 	if err != nil {
 		result := classifyGrokBillingError(err)
-		if result.Remote || result.Attempted {
+		if recordLocalFailure || result.Remote || result.Attempted {
 			if writeErr := providercontrol.WriteWithCommit(ctx, func() error {
 				return collector.writer.RecordGrokBillingFailure(ctx, atMS, billingFailureCode(err))
 			}); writeErr != nil {
-				result.Err = writeErr
-				return result
+				return BillingRefreshClass{Attempted: true, Remote: result.Remote, Err: writeErr}
 			}
 			collector.last = now
+			if recordLocalFailure {
+				result.Attempted = true
+			}
 		}
 		return result
 	}
@@ -148,47 +152,6 @@ func classifyGrokBillingError(err error) BillingRefreshClass {
 		return BillingRefreshClass{Err: err}
 	}
 	return BillingRefreshClass{Attempted: true, Remote: true, Err: err}
-}
-
-func (collector *BillingCollector) refresh(ctx context.Context, minimumRefresh time.Duration) (bool, error) {
-	if collector == nil || collector.client == nil || collector.writer == nil || ctx == nil {
-		return false, ErrCollector
-	}
-	if !collector.config.Enabled() {
-		return false, nil
-	}
-	collector.mu.Lock()
-	defer collector.mu.Unlock()
-	now := collector.config.Now()
-	if !collector.last.IsZero() && now.Sub(collector.last) < minimumRefresh {
-		return false, nil
-	}
-	atMS := now.UnixMilli()
-	credits, err := collector.client.GetCredits(ctx)
-	if err != nil {
-		if writeErr := providercontrol.WriteWithCommit(ctx, func() error {
-			return collector.writer.RecordGrokBillingFailure(ctx, atMS, billingFailureCode(err))
-		}); writeErr != nil {
-			return true, writeErr
-		}
-		collector.last = now
-		return true, err
-	}
-	snapshot := store.GrokBillingSnapshot{
-		Generation: atMS, CollectedAtMS: atMS, PeriodType: credits.PeriodType,
-		PeriodStartMS: credits.PeriodStartMS, PeriodEndMS: credits.PeriodEndMS,
-		UsedPercent: credits.UsedPercent, OnDemandUsed: credits.OnDemandUsed,
-		OnDemandCap: credits.OnDemandCap, PrepaidBalance: credits.PrepaidBalance,
-		SubscriptionTier: credits.SubscriptionTier, IsUnifiedBilling: credits.IsUnifiedBilling,
-		QuotaObservations: grokBillingObservations(atMS, credits),
-	}
-	if err := providercontrol.WriteWithCommit(ctx, func() error {
-		return collector.writer.CommitGrokBillingSnapshot(ctx, snapshot)
-	}); err != nil {
-		return true, err
-	}
-	collector.last = now
-	return true, nil
 }
 
 func grokBillingObservations(atMS int64, credits BillingCredits) []store.GrokBillingQuotaObservation {

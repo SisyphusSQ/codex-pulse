@@ -159,8 +159,12 @@ func TestMigrationRecoveryListsOnlyPrivateBackupDirectoryAndFiles(t *testing.T) 
 	}
 	config := migrationRecoveryTestConfig(t)
 	backupDirectory := filepath.Join(filepath.Dir(config.Path), "backups")
-	if err := os.Mkdir(backupDirectory, 0o755); err != nil {
+	if err := os.Mkdir(backupDirectory, 0o700); err != nil {
 		t.Fatalf("mkdir backups: %v", err)
+	}
+	// Set the public mode explicitly because Mkdir applies the process umask.
+	if err := os.Chmod(backupDirectory, 0o755); err != nil {
+		t.Fatalf("make backup directory public: %v", err)
 	}
 	if err := os.WriteFile(filepath.Join(backupDirectory, "visible.db"), []byte("private"), 0o600); err != nil {
 		t.Fatalf("write backup: %v", err)

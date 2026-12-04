@@ -17,10 +17,12 @@ import (
 )
 
 const (
-	statisticsRefresh      = time.Minute
-	statisticsIdle         = 5 * time.Minute
-	statisticsCacheEntries = 32
-	statisticsCacheBytes   = 64 << 20
+	statisticsRefresh        = time.Minute
+	statisticsColdErrorRetry = 5 * time.Second
+	statisticsIdle           = 5 * time.Minute
+	statisticsCacheEntries   = 32
+	statisticsCacheBytes     = 64 << 20
+	statisticsCacheWorkers   = 3
 )
 
 // 以下结构只保存进程内缓存的私有执行状态；不作为跨层模型或持久化数据。
@@ -45,21 +47,22 @@ type statisticsCacheEntry struct {
 	computed, attempted, used time.Time
 }
 type statisticsCache struct {
-	mu      sync.Mutex
-	entries map[statisticsCacheKey]*statisticsCacheEntry
-	bytes   int
-	ctx     context.Context
-	wake    chan struct{}
-	done    chan struct{}
-	now     func() time.Time
-	timeout time.Duration
+	mu           sync.Mutex
+	entries      map[statisticsCacheKey]*statisticsCacheEntry
+	bytes        int
+	heavyRunning int
+	ctx          context.Context
+	wake         chan struct{}
+	done         chan struct{}
+	now          func() time.Time
+	timeout      time.Duration
 }
 
 func newStatisticsCache(ctx context.Context, timeout time.Duration) *statisticsCache {
-	return &statisticsCache{entries: make(map[statisticsCacheKey]*statisticsCacheEntry), ctx: ctx, wake: make(chan struct{}, 1), done: make(chan struct{}), now: time.Now, timeout: timeout}
+	return &statisticsCache{entries: make(map[statisticsCacheKey]*statisticsCacheEntry), ctx: ctx, wake: make(chan struct{}, statisticsCacheWorkers), done: make(chan struct{}), now: time.Now, timeout: timeout}
 }
 
-// StartCache 由 Fx 托管，后台一次只执行一轮刷新；请求取消不会中断其他请求共享的刷新。
+// StartCache 由 Fx 托管，后台使用受控并发 worker 刷新，annual 慢查询不阻塞轻量卡片；请求取消不会中断共享刷新。
 func StartCache(lifecycle fx.Lifecycle, cfg config.Config, s *Statistics) {
 	ctx, cancel := context.WithCancel(context.Background())
 	c := newStatisticsCache(ctx, cfg.ContextTimeout)
@@ -134,10 +137,14 @@ func (c *statisticsCache) get(ctx context.Context, key statisticsCacheKey, load 
 		return body, status, nil
 	}
 	if e.ready == nil {
-		err := e.err
-		c.mu.Unlock()
-		c.signal()
-		return nil, nil, err
+		if e.err != nil && !e.running && c.now().Sub(e.attempted) >= e.retryInterval() {
+			e.ready = make(chan struct{})
+		} else {
+			err := e.err
+			c.mu.Unlock()
+			c.signal()
+			return nil, nil, err
+		}
 	}
 	ready := e.ready
 	c.mu.Unlock()
@@ -164,6 +171,13 @@ func (e *statisticsCacheEntry) refreshInterval() time.Duration {
 		return 5 * time.Minute
 	}
 	return statisticsRefresh
+}
+
+func (e *statisticsCacheEntry) retryInterval() time.Duration {
+	if e.body == nil && e.err != nil {
+		return statisticsColdErrorRetry
+	}
+	return e.refreshInterval()
 }
 
 func (c *statisticsCache) status(e *statisticsCacheEntry) *statistics_vo.StatisticsCache {
@@ -215,7 +229,11 @@ func (c *statisticsCache) refresh() bool {
 		if !e.due(now) {
 			continue
 		}
-		if chosen == nil || (e.attempted.IsZero() && !chosen.attempted.IsZero()) || (e.attempted.IsZero() == chosen.attempted.IsZero() && e.attempted.Before(chosen.attempted)) {
+		// 限制 annual 重型扫描并发为 1，确保其余 worker 始终服务轻量卡片。
+		if e.kind == "annual" && c.heavyRunning >= 1 {
+			continue
+		}
+		if chosen == nil || cacheEntryHigherPriority(e, chosen) {
 			chosen = e
 			chosenKey = key
 		}
@@ -236,8 +254,29 @@ func (c *statisticsCache) refresh() bool {
 	}
 	for _, e := range batch {
 		e.running, e.attempted = true, now
+		if e.body == nil && e.ready == nil {
+			e.ready = make(chan struct{})
+		}
+	}
+	heavy := chosen.kind == "annual"
+	if heavy {
+		c.heavyRunning++
+	}
+	moreDue := false
+	for _, e := range c.entries {
+		if !e.due(now) {
+			continue
+		}
+		if e.kind == "annual" && c.heavyRunning >= 1 {
+			continue
+		}
+		moreDue = true
+		break
 	}
 	c.mu.Unlock()
+	if moreDue {
+		c.signal()
+	}
 	ctx, cancel := context.WithTimeout(c.ctx, c.timeout)
 	var results map[string]statisticsCacheResult
 	if len(batch) == 2 {
@@ -249,6 +288,9 @@ func (c *statisticsCache) refresh() bool {
 	cancel()
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if heavy {
+		c.heavyRunning--
+	}
 	for _, e := range batch {
 		result := results[e.kind]
 		c.finish(e, result.body, result.err, now)
@@ -256,8 +298,20 @@ func (c *statisticsCache) refresh() bool {
 	return true
 }
 
+func cacheEntryHigherPriority(a, b *statisticsCacheEntry) bool {
+	aCold, bCold := a.attempted.IsZero(), b.attempted.IsZero()
+	if aCold != bCold {
+		return aCold
+	}
+	aHeavy, bHeavy := a.kind == "annual", b.kind == "annual"
+	if aHeavy != bHeavy {
+		return !aHeavy
+	}
+	return a.attempted.Before(b.attempted)
+}
+
 func (e *statisticsCacheEntry) due(now time.Time) bool {
-	return !e.running && (e.ready != nil || now.Sub(e.used) <= statisticsIdle) && (e.attempted.IsZero() || now.Sub(e.attempted) >= e.refreshInterval())
+	return !e.running && (e.ready != nil || now.Sub(e.used) <= statisticsIdle) && (e.attempted.IsZero() || now.Sub(e.attempted) >= e.retryInterval())
 }
 
 // finish 在锁内独立更新结果；任一卡失败仍保留自己的上一份成功快照。
@@ -290,6 +344,9 @@ func (c *statisticsCache) finish(e *statisticsCacheEntry, body []byte, err error
 }
 
 func (c *statisticsCache) warm(s *Statistics) {
+	if s == nil {
+		return
+	}
 	now := c.now()
 	zone, _ := time.LoadLocation("Asia/Shanghai")
 	local := now.In(zone)
@@ -318,17 +375,31 @@ func (c *statisticsCache) warm(s *Statistics) {
 func (c *statisticsCache) run(s *Statistics) {
 	defer close(c.done)
 	c.warm(s)
+	var workers sync.WaitGroup
+	for range statisticsCacheWorkers {
+		workers.Go(func() {
+			for {
+				for c.ctx.Err() == nil && c.refresh() {
+				}
+				select {
+				case <-c.ctx.Done():
+					return
+				case <-c.wake:
+				}
+			}
+		})
+	}
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
+	c.signal()
 	for {
-		for c.ctx.Err() == nil && c.refresh() {
-		}
 		select {
 		case <-c.ctx.Done():
+			workers.Wait()
 			return
-		case <-c.wake:
 		case <-ticker.C:
 			c.warm(s)
+			c.signal()
 		}
 	}
 }

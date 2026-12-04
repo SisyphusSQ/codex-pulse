@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
-import { Tooltip } from 'antd';
+import { useHeatmapTip } from './useHeatmapTip';
 import type { Day } from '../api/statistics';
 import { dayjs } from '../format';
 import { usageDecimal, usageTokens } from './usageDisplay';
@@ -34,6 +34,7 @@ export function activityCalendar(days: Day[]) {
 export function ActivityHeatmap({ days }: { days: Day[] }) {
   const calendar = useMemo(() => activityCalendar(days), [days]);
   const [selected, setSelected] = useState<string | null>(null);
+  const { rootRef, showTip, hideTip, tooltip } = useHeatmapTip();
   const scroll = useRef<HTMLDivElement>(null);
   const buttons = useRef(new Map<string, HTMLButtonElement>());
   const lastDate = days.at(-1)?.date;
@@ -43,27 +44,34 @@ export function ActivityHeatmap({ days }: { days: Day[] }) {
   }, [lastDate]);
   const focused = selected && buttons.current.has(selected) ? selected : lastDate;
   function move(event: KeyboardEvent<HTMLButtonElement>, index: number) {
+    if (event.key === 'Escape') {
+      hideTip();
+      return;
+    }
     const offsets: Record<string,number> = { ArrowLeft: -7, ArrowRight: 7, ArrowUp: -1, ArrowDown: 1, Home: -index, End: days.length - 1 - index };
     if (!(event.key in offsets)) return;
     event.preventDefault();
     const next = days[Math.max(0, Math.min(days.length - 1, index + offsets[event.key]))];
     buttons.current.get(next.date)?.focus();
   }
-  return <div className="activity-heatmap">
-    <div className="activity-calendar-scroll" ref={scroll}>
+  return <div className="activity-heatmap" ref={rootRef} onMouseLeave={hideTip}>
+    <div className="activity-calendar-scroll" ref={scroll} onScroll={hideTip}>
       <div className="activity-calendar" role="group" aria-label="过去一年的每日 Token 热力图，方向键选择日期" style={{ '--activity-weeks': calendar.weeks } as CSSProperties}>
         {calendar.months.map(month => <span className="activity-month" key={month.key} style={{gridColumn:month.column,gridRow:1,justifySelf:month.column===calendar.weeks+1?'end':undefined}}>{month.title}</span>)}
         {['日','一','二','三','四','五','六'].map((label,row) => <span className="activity-weekday" key={row} style={{gridColumn:1,gridRow:row+2}}>{label}</span>)}
         {calendar.cells.map(({day,column,row,intensity},index) => {
           const detail = `${day.date} · Token：${usageTokens(usageDecimal(day.totals, 'total_tokens'))}`;
-          return <Tooltip key={day.date} title={detail} trigger={['hover','focus']} styles={{root:{maxWidth:'calc(100vw - 24px)'}}} destroyOnHidden>
-            <button type="button" className={`activity-cell ${intensity}`} style={{gridColumn:column,gridRow:row}} aria-label={detail} tabIndex={focused===day.date?0:-1}
-              ref={element=>{if(element) buttons.current.set(day.date,element);else buttons.current.delete(day.date);}}
-              onFocus={()=>setSelected(day.date)} onKeyDown={event=>move(event,index)} />
-          </Tooltip>;
+          return <button key={day.date} type="button" className={`activity-cell ${intensity}`} style={{gridColumn:column,gridRow:row}} aria-label={detail} tabIndex={focused===day.date?0:-1}
+            ref={element=>{if(element) buttons.current.set(day.date,element);else buttons.current.delete(day.date);}}
+            onMouseEnter={event => showTip(event.currentTarget, detail)}
+            onClick={event => showTip(event.currentTarget, detail)}
+            onFocus={event => { setSelected(day.date); showTip(event.currentTarget, detail); }}
+            onBlur={hideTip}
+            onKeyDown={event=>move(event,index)} />;
         })}
       </div>
     </div>
+    {tooltip}
     <div className="activity-legend" aria-label="Token 活跃度由少到多">
       少
       {['none','level-1','level-2','level-3','level-4'].map(level => <span key={level} className={`activity-cell ${level}`} />)}多

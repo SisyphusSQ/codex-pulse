@@ -100,24 +100,61 @@ func (repository *Repository) ReplaceDSHSnapshot(ctx context.Context, snapshot D
 		for _, lineage := range snapshot.Lineage {
 			digests[lineage.ExternalSessionID] = lineage.ContentDigest
 		}
-		unchanged := make(map[string]bool)
+		type dshExistingSessionCheck struct {
+			ExternalSessionID string `gorm:"column:external_session_id"`
+			ContentDigest     string `gorm:"column:content_digest"`
+			LineageConflict   bool   `gorm:"column:lineage_conflict"`
+			CoverageState     string `gorm:"column:coverage_state"`
+			DisplayTitle      string `gorm:"column:display_title"`
+			TitleSource       string `gorm:"column:title_source"`
+		}
+		candidateIDs := make([]string, 0, len(snapshot.Sessions))
 		for _, session := range snapshot.Sessions {
-			if digest := digests[session.ExternalSessionID]; digest != "" {
-				var count int64
-				err := database.Table("dsh_session_lineage AS l").Joins("JOIN dsh_sessions AS s ON s.id = l.session_id").Where("s.external_session_id = ? AND l.content_digest = ? AND s.lineage_conflict = ? AND s.coverage_state = ? AND s.display_title = ? AND s.title_source = ?", session.ExternalSessionID, digest, session.LineageConflict, session.CoverageState, session.DisplayTitle, session.TitleSource).Count(&count).Error
-				if err != nil {
-					return err
+			if digests[session.ExternalSessionID] != "" {
+				candidateIDs = append(candidateIDs, session.ExternalSessionID)
+			}
+		}
+		existingBySession := make(map[string][]dshExistingSessionCheck, len(candidateIDs))
+		for start := 0; start < len(candidateIDs); start += providerDeleteBatchSize {
+			batchIDs := candidateIDs[start:min(start+providerDeleteBatchSize, len(candidateIDs))]
+			var existing []dshExistingSessionCheck
+			if err := database.Table("dsh_session_lineage AS l").
+				Select("s.external_session_id, l.content_digest, s.lineage_conflict, s.coverage_state, s.display_title, s.title_source").
+				Joins("JOIN dsh_sessions AS s ON s.id = l.session_id").
+				Where("s.external_session_id IN ?", batchIDs).
+				Scan(&existing).Error; err != nil {
+				return err
+			}
+			for _, row := range existing {
+				existingBySession[row.ExternalSessionID] = append(existingBySession[row.ExternalSessionID], row)
+			}
+		}
+		unchanged := make(map[string]bool, len(candidateIDs))
+		changedIDs := make([]string, 0, len(snapshot.Sessions))
+		for _, session := range snapshot.Sessions {
+			digest := digests[session.ExternalSessionID]
+			matched := false
+			if digest != "" {
+				for _, row := range existingBySession[session.ExternalSessionID] {
+					if row.ContentDigest == digest && row.LineageConflict == session.LineageConflict &&
+						row.CoverageState == session.CoverageState && row.DisplayTitle == session.DisplayTitle &&
+						row.TitleSource == session.TitleSource {
+						matched = true
+						break
+					}
 				}
-				unchanged[session.ExternalSessionID] = count > 0
+			}
+			if matched {
+				unchanged[session.ExternalSessionID] = true
+			} else {
+				changedIDs = append(changedIDs, session.ExternalSessionID)
 			}
 		}
 		// Keep indexed history when files are moved, unavailable or malformed.
-		for _, session := range snapshot.Sessions {
-			if unchanged[session.ExternalSessionID] {
-				continue
-			}
+		for start := 0; start < len(changedIDs); start += providerDeleteBatchSize {
+			batchIDs := changedIDs[start:min(start+providerDeleteBatchSize, len(changedIDs))]
 			for _, model := range []any{&dshUsageModel{}, &dshToolModel{}, &dshSessionModel{}} {
-				if err := database.Where("external_session_id = ?", session.ExternalSessionID).Delete(model).Error; err != nil {
+				if err := database.Where("external_session_id IN ?", batchIDs).Delete(model).Error; err != nil {
 					return err
 				}
 			}
@@ -130,18 +167,23 @@ func (repository *Repository) ReplaceDSHSnapshot(ctx context.Context, snapshot D
 		}).Error; err != nil {
 			return err
 		}
-		for _, source := range snapshot.Sources {
-			if err := database.Create(&cursorSourceModel{
-				Provider: source.Provider, SourceKey: source.SourceKey, SourceType: source.SourceType,
-				State: source.State, CoverageState: source.CoverageState, SchemaVersion: source.SchemaVersion,
-				CheckpointKind: source.CheckpointKind, CheckpointValue: source.CheckpointValue,
-				RowCount: source.RowCount, LastAttemptAtMS: source.LastAttemptAtMS,
-				LastSuccessAtMS: source.LastSuccessAtMS, FailureCode: source.FailureCode, UpdatedAtMS: source.UpdatedAtMS,
-			}).Error; err != nil {
+		if len(snapshot.Sources) > 0 {
+			sourceModels := make([]cursorSourceModel, 0, len(snapshot.Sources))
+			for _, source := range snapshot.Sources {
+				sourceModels = append(sourceModels, cursorSourceModel{
+					Provider: source.Provider, SourceKey: source.SourceKey, SourceType: source.SourceType,
+					State: source.State, CoverageState: source.CoverageState, SchemaVersion: source.SchemaVersion,
+					CheckpointKind: source.CheckpointKind, CheckpointValue: source.CheckpointValue,
+					RowCount: source.RowCount, LastAttemptAtMS: source.LastAttemptAtMS,
+					LastSuccessAtMS: source.LastSuccessAtMS, FailureCode: source.FailureCode, UpdatedAtMS: source.UpdatedAtMS,
+				})
+			}
+			if err := database.CreateInBatches(&sourceModels, providerInsertBatchSize).Error; err != nil {
 				return err
 			}
 		}
-		sessionIDs := make(map[string]int64, len(snapshot.Sessions))
+		sessionIDs := make(map[string]int64, len(changedIDs))
+		sessionModels := make([]dshSessionModel, 0, len(changedIDs))
 		for _, session := range snapshot.Sessions {
 			if unchanged[session.ExternalSessionID] {
 				continue
@@ -155,7 +197,7 @@ func (repository *Repository) ReplaceDSHSnapshot(ctx context.Context, snapshot D
 				value := string(encoded)
 				capsule = &value
 			}
-			model := dshSessionModel{Throughput: capsule,
+			sessionModels = append(sessionModels, dshSessionModel{Throughput: capsule,
 				Provider: "dsh", ExternalSessionID: session.ExternalSessionID,
 				DisplayTitle: session.DisplayTitle, TitleSource: session.TitleSource,
 				ProjectKey: session.ProjectKey, ProjectDisplayName: session.ProjectDisplayName,
@@ -163,12 +205,17 @@ func (repository *Repository) ReplaceDSHSnapshot(ctx context.Context, snapshot D
 				ModelKey: session.ModelKey, RequestCount: session.RequestCount,
 				ToolCallCount: session.ToolCallCount, LineageConflict: session.LineageConflict,
 				CoverageState: session.CoverageState, UpdatedAtMS: session.UpdatedAtMS,
-			}
-			if err := database.Create(&model).Error; err != nil {
+			})
+		}
+		if len(sessionModels) > 0 {
+			if err := database.CreateInBatches(&sessionModels, providerInsertBatchSize).Error; err != nil {
 				return err
 			}
-			sessionIDs[session.ExternalSessionID] = model.ID
+			for _, model := range sessionModels {
+				sessionIDs[model.ExternalSessionID] = model.ID
+			}
 		}
+		lineageModels := make([]dshLineageModel, 0, len(snapshot.Lineage))
 		for _, lineage := range snapshot.Lineage {
 			if unchanged[lineage.ExternalSessionID] {
 				continue
@@ -177,18 +224,22 @@ func (repository *Repository) ReplaceDSHSnapshot(ctx context.Context, snapshot D
 			if !ok {
 				return invalidRecord("dsh lineage session is missing")
 			}
-			if err := database.Create(&dshLineageModel{
+			lineageModels = append(lineageModels, dshLineageModel{
 				SessionID: sessionID, SourceKey: lineage.SourceKey, LineageKey: lineage.LineageKey,
 				ContentDigest: lineage.ContentDigest, ObservedAtMS: lineage.ObservedAtMS,
-			}).Error; err != nil {
+			})
+		}
+		if len(lineageModels) > 0 {
+			if err := database.CreateInBatches(&lineageModels, providerInsertBatchSize).Error; err != nil {
 				return err
 			}
 		}
+		usageModels := make([]dshUsageModel, 0, len(snapshot.UsageEvents))
 		for _, event := range snapshot.UsageEvents {
 			if unchanged[event.ExternalSessionID] {
 				continue
 			}
-			if err := database.Create(&dshUsageModel{
+			usageModels = append(usageModels, dshUsageModel{
 				ModelProvider: event.ModelProvider, CacheReadKnown: event.CacheReadKnown,
 				CacheWriteKnown: event.CacheWriteKnown, ReasoningKnown: event.ReasoningKnown, TotalKnown: event.TotalKnown,
 				StartedAtMS: event.StartedAtMS, EndedAtMS: event.EndedAtMS,
@@ -198,19 +249,26 @@ func (repository *Repository) ReplaceDSHSnapshot(ctx context.Context, snapshot D
 				ReasoningTokens: event.ReasoningTokens, TotalTokens: event.TotalTokens,
 				ReportedCostMicros: event.ReportedCostMicros, Provenance: "dsh_assistant_message",
 				UpdatedAtMS: event.UpdatedAtMS,
-			}).Error; err != nil {
+			})
+		}
+		if len(usageModels) > 0 {
+			if err := database.CreateInBatches(&usageModels, providerInsertBatchSize).Error; err != nil {
 				return err
 			}
 		}
+		toolModels := make([]dshToolModel, 0, len(snapshot.ToolEvents))
 		for _, event := range snapshot.ToolEvents {
 			if unchanged[event.ExternalSessionID] {
 				continue
 			}
-			if err := database.Create(&dshToolModel{
+			toolModels = append(toolModels, dshToolModel{
 				EventID: event.EventID, ExternalSessionID: event.ExternalSessionID, OccurredAtMS: event.OccurredAtMS,
 				ToolName: event.ToolName, Outcome: event.Outcome, Provenance: "dsh_updates",
 				UpdatedAtMS: event.UpdatedAtMS,
-			}).Error; err != nil {
+			})
+		}
+		if len(toolModels) > 0 {
+			if err := database.CreateInBatches(&toolModels, providerInsertBatchSize).Error; err != nil {
 				return err
 			}
 		}

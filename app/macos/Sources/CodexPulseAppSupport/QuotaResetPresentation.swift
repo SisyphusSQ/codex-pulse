@@ -50,19 +50,20 @@ public struct QuotaResetPresentation: Equatable, Sendable {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timeZone
 
-        let formatter = DateFormatter()
-        formatter.calendar = calendar
-        formatter.locale = localization.locale
-        formatter.timeZone = timeZone
         let sameYear = calendar.component(.year, from: resetDate)
             == calendar.component(.year, from: referenceDate)
-        formatter.dateFormat = if localization.language == .englishUS {
+        let dateFormat = if localization.language == .englishUS {
             sameYear ? "MMM d HH:mm" : "yyyy MMM d HH:mm"
         } else {
             sameYear ? "M月d日 HH:mm" : "yyyy年M月d日 HH:mm"
         }
-
-        let resetTimeText = formatter.string(from: resetDate)
+        let resetTimeText = FormatterPool.shared.formatDate(
+            resetDate,
+            format: dateFormat,
+            locale: localization.locale,
+            timeZone: timeZone,
+            gregorian: true
+        )
         guard !resetTimeText.isEmpty else {
             self.remainingText = Self.unavailableText
             self.resetTimeText = Self.unavailableText

@@ -15,13 +15,24 @@ public enum LifecycleEvent: String, Sendable {
     case applicationDidBecomeActive = "application_did_become_active"
 }
 
+public enum CoreClientCallContext {
+    @TaskLocal public static var unaryTimeout: Duration?
+}
+
 public actor CoreClient {
+    public static let defaultUnaryTimeout: Duration = .seconds(30)
+
     private let grpcClient: GRPCClient<HTTP2ClientTransport.Posix>
     private let service: Codexpulse_Core_V1_CoreService.Client<HTTP2ClientTransport.Posix>
     private let metadata: Metadata
+    private let defaultUnaryTimeout: Duration
     private var connectionTask: Task<Void, any Error>?
 
-    public init(socketPath: String, bearerToken: String) throws {
+    public init(
+        socketPath: String,
+        bearerToken: String,
+        defaultUnaryTimeout: Duration = CoreClient.defaultUnaryTimeout
+    ) throws {
         let transport = try HTTP2ClientTransport.Posix(
             target: .unixDomainSocket(path: socketPath),
             transportSecurity: .plaintext,
@@ -31,7 +42,21 @@ public actor CoreClient {
         self.grpcClient = grpcClient
         self.service = Codexpulse_Core_V1_CoreService.Client(wrapping: grpcClient)
         self.metadata = ["authorization": "Bearer \(bearerToken)"]
+        self.defaultUnaryTimeout = defaultUnaryTimeout
         self.connectionTask = Task { try await grpcClient.runConnections() }
+    }
+
+    public nonisolated static func unaryCallOptions(
+        timeout: Duration? = nil,
+        defaultTimeout: Duration = CoreClient.defaultUnaryTimeout
+    ) -> CallOptions {
+        var options = CallOptions.defaults
+        options.timeout = timeout ?? CoreClientCallContext.unaryTimeout ?? defaultTimeout
+        return options
+    }
+
+    private func unaryOptions(timeout: Duration? = nil) -> CallOptions {
+        Self.unaryCallOptions(timeout: timeout, defaultTimeout: defaultUnaryTimeout)
     }
 
     public func handshake(
@@ -46,8 +71,9 @@ public actor CoreClient {
         let request = requestBuilder
         let service = service
         let metadata = metadata
+        let options = unaryOptions()
         let response = try await retryPolicy.execute {
-            try await service.handshake(request, metadata: metadata)
+            try await service.handshake(request, metadata: metadata, options: options)
         }
         try CodexPulseTransportContract.validateHandshake(response)
         return response
@@ -58,25 +84,26 @@ public actor CoreClient {
     ) async throws -> Codexpulse_Core_V1_BootstrapResponse {
         let service = service
         let metadata = metadata
+        let options = unaryOptions()
         return try await retryPolicy.execute {
-            try await service.bootstrap(Codexpulse_Core_V1_BootstrapRequest(), metadata: metadata)
+            try await service.bootstrap(
+                Codexpulse_Core_V1_BootstrapRequest(),
+                metadata: metadata,
+                options: options
+            )
         }
     }
 
     public func accountSnapshot(
-		_ request: Codexpulse_Core_V1_AccountSnapshotRequest,
+        _ request: Codexpulse_Core_V1_AccountSnapshotRequest,
         retryPolicy: ReadRetryPolicy = .none
     ) async throws -> Codexpulse_Core_V1_AccountSnapshotResponse {
         let service = service
         let metadata = metadata
-        let options: CallOptions = {
-            var options = CallOptions.defaults
-            options.timeout = .seconds(5)
-            return options
-        }()
+        let options = unaryOptions(timeout: .seconds(5))
         return try await retryPolicy.execute {
             try await service.accountSnapshot(
-				request,
+                request,
                 metadata: metadata,
                 options: options
             )
@@ -89,8 +116,13 @@ public actor CoreClient {
     ) async throws -> Codexpulse_Core_V1_CodexSubscriptionAccountsResponse {
         let service = service
         let metadata = metadata
+        let options = unaryOptions()
         return try await retryPolicy.execute {
-            try await service.listCodexSubscriptionAccounts(request, metadata: metadata)
+            try await service.listCodexSubscriptionAccounts(
+                request,
+                metadata: metadata,
+                options: options
+            )
         }
     }
 
@@ -100,8 +132,13 @@ public actor CoreClient {
     ) async throws -> Codexpulse_Core_V1_CodexAccountQuotasResponse {
         let service = service
         let metadata = metadata
+        let options = unaryOptions()
         return try await retryPolicy.execute {
-            try await service.listCodexAccountQuotas(request, metadata: metadata)
+            try await service.listCodexAccountQuotas(
+                request,
+                metadata: metadata,
+                options: options
+            )
         }
     }
 
@@ -110,50 +147,79 @@ public actor CoreClient {
     {
         try await service.clearCodexAccountQuotaHistory(
             Codexpulse_Core_V1_ClearCodexAccountQuotaHistoryRequest(),
-            metadata: metadata
+            metadata: metadata,
+            options: unaryOptions()
         )
     }
 
     public func createCodexSubscriptionAccount(
         _ request: Codexpulse_Core_V1_CreateCodexSubscriptionAccountRequest
     ) async throws -> Codexpulse_Core_V1_CodexSubscriptionMutationReceipt {
-        try await service.createCodexSubscriptionAccount(request, metadata: metadata)
+        try await service.createCodexSubscriptionAccount(
+            request,
+            metadata: metadata,
+            options: unaryOptions()
+        )
     }
 
     public func updateCodexSubscriptionAccount(
         _ request: Codexpulse_Core_V1_UpdateCodexSubscriptionAccountRequest
     ) async throws -> Codexpulse_Core_V1_CodexSubscriptionMutationReceipt {
-        try await service.updateCodexSubscriptionAccount(request, metadata: metadata)
+        try await service.updateCodexSubscriptionAccount(
+            request,
+            metadata: metadata,
+            options: unaryOptions()
+        )
     }
 
     public func deleteCodexSubscriptionAccount(
         _ request: Codexpulse_Core_V1_DeleteCodexSubscriptionAccountRequest
     ) async throws -> Codexpulse_Core_V1_CodexSubscriptionMutationReceipt {
-        try await service.deleteCodexSubscriptionAccount(request, metadata: metadata)
+        try await service.deleteCodexSubscriptionAccount(
+            request,
+            metadata: metadata,
+            options: unaryOptions()
+        )
     }
 
     public func linkCodexSubscriptionAccount(
         _ request: Codexpulse_Core_V1_LinkCodexSubscriptionAccountRequest
     ) async throws -> Codexpulse_Core_V1_CodexSubscriptionMutationReceipt {
-        try await service.linkCodexSubscriptionAccount(request, metadata: metadata)
+        try await service.linkCodexSubscriptionAccount(
+            request,
+            metadata: metadata,
+            options: unaryOptions()
+        )
     }
 
     public func unlinkCodexSubscriptionAccount(
         _ request: Codexpulse_Core_V1_UnlinkCodexSubscriptionAccountRequest
     ) async throws -> Codexpulse_Core_V1_CodexSubscriptionMutationReceipt {
-        try await service.unlinkCodexSubscriptionAccount(request, metadata: metadata)
+        try await service.unlinkCodexSubscriptionAccount(
+            request,
+            metadata: metadata,
+            options: unaryOptions()
+        )
     }
 
     public func linkLegacyQuotaHistory(
         _ request: Codexpulse_Core_V1_LinkLegacyQuotaHistoryRequest
     ) async throws -> Codexpulse_Core_V1_CodexSubscriptionMutationReceipt {
-        try await service.linkLegacyQuotaHistory(request, metadata: metadata)
+        try await service.linkLegacyQuotaHistory(
+            request,
+            metadata: metadata,
+            options: unaryOptions()
+        )
     }
 
     public func unlinkLegacyQuotaHistory(
         _ request: Codexpulse_Core_V1_UnlinkLegacyQuotaHistoryRequest
     ) async throws -> Codexpulse_Core_V1_CodexSubscriptionMutationReceipt {
-        try await service.unlinkLegacyQuotaHistory(request, metadata: metadata)
+        try await service.unlinkLegacyQuotaHistory(
+            request,
+            metadata: metadata,
+            options: unaryOptions()
+        )
     }
 
     public func usageCost(
@@ -162,8 +228,9 @@ public actor CoreClient {
     ) async throws -> Codexpulse_Core_V1_UsageCostResponse {
         let service = service
         let metadata = metadata
+        let options = unaryOptions()
         return try await retryPolicy.execute {
-            try await service.usageCost(request, metadata: metadata)
+            try await service.usageCost(request, metadata: metadata, options: options)
         }
     }
 
@@ -173,8 +240,9 @@ public actor CoreClient {
     ) async throws -> Codexpulse_Core_V1_DashboardSummaryResponse {
         let service = service
         let metadata = metadata
+        let options = unaryOptions()
         return try await retryPolicy.execute {
-            try await service.dashboardSummary(request, metadata: metadata)
+            try await service.dashboardSummary(request, metadata: metadata, options: options)
         }
     }
 
@@ -184,21 +252,24 @@ public actor CoreClient {
     ) async throws -> Codexpulse_Core_V1_InvocationUsageResponse {
         let service = service
         let metadata = metadata
+        let options = unaryOptions()
         return try await retryPolicy.execute {
-            try await service.invocationUsage(request, metadata: metadata)
+            try await service.invocationUsage(request, metadata: metadata, options: options)
         }
     }
 
     public func pricingCatalogCurrent(
-		_ request: Codexpulse_Core_V1_PricingCatalogCurrentRequest,
+        _ request: Codexpulse_Core_V1_PricingCatalogCurrentRequest,
         retryPolicy: ReadRetryPolicy = .transportDefault
     ) async throws -> Codexpulse_Core_V1_PricingCatalogCurrentResponse {
         let service = service
         let metadata = metadata
+        let options = unaryOptions()
         return try await retryPolicy.execute {
             try await service.pricingCatalogCurrent(
-				request,
-                metadata: metadata
+                request,
+                metadata: metadata,
+                options: options
             )
         }
     }
@@ -209,8 +280,9 @@ public actor CoreClient {
     ) async throws -> Codexpulse_Core_V1_QuotaCurrentResponse {
         let service = service
         let metadata = metadata
+        let options = unaryOptions()
         return try await retryPolicy.execute {
-            try await service.quotaCurrent(request, metadata: metadata)
+            try await service.quotaCurrent(request, metadata: metadata, options: options)
         }
     }
 
@@ -220,8 +292,9 @@ public actor CoreClient {
     ) async throws -> Codexpulse_Core_V1_APISubscriptionsCurrentResponse {
         let service = service
         let metadata = metadata
+        let options = unaryOptions()
         return try await retryPolicy.execute {
-            try await service.apiSubscriptionsCurrent(request, metadata: metadata)
+            try await service.apiSubscriptionsCurrent(request, metadata: metadata, options: options)
         }
     }
 
@@ -231,15 +304,20 @@ public actor CoreClient {
     ) async throws -> Codexpulse_Core_V1_APICredentialStatusResponse {
         let service = service
         let metadata = metadata
+        let options = unaryOptions()
         return try await retryPolicy.execute {
-            try await service.apiCredentialStatus(request, metadata: metadata)
+            try await service.apiCredentialStatus(request, metadata: metadata, options: options)
         }
     }
 
     public func updateAPICredential(
         _ request: Codexpulse_Core_V1_UpdateAPICredentialRequest
     ) async throws -> Codexpulse_Core_V1_APICredentialStatusResponse {
-        try await service.updateAPICredential(request, metadata: metadata)
+        try await service.updateAPICredential(
+            request,
+            metadata: metadata,
+            options: unaryOptions()
+        )
     }
 
     public func quotaPace(
@@ -248,27 +326,40 @@ public actor CoreClient {
     ) async throws -> Codexpulse_Core_V1_QuotaPaceResponse {
         let service = service
         let metadata = metadata
+        let options = unaryOptions()
         return try await retryPolicy.execute {
-            try await service.quotaPace(request, metadata: metadata)
+            try await service.quotaPace(request, metadata: metadata, options: options)
         }
     }
 
     public func requestQuotaRefresh(
         _ request: Codexpulse_Core_V1_QuotaRefreshRequest
     ) async throws -> Codexpulse_Core_V1_QuotaRefreshReceipt {
-        try await service.requestQuotaRefresh(request, metadata: metadata)
+        try await service.requestQuotaRefresh(
+            request,
+            metadata: metadata,
+            options: unaryOptions()
+        )
     }
 
     public func requestProviderRefresh(
         _ request: Codexpulse_Core_V1_ProviderRefreshRequest
     ) async throws -> Codexpulse_Core_V1_ProviderRefreshReceipt {
-        try await service.requestProviderRefresh(request, metadata: metadata)
+        try await service.requestProviderRefresh(
+            request,
+            metadata: metadata,
+            options: unaryOptions()
+        )
     }
 
     public func runRuntimeAction(
         _ request: Codexpulse_Core_V1_RuntimeActionRequest
     ) async throws -> Codexpulse_Core_V1_RuntimeActionReceipt {
-        try await service.runRuntimeAction(request, metadata: metadata)
+        try await service.runRuntimeAction(
+            request,
+            metadata: metadata,
+            options: unaryOptions()
+        )
     }
 
     public func listSessions(
@@ -277,8 +368,9 @@ public actor CoreClient {
     ) async throws -> Codexpulse_Core_V1_SessionListResponse {
         let service = service
         let metadata = metadata
+        let options = unaryOptions()
         return try await retryPolicy.execute {
-            try await service.listSessions(request, metadata: metadata)
+            try await service.listSessions(request, metadata: metadata, options: options)
         }
     }
 
@@ -288,8 +380,9 @@ public actor CoreClient {
     ) async throws -> Codexpulse_Core_V1_SessionDetailResponse {
         let service = service
         let metadata = metadata
+        let options = unaryOptions()
         return try await retryPolicy.execute {
-            try await service.sessionDetail(request, metadata: metadata)
+            try await service.sessionDetail(request, metadata: metadata, options: options)
         }
     }
 
@@ -299,8 +392,9 @@ public actor CoreClient {
     ) async throws -> Codexpulse_Core_V1_ProjectListResponse {
         let service = service
         let metadata = metadata
+        let options = unaryOptions()
         return try await retryPolicy.execute {
-            try await service.listProjects(request, metadata: metadata)
+            try await service.listProjects(request, metadata: metadata, options: options)
         }
     }
 
@@ -310,8 +404,9 @@ public actor CoreClient {
     ) async throws -> Codexpulse_Core_V1_ProjectDetailResponse {
         let service = service
         let metadata = metadata
+        let options = unaryOptions()
         return try await retryPolicy.execute {
-            try await service.projectDetail(request, metadata: metadata)
+            try await service.projectDetail(request, metadata: metadata, options: options)
         }
     }
 
@@ -321,8 +416,9 @@ public actor CoreClient {
     ) async throws -> Codexpulse_Core_V1_SourceListResponse {
         let service = service
         let metadata = metadata
+        let options = unaryOptions()
         return try await retryPolicy.execute {
-            try await service.listSources(request, metadata: metadata)
+            try await service.listSources(request, metadata: metadata, options: options)
         }
     }
 
@@ -332,8 +428,9 @@ public actor CoreClient {
     ) async throws -> Codexpulse_Core_V1_SourceDetailResponse {
         let service = service
         let metadata = metadata
+        let options = unaryOptions()
         return try await retryPolicy.execute {
-            try await service.source(request, metadata: metadata)
+            try await service.source(request, metadata: metadata, options: options)
         }
     }
 
@@ -343,8 +440,9 @@ public actor CoreClient {
     ) async throws -> Codexpulse_Core_V1_JobListResponse {
         let service = service
         let metadata = metadata
+        let options = unaryOptions()
         return try await retryPolicy.execute {
-            try await service.listJobs(request, metadata: metadata)
+            try await service.listJobs(request, metadata: metadata, options: options)
         }
     }
 
@@ -354,8 +452,9 @@ public actor CoreClient {
     ) async throws -> Codexpulse_Core_V1_JobDetailResponse {
         let service = service
         let metadata = metadata
+        let options = unaryOptions()
         return try await retryPolicy.execute {
-            try await service.job(request, metadata: metadata)
+            try await service.job(request, metadata: metadata, options: options)
         }
     }
 
@@ -365,8 +464,9 @@ public actor CoreClient {
     ) async throws -> Codexpulse_Core_V1_HealthListResponse {
         let service = service
         let metadata = metadata
+        let options = unaryOptions()
         return try await retryPolicy.execute {
-            try await service.listHealth(request, metadata: metadata)
+            try await service.listHealth(request, metadata: metadata, options: options)
         }
     }
 
@@ -376,8 +476,9 @@ public actor CoreClient {
     ) async throws -> Codexpulse_Core_V1_HealthDetailResponse {
         let service = service
         let metadata = metadata
+        let options = unaryOptions()
         return try await retryPolicy.execute {
-            try await service.health(request, metadata: metadata)
+            try await service.health(request, metadata: metadata, options: options)
         }
     }
 
@@ -386,10 +487,12 @@ public actor CoreClient {
     ) async throws -> Codexpulse_Core_V1_HealthProjectionResponse {
         let service = service
         let metadata = metadata
+        let options = unaryOptions()
         return try await retryPolicy.execute {
             try await service.healthProjection(
                 Codexpulse_Core_V1_HealthProjectionRequest(),
-                metadata: metadata
+                metadata: metadata,
+                options: options
             )
         }
     }
@@ -400,8 +503,9 @@ public actor CoreClient {
     ) async throws -> Codexpulse_Core_V1_DataHealthResponse {
         let service = service
         let metadata = metadata
+        let options = unaryOptions()
         return try await retryPolicy.execute {
-            try await service.dataHealth(request, metadata: metadata)
+            try await service.dataHealth(request, metadata: metadata, options: options)
         }
     }
 
@@ -410,8 +514,13 @@ public actor CoreClient {
     ) async throws -> Codexpulse_Core_V1_ReportingStatusResponse {
         let service = service
         let metadata = metadata
+        let options = unaryOptions()
         return try await retryPolicy.execute {
-            try await service.reportingStatus(Codexpulse_Core_V1_Empty(), metadata: metadata)
+            try await service.reportingStatus(
+                Codexpulse_Core_V1_Empty(),
+                metadata: metadata,
+                options: options
+            )
         }
     }
 
@@ -420,22 +529,37 @@ public actor CoreClient {
     public func pairReporting(
         _ request: Codexpulse_Core_V1_PairReportingRequest
     ) async throws -> Codexpulse_Core_V1_ReportingStatusResponse {
-        var options = CallOptions.defaults
-        options.timeout = .seconds(20)
-        return try await service.pairReporting(request, metadata: metadata, options: options)
+        try await service.pairReporting(
+            request,
+            metadata: metadata,
+            options: unaryOptions(timeout: .seconds(20))
+        )
     }
 
     public func configureReporting(
         _ request: Codexpulse_Core_V1_ConfigureReportingRequest
     ) async throws -> Codexpulse_Core_V1_ReportingStatusResponse {
-        try await service.configureReporting(request, metadata: metadata)
+        try await service.configureReporting(
+            request,
+            metadata: metadata,
+            options: unaryOptions()
+        )
     }
 
     public func syncReportingNow() async throws -> Codexpulse_Core_V1_ReportingStatusResponse {
-        try await service.syncReportingNow(Codexpulse_Core_V1_Empty(), metadata: metadata)
+        try await service.syncReportingNow(
+            Codexpulse_Core_V1_Empty(),
+            metadata: metadata,
+            options: unaryOptions()
+        )
     }
+
     public func fullSyncReporting() async throws -> Codexpulse_Core_V1_ReportingStatusResponse {
-        try await service.fullSyncReporting(Codexpulse_Core_V1_Empty(), metadata: metadata)
+        try await service.fullSyncReporting(
+            Codexpulse_Core_V1_Empty(),
+            metadata: metadata,
+            options: unaryOptions()
+        )
     }
 
     public func settings(
@@ -443,15 +567,24 @@ public actor CoreClient {
     ) async throws -> Codexpulse_Core_V1_SettingsResponse {
         let service = service
         let metadata = metadata
+        let options = unaryOptions()
         return try await retryPolicy.execute {
-            try await service.settings(Codexpulse_Core_V1_SettingsRequest(), metadata: metadata)
+            try await service.settings(
+                Codexpulse_Core_V1_SettingsRequest(),
+                metadata: metadata,
+                options: options
+            )
         }
     }
 
     public func updateSettings(
         _ request: Codexpulse_Core_V1_UpdateSettingsRequest
     ) async throws -> Codexpulse_Core_V1_SettingsUpdateReceipt {
-        try await service.updateSettings(request, metadata: metadata)
+        try await service.updateSettings(
+            request,
+            metadata: metadata,
+            options: unaryOptions()
+        )
     }
 
     public func notifyLifecycle(
@@ -459,7 +592,11 @@ public actor CoreClient {
     ) async throws -> Codexpulse_Core_V1_LifecycleNotificationReceipt {
         var request = Codexpulse_Core_V1_LifecycleNotificationRequest()
         request.event = event.rawValue
-        return try await service.notifyLifecycle(request, metadata: metadata)
+        return try await service.notifyLifecycle(
+            request,
+            metadata: metadata,
+            options: unaryOptions()
+        )
     }
 
     public func migrationRecoveryState(
@@ -467,10 +604,12 @@ public actor CoreClient {
     ) async throws -> Codexpulse_Core_V1_MigrationRecoverySnapshot {
         let service = service
         let metadata = metadata
+        let options = unaryOptions()
         return try await retryPolicy.execute {
             try await service.migrationRecoveryState(
                 Codexpulse_Core_V1_MigrationRecoveryStateRequest(),
-                metadata: metadata
+                metadata: metadata,
+                options: options
             )
         }
     }
@@ -478,7 +617,8 @@ public actor CoreClient {
     public func migrationRecoveryRetry() async throws -> Codexpulse_Core_V1_MigrationRecoveryReceipt {
         try await service.migrationRecoveryRetry(
             Codexpulse_Core_V1_MigrationRecoveryRetryRequest(),
-            metadata: metadata
+            metadata: metadata,
+            options: unaryOptions()
         )
     }
 
@@ -503,9 +643,11 @@ public actor CoreClient {
     public func shutdown(reason: String = "client_exit") async throws {
         var request = Codexpulse_Core_V1_ShutdownRequest()
         request.reason = reason
-        var options = CallOptions.defaults
-        options.timeout = .seconds(5)
-        let response = try await service.shutdown(request, metadata: metadata, options: options)
+        let response = try await service.shutdown(
+            request,
+            metadata: metadata,
+            options: unaryOptions(timeout: .seconds(5))
+        )
         guard response.accepted else { throw CoreClientError.shutdownRejected }
         grpcClient.beginGracefulShutdown()
         if let connectionTask {

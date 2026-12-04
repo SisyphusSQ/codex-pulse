@@ -30,11 +30,28 @@ type SnapshotWriter interface {
 }
 
 type Collector struct {
-	writer         SnapshotWriter
-	config         Config
-	mu             sync.Mutex
-	last           time.Time
-	updatesCursors map[string]updatesFileCursor
+	writer          SnapshotWriter
+	config          Config
+	mu              sync.Mutex
+	last            time.Time
+	updatesCursors  map[string]updatesFileCursor
+	summaryCache    map[string]summaryFileCache
+	hasCommitted    bool
+	lastClean       bool
+	lastFingerprint string
+}
+
+type summaryFileCache struct {
+	size      int64
+	modNano   int64
+	identity  string
+	sessionID string
+	created   int64
+	updated   int64
+	title     string
+	project   string
+	model     string
+	digest    string
 }
 
 type updatesFileCursor struct {
@@ -58,7 +75,12 @@ func NewCollector(writer SnapshotWriter, config Config) (*Collector, error) {
 	if config.MinimumRefresh < 0 {
 		return nil, ErrCollector
 	}
-	return &Collector{writer: writer, config: config, updatesCursors: map[string]updatesFileCursor{}}, nil
+	return &Collector{
+		writer:         writer,
+		config:         config,
+		updatesCursors: map[string]updatesFileCursor{},
+		summaryCache:   map[string]summaryFileCache{},
+	}, nil
 }
 
 func (collector *Collector) Refresh(ctx context.Context) error {
@@ -76,65 +98,164 @@ func (collector *Collector) RefreshIfDue(ctx context.Context) (bool, error) {
 	if !collector.last.IsZero() && now.Sub(collector.last) < collector.config.MinimumRefresh {
 		return false, nil
 	}
-	snapshot, cursors := collectGrokHome(ctx, collector.config, collector.updatesCursors, now.UnixMilli())
+	snapshot, cursors, summaries, fingerprint, clean := collectGrokHome(
+		ctx,
+		collector.config,
+		collector.updatesCursors,
+		collector.summaryCache,
+		now.UnixMilli(),
+	)
 	if err := ctx.Err(); err != nil {
 		return true, err
 	}
+	if collector.hasCommitted && collector.lastClean && clean && fingerprint == collector.lastFingerprint {
+		collector.updatesCursors = cursors
+		collector.summaryCache = summaries
+		collector.last = now
+		return false, nil
+	}
+	snapshot.finalize()
 	if err := providercontrol.WriteWithCommit(ctx, func() error {
-		return collector.writer.ReplaceGrokSnapshot(ctx, snapshot)
+		return collector.writer.ReplaceGrokSnapshot(ctx, snapshot.GrokSnapshot)
 	}); err != nil {
+		collector.lastClean = false
 		if errors.Is(err, store.ErrGrokSourceUnavailable) {
 			collector.last = now
 		}
 		return true, fmt.Errorf("%w: persist snapshot: %w", ErrCollector, err)
 	}
 	collector.updatesCursors = cursors
+	collector.summaryCache = summaries
+	collector.hasCommitted = true
+	collector.lastClean = clean
+	collector.lastFingerprint = fingerprint
 	collector.last = now
 	return true, nil
 }
 
 type collectedSnapshot struct {
 	store.GrokSnapshot
-	sessions map[string]*store.GrokSession
-	lineage  map[string]store.GrokSessionLineage
-	usage    map[string]store.GrokUsageEvent
-	tools    map[string]store.GrokToolEvent
+	sessions       map[string]*store.GrokSession
+	lineage        map[string]store.GrokSessionLineage
+	usage          map[string]store.GrokUsageEvent
+	tools          map[string]store.GrokToolEvent
+	usageBySession map[string]map[string]store.GrokUsageEvent
+	toolsBySession map[string]map[string]store.GrokToolEvent
+}
+
+func (snapshot *collectedSnapshot) putUsage(event store.GrokUsageEvent) {
+	snapshot.usage[event.EventID] = event
+	bucket := snapshot.usageBySession[event.ExternalSessionID]
+	if bucket == nil {
+		bucket = make(map[string]store.GrokUsageEvent)
+		snapshot.usageBySession[event.ExternalSessionID] = bucket
+	}
+	bucket[event.EventID] = event
+}
+
+func (snapshot *collectedSnapshot) putTool(event store.GrokToolEvent) {
+	snapshot.tools[event.EventID] = event
+	bucket := snapshot.toolsBySession[event.ExternalSessionID]
+	if bucket == nil {
+		bucket = make(map[string]store.GrokToolEvent)
+		snapshot.toolsBySession[event.ExternalSessionID] = bucket
+	}
+	bucket[event.EventID] = event
 }
 
 func collectGrokHome(
 	ctx context.Context,
 	config Config,
 	previous map[string]updatesFileCursor,
+	previousSummaries map[string]summaryFileCache,
 	atMS int64,
-) (store.GrokSnapshot, map[string]updatesFileCursor) {
+) (collectedSnapshot, map[string]updatesFileCursor, map[string]summaryFileCache, string, bool) {
 	snapshot := collectedSnapshot{
-		GrokSnapshot: store.GrokSnapshot{Generation: atMS, CollectedAtMS: atMS},
-		sessions:     make(map[string]*store.GrokSession),
-		lineage:      make(map[string]store.GrokSessionLineage),
-		usage:        make(map[string]store.GrokUsageEvent),
-		tools:        make(map[string]store.GrokToolEvent),
+		GrokSnapshot:   store.GrokSnapshot{Generation: atMS, CollectedAtMS: atMS},
+		sessions:       make(map[string]*store.GrokSession),
+		lineage:        make(map[string]store.GrokSessionLineage),
+		usage:          make(map[string]store.GrokUsageEvent),
+		tools:          make(map[string]store.GrokToolEvent),
+		usageBySession: make(map[string]map[string]store.GrokUsageEvent),
+		toolsBySession: make(map[string]map[string]store.GrokToolEvent),
 	}
-	summaryState := scanSummaries(ctx, config.SessionsRoot, &snapshot, atMS)
-	updatesState, cursors := scanUpdates(ctx, config.SessionsRoot, previous, &snapshot, atMS)
+	summaryState, summaries, summaryClean := scanSummaries(ctx, config.SessionsRoot, previousSummaries, &snapshot, atMS)
+	updatesState, cursors, updatesClean := scanUpdates(ctx, config.SessionsRoot, previous, &snapshot, atMS)
 	snapshot.Sources = []store.CursorSourceStatus{
 		summaryState,
 		updatesState,
 		notConfiguredSource(SourceSessionSearch, "sqlite_fts", atMS),
 	}
-	snapshot.finalize()
-	return snapshot.GrokSnapshot, cursors
+	fingerprint := buildGrokInputFingerprint(summaryState.State, updatesState.State, summaries, cursors)
+	return snapshot, cursors, summaries, fingerprint, summaryClean && updatesClean
 }
 
-func scanSummaries(ctx context.Context, root string, snapshot *collectedSnapshot, atMS int64) store.CursorSourceStatus {
+func buildGrokInputFingerprint(
+	summaryState, updatesState string,
+	summaries map[string]summaryFileCache,
+	cursors map[string]updatesFileCursor,
+) string {
+	var b strings.Builder
+	b.WriteString("s=")
+	b.WriteString(summaryState)
+	b.WriteString(";u=")
+	b.WriteString(updatesState)
+	b.WriteByte('|')
+	sKeys := make([]string, 0, len(summaries))
+	for k := range summaries {
+		sKeys = append(sKeys, k)
+	}
+	sort.Strings(sKeys)
+	for _, k := range sKeys {
+		entry := summaries[k]
+		b.WriteString(k)
+		b.WriteByte(':')
+		b.WriteString(entry.identity)
+		b.WriteByte(':')
+		b.WriteString(strconv.FormatInt(entry.size, 10))
+		b.WriteByte(':')
+		b.WriteString(strconv.FormatInt(entry.modNano, 10))
+		b.WriteByte(';')
+	}
+	b.WriteByte('|')
+	uKeys := make([]string, 0, len(cursors))
+	for k := range cursors {
+		uKeys = append(uKeys, k)
+	}
+	sort.Strings(uKeys)
+	for _, k := range uKeys {
+		entry := cursors[k]
+		b.WriteString(k)
+		b.WriteByte(':')
+		b.WriteString(entry.identity)
+		b.WriteByte(':')
+		b.WriteString(strconv.FormatInt(entry.size, 10))
+		b.WriteByte(':')
+		b.WriteString(strconv.FormatInt(entry.modNano, 10))
+		b.WriteByte(':')
+		b.WriteString(strconv.FormatInt(entry.offset, 10))
+		b.WriteByte(';')
+	}
+	return digestString(b.String())
+}
+
+func scanSummaries(
+	ctx context.Context,
+	root string,
+	previous map[string]summaryFileCache,
+	snapshot *collectedSnapshot,
+	atMS int64,
+) (store.CursorSourceStatus, map[string]summaryFileCache, bool) {
 	status := store.CursorSourceStatus{
 		Provider: "grok", SourceKey: SourceSummary, SourceType: "filesystem_scan",
 		State: "unavailable", CoverageState: "unknown", CheckpointKind: "filesystem_scan",
 		LastAttemptAtMS: atMS, UpdatedAtMS: atMS,
 	}
+	summaries := make(map[string]summaryFileCache)
 	source, err := platformfs.OpenSourceRoot(root)
 	if err != nil {
 		status.FailureCode = pointerString(filesystemFailure(err))
-		return status
+		return status, summaries, errors.Is(err, os.ErrNotExist)
 	}
 	defer source.Close()
 	count := 0
@@ -159,9 +280,13 @@ func scanSummaries(ctx context.Context, root string, snapshot *collectedSnapshot
 		if entry.Name() != "summary.json" {
 			return nil
 		}
-		accepted, err := mergeSummary(source, path, snapshot, atMS)
+		key := filepath.Join(root, filepath.FromSlash(path))
+		accepted, cached, hasCache, err := mergeSummary(source, path, previous[key], snapshot, atMS)
 		if err != nil {
 			readFailure = err
+		}
+		if hasCache {
+			summaries[key] = cached
 		}
 		if accepted {
 			count++
@@ -176,18 +301,18 @@ func scanSummaries(ctx context.Context, root string, snapshot *collectedSnapshot
 		status.FailureCode = pointerString("read_failed")
 		status.State = "partial"
 		status.CoverageState = "partial"
-		return status
+		return status, summaries, false
 	}
 	if count == 0 {
 		status.State = "available"
 		status.CoverageState = "unknown"
 		status.LastSuccessAtMS = &atMS
-		return status
+		return status, summaries, walkErr == nil
 	}
 	status.State = "available"
 	status.CoverageState = "exact"
 	status.LastSuccessAtMS = &atMS
-	return status
+	return status, summaries, walkErr == nil
 }
 
 type grokSummaryFile struct {
@@ -203,30 +328,67 @@ type grokSummaryFile struct {
 	} `json:"info"`
 }
 
-func mergeSummary(root platformfs.SourceRoot, path string, snapshot *collectedSnapshot, atMS int64) (bool, error) {
+func applySummaryCache(entry summaryFileCache, snapshot *collectedSnapshot, atMS int64) {
+	created, updated := entry.created, entry.updated
+	if updated == 0 {
+		created, updated = atMS, atMS
+	}
+	session := snapshot.session(entry.sessionID, created, updated)
+	if entry.title != "" {
+		session.DisplayTitle = entry.title
+		session.TitleSource = "grok_summary"
+	}
+	setSessionProject(session, entry.project)
+	if entry.model != "" {
+		model := entry.model
+		session.ModelKey = &model
+	}
+	snapshot.lineage[entry.sessionID+":"+SourceSummary] = store.GrokSessionLineage{
+		ExternalSessionID: entry.sessionID, SourceKey: SourceSummary,
+		LineageKey: entry.digest, ContentDigest: entry.digest, ObservedAtMS: atMS,
+	}
+}
+
+func mergeSummary(
+	root platformfs.SourceRoot,
+	path string,
+	previous summaryFileCache,
+	snapshot *collectedSnapshot,
+	atMS int64,
+) (bool, summaryFileCache, bool, error) {
 	file, err := root.Open(path)
 	if err != nil {
-		return false, err
+		return false, summaryFileCache{}, false, err
 	}
 	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return false, summaryFileCache{}, false, err
+	}
+	identity, hasIdentity := fileIdentity(file, info)
+	if hasIdentity && previous.identity != "" && previous.identity == identity &&
+		previous.size == info.Size() && previous.modNano == info.ModTime().UnixNano() && previous.sessionID != "" {
+		applySummaryCache(previous, snapshot, atMS)
+		return true, previous, true, nil
+	}
 	const maxSummaryBytes = 1 << 20
 	content, err := io.ReadAll(io.LimitReader(file, maxSummaryBytes+1))
 	if err != nil {
-		return false, err
+		return false, summaryFileCache{}, false, err
 	}
 	if len(content) > maxSummaryBytes {
-		return false, ErrCollector
+		return false, summaryFileCache{}, false, ErrCollector
 	}
 	var summary grokSummaryFile
 	if err := json.Unmarshal(content, &summary); err != nil {
-		return false, ErrCollector
+		return false, summaryFileCache{}, false, ErrCollector
 	}
 	sessionID := normalizeID(summary.Info.ID)
 	if sessionID == "" {
 		sessionID = normalizeID(filepath.Base(filepath.Dir(path)))
 	}
 	if sessionID == "" {
-		return false, ErrCollector
+		return false, summaryFileCache{}, false, ErrCollector
 	}
 	created := parseTimestamp(summary.CreatedAt)
 	updated := parseTimestamp(summary.LastActiveAt)
@@ -236,28 +398,24 @@ func mergeSummary(root platformfs.SourceRoot, path string, snapshot *collectedSn
 	if created == 0 {
 		created = updated
 	}
-	if updated == 0 {
-		created, updated = atMS, atMS
-	}
-	session := snapshot.session(sessionID, created, updated)
-	if title := normalizeTitle(summary.GeneratedTitle); title != "" {
-		session.DisplayTitle = title
-		session.TitleSource = "grok_summary"
-	}
 	projectPath := strings.TrimSpace(summary.GitRootDir)
 	if projectPath == "" {
 		projectPath = strings.TrimSpace(summary.Info.CWD)
 	}
-	setSessionProject(session, projectPath)
-	if model := normalizeLabel(summary.CurrentModelID); model != "" {
-		session.ModelKey = &model
+	entry := summaryFileCache{
+		size:      info.Size(),
+		modNano:   info.ModTime().UnixNano(),
+		identity:  identity,
+		sessionID: sessionID,
+		created:   created,
+		updated:   updated,
+		title:     normalizeTitle(summary.GeneratedTitle),
+		project:   projectPath,
+		model:     normalizeLabel(summary.CurrentModelID),
+		digest:    digestBytes(content),
 	}
-	digest := digestBytes(content)
-	snapshot.lineage[sessionID+":"+SourceSummary] = store.GrokSessionLineage{
-		ExternalSessionID: sessionID, SourceKey: SourceSummary,
-		LineageKey: digest, ContentDigest: digest, ObservedAtMS: atMS,
-	}
-	return true, nil
+	applySummaryCache(entry, snapshot, atMS)
+	return true, entry, true, nil
 }
 
 func scanUpdates(
@@ -266,7 +424,7 @@ func scanUpdates(
 	previous map[string]updatesFileCursor,
 	snapshot *collectedSnapshot,
 	atMS int64,
-) (store.CursorSourceStatus, map[string]updatesFileCursor) {
+) (store.CursorSourceStatus, map[string]updatesFileCursor, bool) {
 	status := store.CursorSourceStatus{
 		Provider: "grok", SourceKey: SourceUpdates, SourceType: "filesystem_scan",
 		State: "unavailable", CoverageState: "unknown", CheckpointKind: "filesystem_scan",
@@ -276,7 +434,7 @@ func scanUpdates(
 	source, err := platformfs.OpenSourceRoot(root)
 	if err != nil {
 		status.FailureCode = pointerString(filesystemFailure(err))
-		return status, cursors
+		return status, cursors, errors.Is(err, os.ErrNotExist)
 	}
 	defer source.Close()
 	count := 0
@@ -314,18 +472,18 @@ func scanUpdates(
 		status.FailureCode = pointerString("read_failed")
 		status.State = "partial"
 		status.CoverageState = "partial"
-		return status, cursors
+		return status, cursors, false
 	}
 	if count == 0 && len(snapshot.usage) == 0 && len(snapshot.tools) == 0 {
 		status.State = "available"
 		status.CoverageState = "unknown"
 		status.LastSuccessAtMS = &atMS
-		return status, cursors
+		return status, cursors, walkErr == nil
 	}
 	status.State = "available"
 	status.CoverageState = "exact"
 	status.LastSuccessAtMS = &atMS
-	return status, cursors
+	return status, cursors, walkErr == nil
 }
 
 type updatesEnvelope struct {
@@ -447,7 +605,7 @@ func mergeUpdates(
 
 func replayUpdatesCursor(cursor updatesFileCursor, snapshot *collectedSnapshot) {
 	for _, event := range cursor.usage {
-		snapshot.usage[event.EventID] = event
+		snapshot.putUsage(event)
 		if session := snapshot.existingSession(event.ExternalSessionID); session != nil {
 			if event.OccurredAtMS > session.LastActivityAtMS {
 				session.LastActivityAtMS = event.OccurredAtMS
@@ -459,7 +617,7 @@ func replayUpdatesCursor(cursor updatesFileCursor, snapshot *collectedSnapshot) 
 	}
 	for _, event := range cursor.tools {
 		if _, exists := snapshot.tools[event.EventID]; !exists {
-			snapshot.tools[event.EventID] = event
+			snapshot.putTool(event)
 		}
 	}
 	for sessionID, count := range cursor.turns {
@@ -483,21 +641,19 @@ func sessionCounts(snapshot *collectedSnapshot, sessionID string) (int64, int64)
 }
 
 func fileUsageEvents(snapshot *collectedSnapshot, sessionID string) []store.GrokUsageEvent {
-	events := make([]store.GrokUsageEvent, 0)
-	for _, event := range snapshot.usage {
-		if event.ExternalSessionID == sessionID {
-			events = append(events, event)
-		}
+	bucket := snapshot.usageBySession[sessionID]
+	events := make([]store.GrokUsageEvent, 0, len(bucket))
+	for _, event := range bucket {
+		events = append(events, event)
 	}
 	return events
 }
 
 func fileToolEvents(snapshot *collectedSnapshot, sessionID string) []store.GrokToolEvent {
-	events := make([]store.GrokToolEvent, 0)
-	for _, event := range snapshot.tools {
-		if event.ExternalSessionID == sessionID {
-			events = append(events, event)
-		}
+	bucket := snapshot.toolsBySession[sessionID]
+	events := make([]store.GrokToolEvent, 0, len(bucket))
+	for _, event := range bucket {
+		events = append(events, event)
 	}
 	return events
 }
@@ -635,7 +791,7 @@ func mergeTurnCompleted(
 				parentTicksAssigned = true
 			}
 		}
-		snapshot.usage[eventID] = event
+		snapshot.putUsage(event)
 	}
 	if session != nil && session.CoverageState != "partial" {
 		session.CoverageState = "exact"
@@ -691,10 +847,10 @@ func mergeToolEvent(
 	if !seen && session != nil {
 		session.ToolCallCount++
 	}
-	snapshot.tools[eventID] = store.GrokToolEvent{
+	snapshot.putTool(store.GrokToolEvent{
 		EventID: eventID, ExternalSessionID: sessionID, OccurredAtMS: occurred,
 		ToolName: name, Outcome: outcome, UpdatedAtMS: atMS,
-	}
+	})
 	return true
 }
 

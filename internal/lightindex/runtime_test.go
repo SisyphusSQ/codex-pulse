@@ -561,7 +561,7 @@ func TestRuntimeResumesInPlaceAppendAfterCancellation(t *testing.T) {
 		t.Fatalf("pending append = %#v, %v", pending, err)
 	}
 	active, err := repository.ActiveLightTokenScan(context.Background(), "append-resume")
-	if err != nil || active.Generation != pending.Generation {
+	if err != nil || active.Generation != pending.Generation || active.Checkpoint.Complete || active.Identity.FingerprintSHA256 != pending.Identity.FingerprintSHA256 {
 		t.Fatalf("active append = %#v, %v", active, err)
 	}
 	if err := start(context.Background(), nil).Wait(context.Background()); err != nil {
@@ -965,8 +965,18 @@ func TestRuntimeMonitorPeriodicRefreshRecoversAfterMetadataFailure(t *testing.T)
 	runtime, err := NewRuntime(RuntimeConfig{
 		Repository:     repository,
 		DeepRepository: deepRepository, Metadata: provider, RefreshInterval: 10 * time.Millisecond,
-		MetadataCommitted: func() { metadataCommits <- struct{}{} },
-		RefreshFailed:     func(err error) { refreshFailures <- err },
+		MetadataCommitted: func() {
+			select {
+			case metadataCommits <- struct{}{}:
+			default:
+			}
+		},
+		RefreshFailed: func(err error) {
+			select {
+			case refreshFailures <- err:
+			default:
+			}
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1035,8 +1045,18 @@ func TestRuntimeStartRecoversAfterInitialMetadataFailure(t *testing.T) {
 	runtime, err := NewRuntime(RuntimeConfig{
 		Repository:     repository,
 		DeepRepository: deepRepository, Metadata: provider, RefreshInterval: time.Hour,
-		MetadataCommitted: func() { metadataCommits <- struct{}{} },
-		RefreshFailed:     func(err error) { refreshFailures <- err },
+		MetadataCommitted: func() {
+			select {
+			case metadataCommits <- struct{}{}:
+			default:
+			}
+		},
+		RefreshFailed: func(err error) {
+			select {
+			case refreshFailures <- err:
+			default:
+			}
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1720,4 +1740,121 @@ func assertLightRuntimeDidNotWriteDeepFacts(t *testing.T, database *storesqlite.
 	}); err != nil {
 		t.Fatal(err)
 	}
+}
+
+type flakyChangedInspector struct {
+	delegate        rolloutInspector
+	failBeforeOK    int
+	inspectAttempts int
+}
+
+func (inspector *flakyChangedInspector) Inspect(
+	ctx context.Context,
+	path string,
+	previous *logsource.Snapshot,
+) (logsource.Snapshot, error) {
+	inspector.inspectAttempts++
+	if inspector.inspectAttempts <= inspector.failBeforeOK {
+		return logsource.Snapshot{}, logsource.ErrChangedDuringScan
+	}
+	return inspector.delegate.Inspect(ctx, path, previous)
+}
+
+func (inspector *flakyChangedInspector) Unchanged(
+	ctx context.Context,
+	path string,
+	previous logsource.Snapshot,
+) (bool, error) {
+	return inspector.delegate.Unchanged(ctx, path, previous)
+}
+
+func TestScanSessionRetriesTransientErrChangedDuringScan(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	setup := func(t *testing.T) (storelight.LightHomeIdentity, *Runtime, storelight.LightSessionScanSnapshot, rolloutInspector, *logsource.SnapshotReader) {
+		t.Helper()
+		homePath := t.TempDir()
+		for _, directory := range []string{"sessions", "archived_sessions"} {
+			if err := os.Mkdir(filepath.Join(homePath, directory), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		homeMeta, err := logsource.NewHomeProbe().Probe(ctx, homePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rollout := filepath.Join(homeMeta.Path, "sessions", "2026", "flaky.jsonl")
+		if err := os.MkdirAll(filepath.Dir(rollout), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		content := tokenLine("2026-07-19T01:00:00Z", 50, 10, 5, 1) + "\n"
+		if err := os.WriteFile(rollout, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		home := storelight.LightHomeIdentity{Path: homeMeta.Path, DeviceID: homeMeta.DeviceID, Inode: homeMeta.Inode}
+		_, deepRepo, lightRepo := openLightRuntimeRepository(t)
+		rolloutPath := rollout
+		if err := lightRepo.ReplaceLightMetadata(ctx, storelight.LightMetadataSnapshot{
+			Home: home, Generation: 1, ReadyAtMS: 200,
+			Sessions: []storelight.LightSessionMetadata{{
+				SessionID: "flaky-session", RolloutPath: &rolloutPath, CreatedAtMS: 100, UpdatedAtMS: 100,
+			}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		runtime, err := NewRuntime(RuntimeConfig{
+			Repository: lightRepo, DeepRepository: deepRepo,
+			Metadata: metadataProviderFunc(func(context.Context, string) (appserver.ThreadList, error) {
+				return appserver.ThreadList{}, nil
+			}),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		scans, err := lightRepo.ListLightSessionScans(ctx)
+		if err != nil || len(scans) != 1 {
+			t.Fatalf("ListLightSessionScans() = %#v, %v", scans, err)
+		}
+		discoverer, err := logsource.NewConfirmedDiscoverer(home.Path, home.DeviceID, home.Inode)
+		if err != nil {
+			t.Fatal(err)
+		}
+		inspector, err := discoverer.OpenBatchInspector()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = inspector.Close() })
+		reader, err := logsource.NewConfirmedSnapshotReader(home.Path, home.DeviceID, home.Inode, DefaultTokenScanChunkBytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return home, runtime, scans[0], inspector, reader
+	}
+
+	t.Run("recovers within 2 retries", func(t *testing.T) {
+		t.Parallel()
+		home, runtime, snapshot, delegate, reader := setup(t)
+		flaky := &flakyChangedInspector{delegate: delegate, failBeforeOK: maxChangedDuringScanRetries}
+		published, err := runtime.scanSession(ctx, home, snapshot, flaky, reader, nil, true)
+		if err != nil || !published {
+			t.Fatalf("scanSession(2 transient changes) = published:%t err:%v, want published:true err:nil", published, err)
+		}
+		if flaky.inspectAttempts != maxChangedDuringScanRetries+1 {
+			t.Fatalf("inspect attempts = %d, want %d", flaky.inspectAttempts, maxChangedDuringScanRetries+1)
+		}
+	})
+
+	t.Run("stops retrying after max retries exceeded", func(t *testing.T) {
+		t.Parallel()
+		home, runtime, snapshot, delegate, reader := setup(t)
+		flaky := &flakyChangedInspector{delegate: delegate, failBeforeOK: maxChangedDuringScanRetries + 1}
+		_, err := runtime.scanSession(ctx, home, snapshot, flaky, reader, nil, true)
+		if !errors.Is(err, logsource.ErrChangedDuringScan) {
+			t.Fatalf("scanSession(3 changes) error = %v, want ErrChangedDuringScan", err)
+		}
+		if flaky.inspectAttempts != maxChangedDuringScanRetries+1 {
+			t.Fatalf("inspect attempts = %d, want %d", flaky.inspectAttempts, maxChangedDuringScanRetries+1)
+		}
+	})
 }

@@ -63,6 +63,14 @@ public struct OverviewResponses: Sendable {
         CodexAccountContext.key(fromQuota: quota)
     }
 
+    public func canProjectStatusOverview(for provider: AgentProvider) -> Bool {
+        guard self.provider == provider else { return false }
+        let officialPreset = provider.officialPeriodPreset(
+            windowMinutes: quota.current.windows.first(where: \.hasWindowMinutes)?.windowMinutes
+        )
+        return rangeResolution?.requestedPreset == officialPreset
+    }
+
     func replacingHealth(_ health: Codexpulse_Core_V1_HealthProjectionResponse) -> OverviewResponses {
         var updated = self
         updated.health = health
@@ -320,20 +328,55 @@ public struct AppNotice: Equatable, Sendable {
     }
 }
 
+public struct OverviewSnapshot: Sendable {
+    public let responses: OverviewResponses
+    public let presentation: OverviewPresentation
+    public let localizationLanguage: AppLanguage
+
+    public init(
+        responses: OverviewResponses,
+        presentation: OverviewPresentation? = nil,
+        localization: AppLocalization = AppLocalizationRegistry.shared.current
+    ) {
+        self.responses = responses
+        self.presentation = presentation ?? OverviewPresentation(responses)
+        self.localizationLanguage = localization.language
+    }
+
+    public func presentation(for localization: AppLocalization) -> OverviewPresentation {
+        if localization.language == localizationLanguage {
+            return presentation
+        }
+        return OverviewPresentation(responses)
+    }
+}
+
 public enum CoreConnectionState: Sendable {
     case idle
     case starting
     case handshaking
     case loadingOverview
-    case normal(OverviewResponses)
-    case partial(OverviewResponses, [AppNotice])
+    case normal(OverviewSnapshot)
+    case partial(OverviewSnapshot, [AppNotice])
     case recovery(Codexpulse_Core_V1_MigrationRecoverySnapshot)
     case restartRequired
-    case stale(OverviewResponses, AppNotice)
+    case stale(OverviewSnapshot, AppNotice)
     case unavailable(AppNotice)
     case cancelled
     case shuttingDown
     case stopped
+
+    public static func normal(_ responses: OverviewResponses) -> Self {
+        .normal(OverviewSnapshot(responses: responses))
+    }
+
+    public static func partial(_ responses: OverviewResponses, _ notices: [AppNotice]) -> Self {
+        .partial(OverviewSnapshot(responses: responses), notices)
+    }
+
+    public static func stale(_ responses: OverviewResponses, _ notice: AppNotice) -> Self {
+        .stale(OverviewSnapshot(responses: responses), notice)
+    }
 }
 
 public enum DisplayMetric: Equatable, Sendable {
@@ -438,14 +481,14 @@ public enum TokenQuantityFormatter {
         }
 
         let magnitude = magnitudes[magnitudeIndex]
-        let formatter = NumberFormatter()
-        formatter.locale = localization.locale
-        formatter.numberStyle = .decimal
-        formatter.usesGroupingSeparator = false
-        formatter.minimumFractionDigits = 0
-        formatter.maximumFractionDigits = maximumFractionDigits
         let scaled = Double(value) / Double(magnitude.divisor)
-        let number = formatter.string(from: NSNumber(value: scaled)) ?? String(scaled)
+        let number = FormatterPool.shared.formatDecimal(
+            scaled,
+            locale: localization.locale,
+            usesGroupingSeparator: false,
+            minimumFractionDigits: 0,
+            maximumFractionDigits: maximumFractionDigits
+        )
         return localization.format(magnitude.unitKey, number)
     }
 
@@ -569,15 +612,16 @@ public enum UsageModelTrendResolver {
         var valuesByBucket: [String: [String: ModelValue]] = [:]
         var invalidBuckets = Set<String>()
 
-        for (order, model) in response.models.enumerated() {
+        let legacyKeys = Set(response.trend.lazy.filter { !$0.hasModelBreakdown }.map(\.key))
+        for (order, model) in response.models.enumerated() where !legacyKeys.isEmpty {
             let modelKey = model.dimensionKey.isEmpty ? "model-\(order)" : model.dimensionKey
             let descriptor = ModelDescriptor(
                 key: modelKey,
-                name: modelDisplayName(model.model),
+                name: displayName(model.model.displayName),
                 order: order
             )
             for point in model.trend {
-                guard !point.key.isEmpty else { continue }
+                guard legacyKeys.contains(point.key), !point.key.isEmpty else { continue }
                 guard point.totals.totalTokens.hasValue,
                       point.totals.totalTokens.value >= 0
                 else {
@@ -608,45 +652,49 @@ public enum UsageModelTrendResolver {
             else { return nil }
 
             let totalTokens = point.totals.totalTokens.value
-            let modelValues = valuesByBucket[point.key, default: [:]].values.sorted {
-                if $0.descriptor.order != $1.descriptor.order {
-                    return $0.descriptor.order < $1.descriptor.order
-                }
-                return $0.descriptor.key < $1.descriptor.key
-            }
-            var modelTotal: Int64 = 0
-            var overflow = false
-            for value in modelValues {
-                let result = modelTotal.addingReportingOverflow(value.tokens)
-                modelTotal = result.partialValue
-                overflow = overflow || result.overflow
-            }
-
-            let breakdownAvailable = !invalidBuckets.contains(point.key)
-                && !overflow
-                && modelTotal == totalTokens
-                && (!modelValues.isEmpty || totalTokens == 0)
+            let breakdownAvailable: Bool
             let segments: [UsageModelTrendSegment]
-            if breakdownAvailable {
-                segments = modelValues.map { value in
+            if point.hasModelBreakdown {
+                breakdownAvailable = point.modelBreakdown.available
+                segments = breakdownAvailable ? point.modelBreakdown.segments.map { segment in
                     UsageModelTrendSegment(
-                        id: "\(point.key)|\(value.descriptor.key)",
-                        bucketKey: point.key,
-                        modelKey: value.descriptor.key,
-                        modelName: value.descriptor.name,
-                        tokens: value.tokens
+                        id: "\(point.key)|\(segment.modelKey)",
+                        bucketKey: point.key, modelKey: segment.modelKey,
+                        modelName: displayName(segment.displayName), tokens: segment.tokens
                     )
-                }
+                } : [allModelsSegment(key: point.key, tokens: totalTokens)]
             } else {
-                segments = [
-                    UsageModelTrendSegment(
-                        id: "\(point.key)|all-models",
-                        bucketKey: point.key,
-                        modelKey: "all-models",
-                        modelName: AppLocalizationRegistry.shared.current.textValue("全部模型"),
-                        tokens: totalTokens
-                    )
-                ]
+                let modelValues = valuesByBucket[point.key, default: [:]].values.sorted {
+                    if $0.descriptor.order != $1.descriptor.order {
+                        return $0.descriptor.order < $1.descriptor.order
+                    }
+                    return $0.descriptor.key < $1.descriptor.key
+                }
+                var modelTotal: Int64 = 0
+                var overflow = false
+                for value in modelValues {
+                    let result = modelTotal.addingReportingOverflow(value.tokens)
+                    modelTotal = result.partialValue
+                    overflow = overflow || result.overflow
+                }
+
+                breakdownAvailable = !invalidBuckets.contains(point.key)
+                    && !overflow
+                    && modelTotal == totalTokens
+                    && (!modelValues.isEmpty || totalTokens == 0)
+                if breakdownAvailable {
+                    segments = modelValues.map { value in
+                        UsageModelTrendSegment(
+                            id: "\(point.key)|\(value.descriptor.key)",
+                            bucketKey: point.key,
+                            modelKey: value.descriptor.key,
+                            modelName: value.descriptor.name,
+                            tokens: value.tokens
+                        )
+                    }
+                } else {
+                    segments = [allModelsSegment(key: point.key, tokens: totalTokens)]
+                }
             }
             return UsageModelTrendBucket(
                 key: point.key,
@@ -659,17 +707,18 @@ public enum UsageModelTrendResolver {
         }
     }
 
-    private static func modelDisplayName(
-        _ model: Codexpulse_Core_V1_AttributionValue
-    ) -> String {
-        guard model.hasDisplayName else {
-            return AppLocalizationRegistry.shared.current.textValue("其他模型")
-        }
-        let displayName = model.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
-        return displayName.isEmpty
-            ? AppLocalizationRegistry.shared.current.textValue("其他模型")
-            : displayName
+    private static func allModelsSegment(key: String, tokens: Int64) -> UsageModelTrendSegment {
+        UsageModelTrendSegment(
+            id: "\(key)|all-models", bucketKey: key, modelKey: "all-models",
+            modelName: AppLocalizationRegistry.shared.current.textValue("全部模型"), tokens: tokens
+        )
     }
+
+    private static func displayName(_ value: String) -> String {
+        let name = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? AppLocalizationRegistry.shared.current.textValue("其他模型") : name
+    }
+
 }
 
 public struct QuotaWindowPresentation: Equatable, Sendable, Identifiable {
@@ -680,6 +729,8 @@ public struct QuotaWindowPresentation: Equatable, Sendable, Identifiable {
     public let title: String
     public let usedPercent: Double?
     public let remainingPercent: Double?
+    public let displayRemainingPercent: Double?
+    public let isExpired: Bool
     public let freshness: String
     public let unknownReason: String?
     public let windowMinutes: Int64?
@@ -688,12 +739,21 @@ public struct QuotaWindowPresentation: Equatable, Sendable, Identifiable {
     public let lastSuccessAtMS: Int64?
 
     public init(_ window: Codexpulse_Core_V1_CurrentWindow) {
+        let used = window.hasUsedPercent ? window.usedPercent : nil
+        let remaining = window.hasRemainingPercent ? window.remainingPercent : nil
+        let displayRemaining = Self.resolveDisplayRemainingPercent(
+            explicit: window.hasDisplayRemainingPercent ? window.displayRemainingPercent : nil,
+            remaining: remaining,
+            used: used
+        )
         self.init(
             windowKind: window.windowKind,
             limitID: window.limitID,
             limitName: window.hasLimitName ? window.limitName : nil,
-            usedPercent: window.hasUsedPercent ? window.usedPercent : nil,
-            remainingPercent: window.hasRemainingPercent ? window.remainingPercent : nil,
+            usedPercent: used,
+            remainingPercent: remaining,
+            displayRemainingPercent: displayRemaining,
+            isExpired: window.isExpired || window.freshness == "expired_unknown",
             freshness: window.freshness,
             unknownReason: window.hasUnknownReason ? window.unknownReason : nil,
             windowMinutes: window.hasWindowMinutes ? window.windowMinutes : nil,
@@ -704,12 +764,20 @@ public struct QuotaWindowPresentation: Equatable, Sendable, Identifiable {
     }
 
     public init(_ window: Codexpulse_Core_V1_CodexAccountQuotaWindow) {
+        let used = window.hasUsedPercent ? window.usedPercent : nil
+        let remaining = window.hasRemainingPercent ? window.remainingPercent : nil
         self.init(
             windowKind: window.windowKind,
             limitID: window.limitID,
             limitName: nil,
-            usedPercent: window.hasUsedPercent ? window.usedPercent : nil,
-            remainingPercent: window.hasRemainingPercent ? window.remainingPercent : nil,
+            usedPercent: used,
+            remainingPercent: remaining,
+            displayRemainingPercent: Self.resolveDisplayRemainingPercent(
+                explicit: nil,
+                remaining: remaining,
+                used: used
+            ),
+            isExpired: window.freshness == "expired_unknown",
             freshness: window.freshness,
             unknownReason: nil,
             windowMinutes: window.hasWindowMinutes ? window.windowMinutes : nil,
@@ -719,12 +787,31 @@ public struct QuotaWindowPresentation: Equatable, Sendable, Identifiable {
         )
     }
 
+    private static func resolveDisplayRemainingPercent(
+        explicit: Double?,
+        remaining: Double?,
+        used: Double?
+    ) -> Double? {
+        if let explicit, explicit.isFinite {
+            return min(max(explicit, 0), 100)
+        }
+        if let remaining, remaining.isFinite {
+            return min(max(remaining, 0), 100)
+        }
+        if let used, used.isFinite {
+            return min(max(100 - used, 0), 100)
+        }
+        return nil
+    }
+
     private init(
         windowKind: String,
         limitID: String,
         limitName: String?,
         usedPercent: Double?,
         remainingPercent: Double?,
+        displayRemainingPercent: Double?,
+        isExpired: Bool,
         freshness: String,
         unknownReason: String?,
         windowMinutes: Int64?,
@@ -754,6 +841,8 @@ public struct QuotaWindowPresentation: Equatable, Sendable, Identifiable {
         }
         self.usedPercent = usedPercent
         self.remainingPercent = remainingPercent
+        self.displayRemainingPercent = displayRemainingPercent
+        self.isExpired = isExpired
         self.freshness = freshness
         self.unknownReason = unknownReason
         self.windowMinutes = windowMinutes
@@ -939,8 +1028,9 @@ public struct StatusBarQuotaPresentation: Equatable, Sendable {
         case .agy:
             if let tightest = AGYQuotaPoolResolver.tightestNonExpiredWindow(
                 from: overview.quotaWindows,
+                tightestWindowKey: overview.tightestQuotaWindowKey,
                 evaluatedAtMS: overview.evaluatedAtMS
-            ), let remaining = tightest.remainingPercent {
+            ), let remaining = tightest.displayRemainingPercent {
                 let compactPoolLabel = AGYQuotaPoolResolver.compactMenuBarLabel(
                     for: tightest,
                     localization: localization
@@ -989,9 +1079,10 @@ public struct StatusBarQuotaPresentation: Equatable, Sendable {
         case .grok:
             guard let window = overview.quotaWindows.first else { return nil }
             let periodLabel = Self.grokPeriodLabel(window, localization: localization)
-            let remainingSummary = window.remainingPercent.map { localization.percent($0) } ?? "--"
+            let effectiveRemaining = window.isExpired ? nil : window.displayRemainingPercent
+            let remainingSummary = effectiveRemaining.map { localization.percent($0) } ?? "--"
             self.periodLabel = periodLabel
-            self.remainingPercent = window.remainingPercent
+            self.remainingPercent = effectiveRemaining
             self.remainingText = "\(periodLabel) \(remainingSummary)"
             self.freshness = window.freshness
             self.dataState = StatusBarQuotaDataState(freshness: window.freshness)
@@ -1017,12 +1108,12 @@ public struct StatusBarQuotaPresentation: Equatable, Sendable {
             }
             guard let primaryWindow = windows.first else { return nil }
             let remainingValues = windows.map {
-                $0.remainingPercent.map { localization.percent($0) } ?? "--"
+                ($0.isExpired ? nil : $0.displayRemainingPercent).map { localization.percent($0) } ?? "--"
             }
             let remainingSummary = remainingValues.joined(separator: " · ")
             let periodLabel = localization.textValue("月剩")
             self.periodLabel = periodLabel
-            self.remainingPercent = primaryWindow.remainingPercent
+            self.remainingPercent = primaryWindow.isExpired ? nil : primaryWindow.displayRemainingPercent
             self.remainingText = "\(periodLabel) \(remainingSummary)"
             self.freshness = primaryWindow.freshness
             self.dataState = StatusBarQuotaDataState(freshness: primaryWindow.freshness)
@@ -1067,12 +1158,13 @@ public struct StatusBarQuotaPresentation: Equatable, Sendable {
         case .codex:
             guard let window = Self.preferredWindow(overview.quotaWindows) else { return nil }
             let periodLabel = Self.periodLabel(window.windowMinutes, localization: localization)
+            let effectiveRemaining = window.isExpired ? nil : window.displayRemainingPercent
             self.periodLabel = periodLabel
-            self.remainingPercent = window.remainingPercent
+            self.remainingPercent = effectiveRemaining
             self.freshness = window.freshness
             self.dataState = StatusBarQuotaDataState(freshness: window.freshness)
 
-            let remainingText = window.remainingPercent.map { localization.percent($0) } ?? "--"
+            let remainingText = effectiveRemaining.map { localization.percent($0) } ?? "--"
             self.remainingText = "\(periodLabel) \(remainingText)"
             let baseAccessibilityLabel: String
             if let tokens = Self.matchingPeriodTokens(window: window, overview: overview) {
@@ -1355,37 +1447,29 @@ public enum OverviewActivityTimelineResolver {
             maximumCount: maximumCount
         )
 
-        let dayKeyFormatter = dateFormatter(
-            format: "yyyy-MM-dd",
-            timeZone: timeZone,
-            locale: Locale(identifier: "en_US_POSIX")
-        )
+        let posixLocale = Locale(identifier: "en_US_POSIX")
         let localization = AppLocalizationRegistry.shared.current
-        let dateHourFormatter = dateFormatter(
-            format: localization.language == .englishUS ? "MMM d\nH:mm" : "M月d日\nH时",
-            timeZone: timeZone,
-            locale: localization.locale
-        )
-        let hourFormatter = dateFormatter(
-            format: localization.language == .englishUS ? "H:mm" : "H时",
-            timeZone: timeZone,
-            locale: localization.locale
-        )
-        let dayFormatter = dateFormatter(
-            format: localization.language == .englishUS ? "MMM d" : "M月d日",
-            timeZone: timeZone,
-            locale: localization.locale
-        )
+        let dateHourFormat = localization.language == .englishUS ? "MMM d\nH:mm" : "M月d日\nH时"
+        let hourFormat = localization.language == .englishUS ? "H:mm" : "H时"
+        let dayFormat = localization.language == .englishUS ? "MMM d" : "M月d日"
         var previousDayKey: String?
         return selectedDates.map { date in
-            let dayKey = dayKeyFormatter.string(from: date)
+            let dayKey = FormatterPool.shared.formatDate(
+                date, format: "yyyy-MM-dd", locale: posixLocale, timeZone: timeZone
+            )
             let label: String
             if granularity == .day {
-                label = dayFormatter.string(from: date)
+                label = FormatterPool.shared.formatDate(
+                    date, format: dayFormat, locale: localization.locale, timeZone: timeZone
+                )
             } else if dayKey == previousDayKey {
-                label = hourFormatter.string(from: date)
+                label = FormatterPool.shared.formatDate(
+                    date, format: hourFormat, locale: localization.locale, timeZone: timeZone
+                )
             } else {
-                label = dateHourFormatter.string(from: date)
+                label = FormatterPool.shared.formatDate(
+                    date, format: dateHourFormat, locale: localization.locale, timeZone: timeZone
+                )
             }
             previousDayKey = dayKey
             let id = Int64(date.timeIntervalSince1970 * 1_000)
@@ -1435,19 +1519,6 @@ public enum OverviewActivityTimelineResolver {
             timeIntervalSince1970: (Double(point.endAtMS) - inset) / 1_000
         )
         return lower...upper
-    }
-
-    private static func dateFormatter(
-        format: String,
-        timeZone: TimeZone,
-        locale: Locale
-    ) -> DateFormatter {
-        let formatter = DateFormatter()
-        formatter.calendar = Calendar(identifier: .gregorian)
-        formatter.locale = locale
-        formatter.timeZone = timeZone
-        formatter.dateFormat = format
-        return formatter
     }
 
     private static func axisTickDates(
@@ -1600,7 +1671,17 @@ public struct OverviewActivityPresentation: Equatable, Sendable {
     public let timelineBucketMinutes: Int
     public let timeline: [OverviewActivityTimelinePoint]
     public let heatmap: [OverviewActivityHeatmapCell]
+    public let heatmapCellsByID: [String: OverviewActivityHeatmapCell]
+    public let tokenHeatmapPlan: OverviewActivityHeatmapRenderPlan
+    public let sessionHeatmapPlan: OverviewActivityHeatmapRenderPlan
     public let reportingTimeZone: String
+
+    public func heatmapRenderPlan(for metric: OverviewActivityMetric) -> OverviewActivityHeatmapRenderPlan {
+        switch metric {
+        case .tokenConsumption: tokenHeatmapPlan
+        case .sessionCount: sessionHeatmapPlan
+        }
+    }
 
     public init(_ response: Codexpulse_Core_V1_UsageCostResponse) {
         let timeZoneID = response.reportingTimeZone.isEmpty
@@ -1630,6 +1711,9 @@ public struct OverviewActivityPresentation: Equatable, Sendable {
             timelineBucketMinutes = 0
             timeline = []
             heatmap = []
+            heatmapCellsByID = [:]
+            tokenHeatmapPlan = OverviewActivityHeatmapRenderPlan(cells: [], metric: .tokenConsumption)
+            sessionHeatmapPlan = OverviewActivityHeatmapRenderPlan(cells: [], metric: .sessionCount)
             return
         }
 
@@ -1693,6 +1777,9 @@ public struct OverviewActivityPresentation: Equatable, Sendable {
             timelineBucketMinutes = 0
             timeline = []
             heatmap = []
+            heatmapCellsByID = [:]
+            tokenHeatmapPlan = OverviewActivityHeatmapRenderPlan(cells: [], metric: .tokenConsumption)
+            sessionHeatmapPlan = OverviewActivityHeatmapRenderPlan(cells: [], metric: .sessionCount)
             return
         }
         let expectedTotal = Self.knownValue(DisplayMetric(response.totals.totalTokens))
@@ -1731,6 +1818,9 @@ public struct OverviewActivityPresentation: Equatable, Sendable {
         timelineBucketMinutes = bucketMinutes
         timeline = timelineRows
         heatmap = heatmapRows
+        heatmapCellsByID = Dictionary(uniqueKeysWithValues: heatmapRows.map { ($0.id, $0) })
+        tokenHeatmapPlan = OverviewActivityHeatmapRenderPlan(cells: heatmapRows, metric: .tokenConsumption)
+        sessionHeatmapPlan = OverviewActivityHeatmapRenderPlan(cells: heatmapRows, metric: .sessionCount)
     }
 
     private static func metric(
@@ -1787,6 +1877,22 @@ public struct TokenActivityDay: Equatable, Identifiable, Sendable {
     }
 }
 
+public struct TokenActivityDayInput: Sendable {
+    public let key: String
+    public let tokens: Codexpulse_Core_V1_NumericValue
+    public let turns: Codexpulse_Core_V1_NumericValue?
+
+    public init(
+        key: String,
+        tokens: Codexpulse_Core_V1_NumericValue,
+        turns: Codexpulse_Core_V1_NumericValue? = nil
+    ) {
+        self.key = key
+        self.tokens = tokens
+        self.turns = turns
+    }
+}
+
 public struct TokenActivityPresentation: Equatable, Sendable {
     public let availability: TokenActivityAvailability
     public let days: [TokenActivityDay]
@@ -1803,6 +1909,33 @@ public struct TokenActivityPresentation: Equatable, Sendable {
     ) {
         let timeZoneID = response.reportingTimeZone.isEmpty
             ? response.range.timeZone : response.reportingTimeZone
+        let points = response.trend.map { point in
+            TokenActivityDayInput(
+                key: point.key,
+                tokens: point.totals.totalTokens,
+                turns: point.totals.turnCount
+            )
+        }
+        self.init(
+            timeZoneID: timeZoneID,
+            range: response.range,
+            status: response.meta.status,
+            points: points,
+            expectedTotal: response.totals.totalTokens,
+            serverSummary: response.hasActivitySummary ? response.activitySummary : nil,
+            now: now
+        )
+    }
+
+    public init(
+        timeZoneID: String,
+        range: Codexpulse_Core_V1_UTCTimeRange,
+        status: String,
+        points: [TokenActivityDayInput],
+        expectedTotal: Codexpulse_Core_V1_NumericValue?,
+        serverSummary: Codexpulse_Core_V1_ActivitySummary? = nil,
+        now: Date? = nil
+    ) {
         guard let timeZone = TimeZone(identifier: timeZoneID),
               timeZoneID != "Local"
         else {
@@ -1819,47 +1952,49 @@ public struct TokenActivityPresentation: Equatable, Sendable {
 
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timeZone
-        let formatter = DateFormatter()
-        formatter.calendar = calendar
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = timeZone
-        formatter.dateFormat = "yyyy-MM-dd"
-        formatter.isLenient = false
+        let posixLocale = Locale(identifier: "en_US_POSIX")
 
         let requestedAvailability: TokenActivityAvailability
-        switch response.meta.status {
+        switch status {
         case "complete": requestedAvailability = .available
         case "partial": requestedAvailability = .partial
         default: requestedAvailability = .unavailable
         }
 
-        let responseEnd = response.range.endAtMs > 0
-            ? Date(timeIntervalSince1970: Double(response.range.endAtMs) / 1_000)
+        let responseEnd = range.endAtMs > 0
+            ? Date(timeIntervalSince1970: Double(range.endAtMs) / 1_000)
             : Date()
         let today = calendar.startOfDay(for: now ?? responseEnd)
         let firstDay = calendar.date(byAdding: .day, value: -364, to: today) ?? today
         var pointsByDate: [String: (tokens: Int64, turns: Int64?)] = [:]
         var pointsAreValid = true
-        for point in response.trend {
+        for point in points {
             guard !point.key.isEmpty,
-                  let pointDate = formatter.date(from: point.key),
+                  let pointDate = FormatterPool.shared.parseDate(
+                    point.key,
+                    format: "yyyy-MM-dd",
+                    locale: posixLocale,
+                    timeZone: timeZone,
+                    isLenient: false
+                  ),
                   pointDate >= firstDay,
                   pointDate <= today,
-                  point.totals.totalTokens.hasValue,
-                  point.totals.totalTokens.value >= 0,
+                  point.tokens.hasValue,
+                  point.tokens.value >= 0,
                   pointsByDate[point.key] == nil
             else {
                 pointsAreValid = false
                 continue
             }
-            let turns = point.totals.turnCount.hasValue && point.totals.turnCount.value >= 0
-                ? point.totals.turnCount.value : nil
-            pointsByDate[point.key] = (point.totals.totalTokens.value, turns)
+            let turns = point.turns.flatMap {
+                $0.hasValue && $0.value >= 0 ? $0.value : nil
+            }
+            pointsByDate[point.key] = (point.tokens.value, turns)
         }
 
-        let responseTotal = response.totals.totalTokens.hasValue
-            && response.totals.totalTokens.value >= 0
-            ? response.totals.totalTokens.value : nil
+        let responseTotal = expectedTotal.flatMap {
+            $0.hasValue && $0.value >= 0 ? $0.value : nil
+        }
         var dailyTotal: Int64 = 0
         var dailyTotalOverflowed = false
         for point in pointsByDate.values {
@@ -1887,7 +2022,12 @@ public struct TokenActivityPresentation: Equatable, Sendable {
             guard let date = calendar.date(byAdding: .day, value: offset, to: firstDay) else {
                 continue
             }
-            let key = formatter.string(from: date)
+            let key = FormatterPool.shared.formatDate(
+                date,
+                format: "yyyy-MM-dd",
+                locale: posixLocale,
+                timeZone: timeZone
+            )
             let point = pointsByDate[key]
             calendarDays.append(TokenActivityDay(
                 dateKey: key,
@@ -1900,6 +2040,14 @@ public struct TokenActivityPresentation: Equatable, Sendable {
         availability = resolvedAvailability
         days = calendarDays
         reportingTimeZone = timeZoneID
+        if requestedAvailability != .unavailable, let serverSummary {
+            totalTokens = serverSummary.hasTotalTokens ? serverSummary.totalTokens : responseTotal
+            peakDailyTokens = serverSummary.hasPeakDayTokens ? serverSummary.peakDayTokens : nil
+            activeDays = Int(serverSummary.activeDays)
+            currentStreakDays = Int(serverSummary.currentStreakDays)
+            longestStreakDays = Int(serverSummary.longestStreakDays)
+            return
+        }
         guard canSummarizeLocalFacts else {
             totalTokens = nil
             peakDailyTokens = nil
@@ -2148,6 +2296,10 @@ public struct TokenActivityHoverState: Equatable, Sendable {
 public struct TokenActivityCalendarPresentation: Equatable, Sendable {
     public let weeks: [TokenActivityWeek]
     public let monthLabels: [TokenActivityMonthLabel]
+    public let orderedDays: [TokenActivityCalendarDay]
+    public let orderedDayIDs: [String]
+    public let daysByID: [String: TokenActivityCalendarDay]
+    public let positionsByID: [String: ActivityHeatmapGridPosition]
 
     public init(
         _ activity: TokenActivityPresentation,
@@ -2183,6 +2335,10 @@ public struct TokenActivityCalendarPresentation: Equatable, Sendable {
         else {
             weeks = []
             monthLabels = []
+            orderedDays = []
+            orderedDayIDs = []
+            daysByID = [:]
+            positionsByID = [:]
             return
         }
 
@@ -2197,13 +2353,32 @@ public struct TokenActivityCalendarPresentation: Equatable, Sendable {
 
         var resolvedWeeks: [TokenActivityWeek] = []
         resolvedWeeks.reserveCapacity(slots.count / 7)
+        var resolvedOrderedDays: [TokenActivityCalendarDay] = []
+        resolvedOrderedDays.reserveCapacity(calendarDays.count)
+        var resolvedOrderedDayIDs: [String] = []
+        resolvedOrderedDayIDs.reserveCapacity(calendarDays.count)
+        var resolvedDaysByID: [String: TokenActivityCalendarDay] = [:]
+        resolvedDaysByID.reserveCapacity(calendarDays.count)
+        var resolvedPositionsByID: [String: ActivityHeatmapGridPosition] = [:]
+        resolvedPositionsByID.reserveCapacity(calendarDays.count)
+
         for start in stride(from: 0, to: slots.count, by: 7) {
-            resolvedWeeks.append(TokenActivityWeek(
-                id: start / 7,
-                days: Array(slots[start..<min(start + 7, slots.count)])
-            ))
+            let column = start / 7
+            let weekDays = Array(slots[start..<min(start + 7, slots.count)])
+            resolvedWeeks.append(TokenActivityWeek(id: column, days: weekDays))
+            for (row, day) in weekDays.enumerated() {
+                guard let day else { continue }
+                resolvedOrderedDays.append(day)
+                resolvedOrderedDayIDs.append(day.id)
+                resolvedDaysByID[day.id] = day
+                resolvedPositionsByID[day.id] = ActivityHeatmapGridPosition(column: column, row: row)
+            }
         }
         weeks = resolvedWeeks
+        orderedDays = resolvedOrderedDays
+        orderedDayIDs = resolvedOrderedDayIDs
+        daysByID = resolvedDaysByID
+        positionsByID = resolvedPositionsByID
 
         monthLabels = calendarDays.enumerated().compactMap { offset, value in
             let day = value.day
@@ -2258,17 +2433,11 @@ public struct TokenActivityCardPresentation: Equatable, Sendable {
         )
         calendar = resolvedCalendar
         reportingTimeZone = activity.reportingTimeZone
-        let formatter = DateFormatter()
-        formatter.calendar = Calendar(identifier: .gregorian)
-        formatter.locale = localization.locale
-        formatter.timeZone = TimeZone(identifier: activity.reportingTimeZone)
-        formatter.dateFormat = localization.language == .englishUS ? "MMM d, yyyy" : "yyyy年M月d日"
-        dayDetails = Dictionary(uniqueKeysWithValues: resolvedCalendar.weeks
-            .flatMap(\.days)
-            .compactMap { $0 }
-            .map { value in
-                (value.id, Self.dayDetail(value, formatter: formatter, localization: localization))
-            })
+        let timeZone = TimeZone(identifier: activity.reportingTimeZone) ?? .current
+        let dateFormat = localization.language == .englishUS ? "MMM d, yyyy" : "yyyy年M月d日"
+        dayDetails = Dictionary(uniqueKeysWithValues: resolvedCalendar.orderedDays.map { value in
+            (value.id, Self.dayDetail(value, format: dateFormat, timeZone: timeZone, localization: localization))
+        })
         switch activity.availability {
         case .available: notice = nil
         case .partial:
@@ -2310,10 +2479,17 @@ public struct TokenActivityCardPresentation: Equatable, Sendable {
 
     private static func dayDetail(
         _ value: TokenActivityCalendarDay,
-        formatter: DateFormatter,
+        format: String,
+        timeZone: TimeZone,
         localization: AppLocalization
     ) -> String {
-        let date = formatter.string(from: value.day.date)
+        let date = FormatterPool.shared.formatDate(
+            value.day.date,
+            format: format,
+            locale: localization.locale,
+            timeZone: timeZone,
+            gregorian: true
+        )
         guard let tokens = value.day.tokens else {
             return localization.format("token.activity.unknown", date)
         }
@@ -2584,6 +2760,8 @@ public struct OverviewPresentation: Equatable, Sendable {
     public let accountSnapshot: Codexpulse_Core_V1_AccountSnapshotResponse?
     public let codexAccountContextKey: CodexAccountContextKey?
     public let quotaWindows: [QuotaWindowPresentation]
+    public let quotaDisplayPools: [Codexpulse_Core_V1_QuotaDisplayPool]
+    public let tightestQuotaWindowKey: String?
 	public let quotaRefreshNotice: String?
     public let quotaPaceWindows: [QuotaPaceWindowPresentation]
     public let resetCredits: ResetCreditsPresentation
@@ -2600,6 +2778,7 @@ public struct OverviewPresentation: Equatable, Sendable {
 	public let todayTotalTokens: DisplayMetric
 	public let todayEstimatedCost: DisplayMetric
 	public let todayCursorTokenFee: DisplayMetric
+    public let cacheHitRate: Double?
 	public let lastActivityAtMS: Int64?
 	public let todayLastActivityAtMS: Int64?
 	public let todayUsageIsPartial: Bool
@@ -2646,6 +2825,9 @@ public struct OverviewPresentation: Equatable, Sendable {
         self.accountSnapshot = responses.account
         self.codexAccountContextKey = responses.codexAccountContextKey
         self.quotaWindows = responses.quota.current.windows.map(QuotaWindowPresentation.init)
+        self.quotaDisplayPools = responses.quota.displayPools
+        self.tightestQuotaWindowKey = responses.quota.hasTightestWindowKey
+            ? responses.quota.tightestWindowKey : nil
         self.paidCredits = responses.quota.current.paidCredits
 		self.quotaRefreshNotice = QuotaRefreshPresentation.notice(responses.quota.current.refresh)
         self.quotaPaceWindows = responses.quotaPace.pace.windows.map {
@@ -2677,6 +2859,7 @@ public struct OverviewPresentation: Equatable, Sendable {
 		self.todayTotalTokens = DisplayMetric(responses.todayUsage.totals.totalTokens)
 		self.todayEstimatedCost = DisplayMetric(responses.todayUsage.totals.estimatedUsdMicros)
 		self.todayCursorTokenFee = DisplayMetric(responses.todayUsage.cursorTokenFeeUsdMicros)
+        self.cacheHitRate = SessionCacheHitRatePresentation.usagePercent(responses.usage)
 		self.lastActivityAtMS = responses.usage.totals.lastActivityAtMs.hasValue
 			? responses.usage.totals.lastActivityAtMs.value : nil
 		self.todayLastActivityAtMS = responses.todayUsage.totals.lastActivityAtMs.hasValue
@@ -2770,17 +2953,20 @@ public struct OverviewPresentation: Equatable, Sendable {
     ) -> String {
         let localization = AppLocalizationRegistry.shared.current
         guard range.startAtMs > 0 else { return localization.textValue("周额度周期") }
-        let formatter = DateFormatter()
-        formatter.calendar = Calendar(identifier: .gregorian)
-        formatter.locale = localization.locale
-        formatter.timeZone = TimeZone(identifier: range.timeZone) ?? .current
-        formatter.dateFormat = if localization.language == .englishUS {
+        let dateFormat = if localization.language == .englishUS {
             isDailyWeeklyRange ? "MMM d" : "MMM d HH:mm"
         } else {
             isDailyWeeklyRange ? "M月d日" : "M月d日 HH:mm"
         }
         let start = Date(timeIntervalSince1970: Double(range.startAtMs) / 1_000)
-        let label = localization.format("自 %@", formatter.string(from: start))
+        let formattedStart = FormatterPool.shared.formatDate(
+            start,
+            format: dateFormat,
+            locale: localization.locale,
+            timeZone: TimeZone(identifier: range.timeZone) ?? .current,
+            gregorian: true
+        )
+        let label = localization.format("自 %@", formattedStart)
         return isDailyWeeklyRange
             ? localization.format("range.label.daily", label, localization.textValue("按天"))
             : label
@@ -3034,15 +3220,16 @@ public enum AppViewState: Equatable, Sendable {
         case .starting: self = .loading(localization.textValue("正在启动核心组件…"))
         case .handshaking: self = .loading(localization.textValue("正在连接核心组件…"))
         case .loadingOverview: self = .loading(localization.textValue("正在加载概览…"))
-        case .normal(let responses):
-            let presentation = OverviewPresentation(responses)
+        case .normal(let snapshot):
+            let presentation = snapshot.presentation(for: localization)
             self = presentation.isPartial ? .partial(presentation) : .overview(presentation)
-        case .partial(let responses, _): self = .partial(OverviewPresentation(responses))
+        case .partial(let snapshot, _):
+            self = .partial(snapshot.presentation(for: localization))
         case .recovery(let snapshot):
             self = .recovery(phase: snapshot.phase, stage: snapshot.stage, code: snapshot.code)
         case .restartRequired: self = .restartRequired
-        case .stale(let responses, let notice):
-            self = .stale(OverviewPresentation(responses), notice)
+        case .stale(let snapshot, let notice):
+            self = .stale(snapshot.presentation(for: localization), notice)
         case .unavailable(let notice): self = .unavailable(notice)
         case .cancelled: self = .cancelled
         case .shuttingDown: self = .shuttingDown

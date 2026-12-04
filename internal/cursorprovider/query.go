@@ -2,11 +2,9 @@ package cursorprovider
 
 import (
 	"context"
-	"encoding/base64"
-	"errors"
 	"fmt"
+	"math/big"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -14,13 +12,12 @@ import (
 	"github.com/SisyphusSQ/codex-pulse/internal/agentprovider"
 	"github.com/SisyphusSQ/codex-pulse/internal/pricing"
 	"github.com/SisyphusSQ/codex-pulse/internal/providercontrol"
+	"github.com/SisyphusSQ/codex-pulse/internal/providerquery"
 	basequery "github.com/SisyphusSQ/codex-pulse/internal/query"
 	"github.com/SisyphusSQ/codex-pulse/internal/query/invocationusage"
 	"github.com/SisyphusSQ/codex-pulse/internal/query/usagecost"
 	"github.com/SisyphusSQ/codex-pulse/internal/store"
 )
-
-const maxRangeDays = 366
 
 const (
 	activityBucketTargetCount  = 36
@@ -47,52 +44,25 @@ type classifiedOnlineRefresher interface {
 }
 
 type QueryService struct {
-	collector       *Collector
-	dashboard       Refresher
-	grokBot         Refresher
-	reader          SnapshotReader
-	sessions        basequery.Specification
-	projects        basequery.Specification
-	snapshotMu      sync.RWMutex
-	snapshotLoadMu  sync.Mutex
-	snapshotCache   *store.CursorSnapshot
-	snapshotEpoch   uint64
-	refreshMu       sync.Mutex
-	localRefreshing bool
-	refreshing      bool
-	grokRefreshing  bool
-	onRefresh       func()
-	beginner        providercontrol.Beginner
+	collector *Collector
+	dashboard Refresher
+	grokBotMu sync.Mutex
+	grokBot   Refresher
+	reader    SnapshotReader
+	sessions  basequery.Specification
+	projects  basequery.Specification
+	cache     *providerquery.SnapshotCache[store.CursorSnapshot]
 }
 
 func NewQueryService(collector *Collector, reader SnapshotReader, dashboard ...Refresher) (*QueryService, error) {
 	if collector == nil || reader == nil || len(dashboard) > 1 || len(dashboard) == 1 && dashboard[0] == nil {
 		return nil, ErrCollector
 	}
-	sessions, err := basequery.NewSpecification(basequery.SpecificationConfig{
-		DefaultLimit: 50, MaxLimit: 100, MaxRangeDays: maxRangeDays,
-		SortFields: []string{"lastActivityAt", "totalTokens", "estimatedCost", "sessionId"},
-		FilterFields: []basequery.FilterField{
-			{Field: "projectId", Operators: []basequery.FilterOperator{basequery.FilterEqual, basequery.FilterIn}},
-			{Field: "modelKey", Operators: []basequery.FilterOperator{basequery.FilterEqual, basequery.FilterIn}},
-			{Field: "activity", Operators: []basequery.FilterOperator{basequery.FilterEqual}},
-		},
-		DefaultSort: []basequery.SortTerm{{Field: "lastActivityAt", Direction: basequery.SortDescending}},
-		TieBreaker:  basequery.SortTerm{Field: "sessionId", Direction: basequery.SortDescending},
-	})
+	sessions, err := providerquery.NewSessionSpec()
 	if err != nil {
 		return nil, ErrCollector
 	}
-	projects, err := basequery.NewSpecification(basequery.SpecificationConfig{
-		DefaultLimit: 50, MaxLimit: 100, MaxRangeDays: maxRangeDays,
-		SortFields: []string{"lastActivityAt", "totalTokens", "estimatedCost", "displayName", "projectKey"},
-		FilterFields: []basequery.FilterField{
-			{Field: "projectId", Operators: []basequery.FilterOperator{basequery.FilterEqual, basequery.FilterIn}},
-			{Field: "confidence", Operators: []basequery.FilterOperator{basequery.FilterEqual, basequery.FilterIn}},
-		},
-		DefaultSort: []basequery.SortTerm{{Field: "lastActivityAt", Direction: basequery.SortDescending}},
-		TieBreaker:  basequery.SortTerm{Field: "projectKey", Direction: basequery.SortDescending},
-	})
+	projects, err := providerquery.NewProjectSpec()
 	if err != nil {
 		return nil, ErrCollector
 	}
@@ -100,6 +70,11 @@ func NewQueryService(collector *Collector, reader SnapshotReader, dashboard ...R
 	if len(dashboard) == 1 {
 		service.dashboard = dashboard[0]
 	}
+	service.cache = providerquery.NewSnapshotCache[store.CursorSnapshot](
+		agentprovider.Cursor,
+		reader.CursorSnapshot,
+		collector.Refresh,
+	)
 	return service, nil
 }
 
@@ -107,56 +82,20 @@ func (service *QueryService) BindBeginner(beginner providercontrol.Beginner) {
 	if service == nil {
 		return
 	}
-	service.beginner = beginner
-}
-
-func (service *QueryService) withOperation(
-	ctx context.Context,
-	timeout time.Duration,
-	fn func(context.Context) error,
-) error {
-	if service == nil {
-		return ErrCollector
-	}
-	if service.beginner == nil {
-		if ctx == nil {
-			ctx = context.Background()
-		}
-		if timeout > 0 {
-			var cancel context.CancelFunc
-			ctx, cancel = context.WithTimeout(ctx, timeout)
-			defer cancel()
-		}
-		return fn(ctx)
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	operation, err := service.beginner.Begin(ctx, agentprovider.Cursor)
-	if err != nil {
-		return err
-	}
-	defer operation.Finish()
-	opCtx := operation.Context()
-	if timeout > 0 {
-		var cancel context.CancelFunc
-		opCtx, cancel = context.WithTimeout(opCtx, timeout)
-		defer cancel()
-	}
-	return fn(opCtx)
+	service.cache.BindBeginner(beginner)
 }
 
 func (service *QueryService) Refresh(ctx context.Context) error {
 	if service == nil || service.collector == nil || service.reader == nil {
 		return ErrCollector
 	}
-	return service.withOperation(ctx, 0, func(opCtx context.Context) error {
+	return service.cache.WithOperation(ctx, 0, func(opCtx context.Context) error {
 		performed, err := service.collector.RefreshIfDue(opCtx)
 		if err != nil {
 			return err
 		}
 		if performed {
-			service.invalidateSnapshot()
+			service.cache.Invalidate()
 		}
 		return nil
 	})
@@ -166,26 +105,29 @@ func (service *QueryService) RefreshQuota(ctx context.Context) error {
 	if service == nil || service.dashboard == nil || ctx == nil {
 		return ErrCollector
 	}
-	return service.withOperation(ctx, 0, func(opCtx context.Context) error {
+	return service.cache.WithOperation(ctx, 0, func(opCtx context.Context) error {
 		if err := service.dashboard.Refresh(opCtx); err != nil {
 			return err
 		}
-		service.invalidateSnapshot()
-		service.refreshMu.Lock()
-		notifier := service.onRefresh
-		service.refreshMu.Unlock()
-		if notifier != nil {
-			notifier()
-		}
+		service.cache.Invalidate()
+		service.cache.NotifyRefresh()
 		return nil
 	})
+}
+
+func (service *QueryService) loadSnapshot(ctx context.Context) (store.CursorSnapshot, error) {
+	return service.cache.Load(ctx)
+}
+
+func (service *QueryService) invalidateSnapshot() {
+	service.cache.Invalidate()
 }
 
 func (service *QueryService) snapshot(ctx context.Context) (store.CursorSnapshot, error) {
 	if service == nil || service.collector == nil || service.reader == nil {
 		return store.CursorSnapshot{}, ErrCollector
 	}
-	snapshot, err := service.loadSnapshot(ctx)
+	snapshot, err := service.cache.Load(ctx)
 	if err != nil {
 		return store.CursorSnapshot{}, err
 	}
@@ -193,93 +135,25 @@ func (service *QueryService) snapshot(ctx context.Context) (store.CursorSnapshot
 	return snapshot, nil
 }
 
-func (service *QueryService) loadSnapshot(ctx context.Context) (store.CursorSnapshot, error) {
-	service.snapshotMu.RLock()
-	if service.snapshotCache != nil {
-		snapshot := *service.snapshotCache
-		service.snapshotMu.RUnlock()
-		return snapshot, nil
-	}
-	service.snapshotMu.RUnlock()
-
-	service.snapshotLoadMu.Lock()
-	defer service.snapshotLoadMu.Unlock()
-	service.snapshotMu.RLock()
-	if service.snapshotCache != nil {
-		snapshot := *service.snapshotCache
-		service.snapshotMu.RUnlock()
-		return snapshot, nil
-	}
-	epoch := service.snapshotEpoch
-	service.snapshotMu.RUnlock()
-
-	snapshot, err := service.reader.CursorSnapshot(ctx)
-	if errors.Is(err, store.ErrNotFound) {
-		refreshErr := service.withOperation(ctx, 0, func(opCtx context.Context) error {
-			return service.collector.Refresh(opCtx)
-		})
-		if refreshErr != nil {
-			return store.CursorSnapshot{}, refreshErr
-		}
-		snapshot, err = service.reader.CursorSnapshot(ctx)
-	}
-	if err != nil {
-		return store.CursorSnapshot{}, err
-	}
-	service.snapshotMu.Lock()
-	if service.snapshotEpoch == epoch {
-		service.snapshotCache = &snapshot
-	}
-	service.snapshotMu.Unlock()
-	return snapshot, nil
-}
-
-func (service *QueryService) invalidateSnapshot() {
-	service.snapshotMu.Lock()
-	service.snapshotCache = nil
-	service.snapshotEpoch++
-	service.snapshotMu.Unlock()
-}
-
 func (service *QueryService) scheduleLocalRefresh() {
-	service.refreshMu.Lock()
-	if service.localRefreshing {
-		service.refreshMu.Unlock()
+	if service == nil || service.cache == nil {
 		return
 	}
-	service.localRefreshing = true
-	service.refreshMu.Unlock()
-
-	go func() {
-		performed := false
-		err := service.withOperation(context.Background(), time.Minute, func(ctx context.Context) error {
-			var err error
-			performed, err = service.collector.RefreshIfDue(ctx)
-			if performed {
-				performed = err == nil
-			}
-			return err
-		})
-		service.refreshMu.Lock()
-		service.localRefreshing = false
-		notifier := service.onRefresh
-		service.refreshMu.Unlock()
-		if performed && err == nil {
-			service.invalidateSnapshot()
-			if notifier != nil {
-				notifier()
-			}
+	service.cache.ScheduleRefresh("local", time.Minute, func(ctx context.Context) (bool, error) {
+		if service.collector == nil {
+			return false, nil
 		}
-	}()
+		return service.collector.RefreshIfDue(ctx)
+	})
 }
 
 func (service *QueryService) SetGrokBotRefresher(refresher Refresher) {
 	if service == nil {
 		return
 	}
-	service.refreshMu.Lock()
+	service.grokBotMu.Lock()
 	service.grokBot = refresher
-	service.refreshMu.Unlock()
+	service.grokBotMu.Unlock()
 }
 
 // SetRefreshNotifier registers a lightweight invalidation callback. Source
@@ -289,87 +163,12 @@ func (service *QueryService) SetRefreshNotifier(notifier func()) {
 	if service == nil {
 		return
 	}
-	service.refreshMu.Lock()
-	service.onRefresh = notifier
-	service.refreshMu.Unlock()
-}
-
-func (service *QueryService) scheduleDashboardRefresh() {
-	if service == nil || service.dashboard == nil {
-		return
-	}
-	service.refreshMu.Lock()
-	if service.refreshing {
-		service.refreshMu.Unlock()
-		return
-	}
-	service.refreshing = true
-	service.refreshMu.Unlock()
-
-	go func() {
-		performed := true
-		err := service.withOperation(context.Background(), 20*time.Second, func(ctx context.Context) error {
-			var err error
-			if refresher, ok := service.dashboard.(conditionalRefresher); ok {
-				performed, err = refresher.RefreshIfDue(ctx)
-			} else {
-				err = service.dashboard.Refresh(ctx)
-			}
-			return err
-		})
-		service.refreshMu.Lock()
-		service.refreshing = false
-		notifier := service.onRefresh
-		service.refreshMu.Unlock()
-		if performed && err == nil {
-			service.invalidateSnapshot()
-			if notifier != nil {
-				notifier()
-			}
-		}
-	}()
-}
-
-func (service *QueryService) scheduleGrokBotRefresh() {
-	if service == nil {
-		return
-	}
-	service.refreshMu.Lock()
-	if service.grokBot == nil || service.grokRefreshing {
-		service.refreshMu.Unlock()
-		return
-	}
-	service.grokRefreshing = true
-	refresher := service.grokBot
-	service.refreshMu.Unlock()
-
-	go func() {
-		performed := true
-		err := service.withOperation(context.Background(), 20*time.Second, func(ctx context.Context) error {
-			var err error
-			if conditional, ok := refresher.(conditionalRefresher); ok {
-				performed, err = conditional.RefreshIfDue(ctx)
-			} else {
-				err = refresher.Refresh(ctx)
-			}
-			return err
-		})
-		service.refreshMu.Lock()
-		service.grokRefreshing = false
-		notifier := service.onRefresh
-		service.refreshMu.Unlock()
-		if performed && err == nil {
-			service.invalidateSnapshot()
-			if notifier != nil {
-				notifier()
-			}
-		}
-	}()
+	service.cache.SetRefreshNotifier(notifier)
 }
 
 func (service *QueryService) UsageCost(ctx context.Context, request usagecost.UsageCostRequest) (usagecost.UsageCostResponse, error) {
-	rangeValue, err := usageRange(request.Range, request.ExactRange)
-	if err != nil || !validTrendGranularity(request.Granularity) {
+	rangeValue, err := providerquery.UsageRange(request.Range, request.ExactRange)
+	if err != nil || !providerquery.ValidTrendGranularity(request.Granularity) {
 		return usagecost.UsageCostResponse{}, fmt.Errorf("%w: cursor usage request", basequery.ErrValidation)
 	}
 	snapshot, err := service.snapshot(ctx)
@@ -382,7 +181,7 @@ func (service *QueryService) UsageCost(ctx context.Context, request usagecost.Us
 	dashboardEvents, dashboardAvailable, dashboardStale := dashboardEventsInRange(snapshot, *rangeValue)
 	response := usagecost.UsageCostResponse{
 		ProviderContext:   contextFor(snapshot),
-		Meta:              completeMeta(nil),
+		Meta:              providerquery.CompleteMeta(nil),
 		Range:             *rangeValue,
 		ReportingTimeZone: rangeValue.TimeZone,
 		PricingVersions:   []string{},
@@ -391,17 +190,18 @@ func (service *QueryService) UsageCost(ctx context.Context, request usagecost.Us
 		UnpricedReasons:   []usagecost.ReasonCount{},
 		CursorUsagePools:  []usagecost.CursorUsagePoolSummary{},
 	}
-	var dashboardEstimate cursorDashboardCostEstimate
 	if dashboardAvailable {
-		dashboardEstimate = summarizeCursorDashboardCost(dashboardEvents)
-		response.Totals = totalsForDashboardEventsWithEstimate(dashboardEvents, dashboardEstimate)
-		response.CursorUsagePools = cursorUsagePoolSummaries(dashboardEvents)
-		response.Trend = dashboardUsageTrend(dashboardEvents, *rangeValue, request.Granularity)
+		agg := aggregateDashboardUsage(
+			dashboardEvents, *rangeValue, request.Granularity, true, !request.TokenTotalsOnly, true,
+		)
+		response.Totals = agg.totals
+		response.CursorUsagePools = agg.pools
+		response.Trend = agg.trend
 		if request.IncludeActivityDistribution {
 			response.ActivityDistribution = dashboardActivityDistribution(dashboardEvents, *rangeValue)
 		}
-		reported := known(reportedTotalForDashboardEvents(dashboardEvents), basequery.NumericMicroUSD)
-		cursorTokenFee := known(cursorTokenFeeTotalForDashboardEvents(dashboardEvents), basequery.NumericMicroUSD)
+		reported := known(agg.reportedMicros, basequery.NumericMicroUSD)
+		cursorTokenFee := known(agg.tokenFeeMicros, basequery.NumericMicroUSD)
 		dataAsOf := known(snapshot.DashboardWindowEndMS, basequery.NumericMilliseconds)
 		reportedSource := SourceDashboard
 		response.ReportedUSDMicros = &reported
@@ -412,7 +212,7 @@ func (service *QueryService) UsageCost(ctx context.Context, request usagecost.Us
 			response.CursorBilling = cursorBillingSummary(snapshot)
 		}
 		if dashboardStale {
-			response.Meta = partialMeta(nil)
+			response.Meta = providerquery.PartialMeta(nil)
 		}
 		currency := "USD"
 		response.Currency = &currency
@@ -421,28 +221,29 @@ func (service *QueryService) UsageCost(ctx context.Context, request usagecost.Us
 			response.PricingSource = &pricingSource
 			response.PricingVersions = []string{cursorPricingVersion}
 		}
+		if !request.TokenTotalsOnly {
+			response.Models = agg.models
+			response.UnpricedReasons = cursorDashboardUnpricedReasons(agg.estimate)
+		}
 	} else {
-		response.Totals = totalsForUsageEvents(events, exactUsage)
+		agg := aggregateLocalUsage(events, *rangeValue, request.Granularity, exactUsage, true, !request.TokenTotalsOnly)
+		response.Totals = agg.totals
 		response.Totals.TurnCount = known(int64(len(requests)), basequery.NumericCount)
-		response.Trend = usageTrend(events, *rangeValue, request.Granularity, exactUsage)
+		response.Trend = agg.trend
 		if request.IncludeActivityDistribution && exactUsage {
 			response.ActivityDistribution = localActivityDistribution(events, *rangeValue)
 		}
-	}
-	if !request.TokenTotalsOnly {
-		if dashboardAvailable {
-			response.Models = dashboardUsageModels(dashboardEvents, *rangeValue, request.Granularity)
-			response.UnpricedReasons = cursorDashboardUnpricedReasons(dashboardEstimate)
-		} else {
-			response.Models = usageModels(events, *rangeValue, request.Granularity, exactUsage)
-		}
-		if !dashboardAvailable && len(events) > 0 {
-			response.UnpricedReasons = []usagecost.ReasonCount{{
-				Reason: pricing.CostReasonMissingPriceComponent,
-				Count:  known(int64(len(events)), basequery.NumericCount),
-			}}
+		if !request.TokenTotalsOnly {
+			response.Models = agg.models
+			if len(events) > 0 {
+				response.UnpricedReasons = []usagecost.ReasonCount{{
+					Reason: pricing.CostReasonMissingPriceComponent,
+					Count:  known(int64(len(events)), basequery.NumericCount),
+				}}
+			}
 		}
 	}
+	response.ActivitySummary = usagecost.ComputeUsageCostActivitySummary(response, request.Granularity)
 	return response, nil
 }
 
@@ -470,40 +271,42 @@ func (service *QueryService) ListSessions(ctx context.Context, request basequery
 	lifecycleDashboardPartial := dashboardSessionLifecyclePartial(
 		snapshot, sessions, lifecycleDashboardBySession, dashboardAvailable,
 	)
-	offset, limit, err := page(validated.Page, snapshot.Generation, queryFingerprint(validated))
+	fp := providerquery.QueryFingerprint(validated)
+	offset, limit, err := providerquery.Page(validated.Page, snapshot.Generation, fp)
 	if err != nil {
 		return usagecost.SessionListResponse{}, err
 	}
-	items := make([]usagecost.SessionItem, 0, minInt(limit, maxInt(0, len(sessions)-offset)))
-	for _, session := range slicePage(sessions, offset, limit) {
+	pageSessions := providerquery.SlicePage(sessions, offset, limit)
+	items := make([]usagecost.SessionItem, 0, len(pageSessions))
+	for _, session := range pageSessions {
 		if dashboardAvailable && len(lifecycleDashboardBySession[session.ExternalSessionID]) > 0 {
 			items = append(items, dashboardSessionItem(session, lifecycleDashboardBySession[session.ExternalSessionID]))
 		} else {
 			items = append(items, sessionItem(session, usageBySession[session.ExternalSessionID], exactUsage))
 		}
 	}
-	next := pageInfo(offset, limit, len(sessions), snapshot.Generation, queryFingerprint(validated))
-	allEvents := make([]store.CursorUsageEvent, 0)
-	pageEvents := make([]store.CursorUsageEvent, 0)
-	for _, session := range sessions {
-		allEvents = append(allEvents, usageBySession[session.ExternalSessionID]...)
-	}
-	for _, item := range slicePage(sessions, offset, limit) {
-		pageEvents = append(pageEvents, usageBySession[item.ExternalSessionID]...)
-	}
-	pageSessions := slicePage(sessions, offset, limit)
-	matchedTotals := totalsForUsageEvents(allEvents, exactUsage)
-	pageTotals := totalsForUsageEvents(pageEvents, exactUsage)
+	next := providerquery.PageInfo(offset, limit, len(sessions), snapshot.Generation, fp)
+	var matchedTotals, pageTotals usagecost.UsageTotals
 	if useDashboard {
 		matchedTotals = totalsForDashboardEvents(dashboardEventsForSessions(dashboardBySession, sessions))
 		pageTotals = totalsForDashboardEvents(dashboardEventsForSessions(dashboardBySession, pageSessions))
 	} else {
+		allEvents := make([]store.CursorUsageEvent, 0)
+		pageEvents := make([]store.CursorUsageEvent, 0)
+		for _, session := range sessions {
+			allEvents = append(allEvents, usageBySession[session.ExternalSessionID]...)
+		}
+		for _, item := range pageSessions {
+			pageEvents = append(pageEvents, usageBySession[item.ExternalSessionID]...)
+		}
+		matchedTotals = totalsForUsageEvents(allEvents, exactUsage)
+		pageTotals = totalsForUsageEvents(pageEvents, exactUsage)
 		matchedTotals.TurnCount = known(cursorSessionRequestCount(sessions), basequery.NumericCount)
 		pageTotals.TurnCount = known(cursorSessionRequestCount(pageSessions), basequery.NumericCount)
 	}
-	meta := completeMeta(next)
+	meta := providerquery.CompleteMeta(next)
 	if dashboardAvailable && (dashboardPartial || !dashboardAttributable || lifecycleDashboardPartial) {
-		meta = partialMeta(next)
+		meta = providerquery.PartialMeta(next)
 	}
 	return usagecost.SessionListResponse{
 		ProviderContext: contextFor(snapshot), Meta: meta, Items: items,
@@ -564,11 +367,8 @@ func (service *QueryService) SessionDetail(ctx context.Context, request usagecos
 		}
 		return requests[i].EventID < requests[j].EventID
 	})
-	offset, limit, err := page(
-		request.TurnPage,
-		snapshot.Generation,
-		digestString("session-turns:" + session.ExternalSessionID)[:16],
-	)
+	turnFP := digestString("session-turns:" + session.ExternalSessionID)[:16]
+	offset, limit, err := providerquery.Page(request.TurnPage, snapshot.Generation, turnFP)
 	if err != nil {
 		return usagecost.SessionDetailResponse{}, err
 	}
@@ -577,7 +377,7 @@ func (service *QueryService) SessionDetail(ctx context.Context, request usagecos
 	for _, event := range events {
 		usageByID[event.EventID] = event
 	}
-	for _, requestEvent := range slicePage(requests, offset, limit) {
+	for _, requestEvent := range providerquery.SlicePage(requests, offset, limit) {
 		usageEvent, hasUsage := usageByID[requestEvent.EventID]
 		turnTotals := unavailableUsageTotals()
 		model := modelAttribution(nil)
@@ -595,31 +395,34 @@ func (service *QueryService) SessionDetail(ctx context.Context, request usagecos
 			UnpricedReason: pointerCostReason(pricing.CostReasonMissingPriceComponent),
 		})
 	}
-	turnPage := pageInfo(
-		offset,
-		limit,
-		len(requests),
-		snapshot.Generation,
-		digestString("session-turns:" + session.ExternalSessionID)[:16],
-	)
-	item := sessionItem(*session, events, exactUsage)
-	models := usageModels(events, rangeValue, usagecost.TrendDay, exactUsage)
-	trend := usageTrend(events, rangeValue, usagecost.TrendDay, exactUsage)
-	meta := completeMeta(nil)
+	turnPage := providerquery.PageInfo(offset, limit, len(requests), snapshot.Generation, turnFP)
+	meta := providerquery.CompleteMeta(nil)
 	pricingVersions := []string{}
 	var pricingSource, currency *string
+	var item usagecost.SessionItem
+	var models []usagecost.UsageModelItem
+	var trend []usagecost.TrendPoint
 	if useDashboard {
-		item = dashboardSessionItem(*session, sessionDashboardEvents)
-		models = dashboardUsageModels(sessionDashboardEvents, rangeValue, usagecost.TrendDay)
-		trend = dashboardUsageTrend(sessionDashboardEvents, rangeValue, usagecost.TrendDay)
+		agg := aggregateDashboardUsage(sessionDashboardEvents, rangeValue, usagecost.TrendDay, true, true, false)
+		item = sessionItemWithTotals(*session, agg.totals)
+		item.Model = dashboardModelAttribution(sessionDashboardEvents, session.ModelKey)
+		models = agg.models
+		trend = agg.trend
 		if dashboardPartial || !dashboardAttributable {
-			meta = partialMeta(nil)
+			meta = providerquery.PartialMeta(nil)
 		}
 		if item.Totals.EstimatedUSDMicros.Value != nil {
 			source, currencyValue := cursorPricingSourceURL, "USD"
 			pricingSource, currency = &source, &currencyValue
 			pricingVersions = []string{cursorPricingVersion}
 		}
+	} else {
+		agg := aggregateLocalUsage(events, rangeValue, usagecost.TrendDay, exactUsage, true, true)
+		totals := agg.totals
+		totals.TurnCount = known(session.RequestCount, basequery.NumericCount)
+		item = sessionItemWithTotals(*session, totals)
+		models = agg.models
+		trend = agg.trend
 	}
 	return usagecost.SessionDetailResponse{
 		ProviderContext: contextFor(snapshot), Meta: meta, PricingSource: pricingSource, Currency: currency,
@@ -655,36 +458,35 @@ func (service *QueryService) ListProjects(ctx context.Context, request basequery
 	groups := projectGroups(sessions, rangeEvents, rangeRequests, dashboardBySession)
 	exactUsage := exactUsageAvailable(snapshot)
 	sortCursorProjects(groups, validated.Sort[0], exactUsage, useDashboard)
-	offset, limit, err := page(validated.Page, snapshot.Generation, queryFingerprint(validated))
+	fp := providerquery.QueryFingerprint(validated)
+	offset, limit, err := providerquery.Page(validated.Page, snapshot.Generation, fp)
 	if err != nil {
 		return usagecost.ProjectListResponse{}, err
 	}
-	items := make([]usagecost.ProjectItem, 0)
-	for _, group := range slicePage(groups, offset, limit) {
+	pageGroups := providerquery.SlicePage(groups, offset, limit)
+	items := make([]usagecost.ProjectItem, 0, len(pageGroups))
+	for _, group := range pageGroups {
 		items = append(items, projectItem(group, exactUsage, useDashboard))
 	}
-	globalEvents := rangeEvents
-	globalRequests := rangeRequests
-	pageEvents := make([]store.CursorUsageEvent, 0)
-	for _, group := range slicePage(groups, offset, limit) {
-		pageEvents = append(pageEvents, group.events...)
-	}
-	pageRequests := make([]store.CursorRequestEvent, 0)
-	for _, group := range slicePage(groups, offset, limit) {
-		pageRequests = append(pageRequests, group.requests...)
-	}
-	globalTotals := totalsForUsageEvents(globalEvents, exactUsage)
-	pageTotals := totalsForUsageEvents(pageEvents, exactUsage)
+	var globalTotals, pageTotals usagecost.UsageTotals
 	if useDashboard {
 		globalTotals = totalsForDashboardEvents(dashboardEventsForProjectGroups(groups))
-		pageTotals = totalsForDashboardEvents(dashboardEventsForProjectGroups(slicePage(groups, offset, limit)))
+		pageTotals = totalsForDashboardEvents(dashboardEventsForProjectGroups(pageGroups))
 	} else {
-		globalTotals.TurnCount = known(int64(len(globalRequests)), basequery.NumericCount)
+		pageEvents := make([]store.CursorUsageEvent, 0)
+		pageRequests := make([]store.CursorRequestEvent, 0)
+		for _, group := range pageGroups {
+			pageEvents = append(pageEvents, group.events...)
+			pageRequests = append(pageRequests, group.requests...)
+		}
+		globalTotals = totalsForUsageEvents(rangeEvents, exactUsage)
+		pageTotals = totalsForUsageEvents(pageEvents, exactUsage)
+		globalTotals.TurnCount = known(int64(len(rangeRequests)), basequery.NumericCount)
 		pageTotals.TurnCount = known(int64(len(pageRequests)), basequery.NumericCount)
 	}
-	meta := completeMeta(pageInfo(offset, limit, len(groups), snapshot.Generation, queryFingerprint(validated)))
+	meta := providerquery.CompleteMeta(providerquery.PageInfo(offset, limit, len(groups), snapshot.Generation, fp))
 	if useDashboard && dashboardPartial {
-		meta = partialMeta(meta.Page)
+		meta = providerquery.PartialMeta(meta.Page)
 	}
 	return usagecost.ProjectListResponse{
 		ProviderContext: contextFor(snapshot), Meta: meta,
@@ -699,7 +501,7 @@ func (service *QueryService) ProjectDetail(ctx context.Context, request usagecos
 	if err != nil {
 		return usagecost.ProjectDetailResponse{}, err
 	}
-	rangeValue, err := usageRange(request.Range, request.ExactRange)
+	rangeValue, err := providerquery.UsageRange(request.Range, request.ExactRange)
 	if err != nil {
 		return usagecost.ProjectDetailResponse{}, err
 	}
@@ -720,28 +522,24 @@ func (service *QueryService) ProjectDetail(ctx context.Context, request usagecos
 	if selected == nil {
 		return usagecost.ProjectDetailResponse{}, basequery.NewNotFoundFailure(nil)
 	}
-	sessionOffset, sessionLimit, err := page(
-		request.SessionPage,
-		snapshot.Generation,
-		digestString("project-sessions:" + request.DimensionKey)[:16],
-	)
+	sessionFP := digestString("project-sessions:" + request.DimensionKey)[:16]
+	sessionOffset, sessionLimit, err := providerquery.Page(request.SessionPage, snapshot.Generation, sessionFP)
 	if err != nil {
 		return usagecost.ProjectDetailResponse{}, err
 	}
-	modelOffset, modelLimit, err := page(
-		request.ModelPage,
-		snapshot.Generation,
-		digestString("project-models:" + request.DimensionKey)[:16],
-	)
+	modelFP := digestString("project-models:" + request.DimensionKey)[:16]
+	modelOffset, modelLimit, err := providerquery.Page(request.ModelPage, snapshot.Generation, modelFP)
 	if err != nil {
 		return usagecost.ProjectDetailResponse{}, err
 	}
 	usageBySession := groupUsageBySession(selected.events)
 	sessionItems := make([]usagecost.ProjectSessionItem, 0)
-	for _, session := range slicePage(selected.sessions, sessionOffset, sessionLimit) {
-		item := sessionItem(session, usageBySession[session.ExternalSessionID], exactUsage)
+	for _, session := range providerquery.SlicePage(selected.sessions, sessionOffset, sessionLimit) {
+		var item usagecost.SessionItem
 		if useDashboard {
 			item = dashboardSessionItem(session, dashboardBySession[session.ExternalSessionID])
+		} else {
+			item = sessionItem(session, usageBySession[session.ExternalSessionID], exactUsage)
 		}
 		sessionItems = append(sessionItems, usagecost.ProjectSessionItem{
 			SessionID: item.SessionID, DisplayTitle: item.DisplayTitle, TitleConfidence: item.TitleConfidence,
@@ -749,40 +547,46 @@ func (service *QueryService) ProjectDetail(ctx context.Context, request usagecos
 			Activity: item.Activity, LastActivityAt: item.LastActivityAt, Totals: item.Totals,
 		})
 	}
-	models := usageModels(selected.events, *rangeValue, usagecost.TrendDay, exactUsage)
+	var models []usagecost.UsageModelItem
+	var daily []usagecost.ProjectDailyPoint
+	var item usagecost.ProjectItem
+	var globalTotals usagecost.UsageTotals
 	if useDashboard {
-		models = dashboardUsageModels(selected.dashboardEvents, *rangeValue, usagecost.TrendDay)
-	}
-	modelItems := make([]usagecost.ProjectModelItem, 0)
-	for _, item := range slicePage(models, modelOffset, modelLimit) {
-		modelItems = append(modelItems, usagecost.ProjectModelItem{DimensionKey: item.DimensionKey, Model: item.Model, Totals: item.Totals})
-	}
-	globalTotals := totalsForUsageEvents(usageEventsInRange(snapshot.UsageEvents, *rangeValue), exactUsage)
-	if useDashboard {
+		agg := aggregateDashboardUsage(selected.dashboardEvents, *rangeValue, usagecost.TrendDay, true, true, false)
+		models = agg.models
+		daily = providerquery.ProjectDaily(agg.trend, "high", SourceDashboard, "official_usage_event")
+		item = projectItemWithTotals(*selected, agg.totals)
 		globalTotals = totalsForDashboardEvents(dashboardEvents)
 	} else {
+		agg := aggregateLocalUsage(selected.events, *rangeValue, usagecost.TrendDay, exactUsage, true, true)
+		models = agg.models
+		daily = providerquery.ProjectDaily(agg.trend, "high", "cursor_state_usage", "exact_usage_event")
+		totals := agg.totals
+		totals.TurnCount = known(int64(len(selected.requests)), basequery.NumericCount)
+		item = projectItemWithTotals(*selected, totals)
+		globalTotals = totalsForUsageEvents(rangeEvents, exactUsage)
 		globalTotals.TurnCount = known(int64(len(rangeRequests)), basequery.NumericCount)
 	}
-	meta := completeMeta(nil)
-	if useDashboard && dashboardPartial {
-		meta = partialMeta(nil)
+	modelItems := make([]usagecost.ProjectModelItem, 0)
+	for _, m := range providerquery.SlicePage(models, modelOffset, modelLimit) {
+		modelItems = append(modelItems, usagecost.ProjectModelItem{DimensionKey: m.DimensionKey, Model: m.Model, Totals: m.Totals})
 	}
-	daily := projectDaily(selected.events, *rangeValue, exactUsage)
-	if useDashboard {
-		daily = dashboardProjectDaily(selected.dashboardEvents, *rangeValue)
+	meta := providerquery.CompleteMeta(nil)
+	if useDashboard && dashboardPartial {
+		meta = providerquery.PartialMeta(nil)
 	}
 	return usagecost.ProjectDetailResponse{
 		ProviderContext: contextFor(snapshot), Meta: meta, Range: *rangeValue,
-		ReportingTimeZone: rangeValue.TimeZone, PricingVersions: []string{}, Item: projectItem(*selected, exactUsage, useDashboard),
+		ReportingTimeZone: rangeValue.TimeZone, PricingVersions: []string{}, Item: item,
 		Daily:       daily,
-		SessionPage: *pageInfo(sessionOffset, sessionLimit, len(selected.sessions), snapshot.Generation, digestString("project-sessions:" + request.DimensionKey)[:16]), Sessions: sessionItems,
-		ModelPage: *pageInfo(modelOffset, modelLimit, len(models), snapshot.Generation, digestString("project-models:" + request.DimensionKey)[:16]), Models: modelItems,
+		SessionPage: *providerquery.PageInfo(sessionOffset, sessionLimit, len(selected.sessions), snapshot.Generation, sessionFP), Sessions: sessionItems,
+		ModelPage: *providerquery.PageInfo(modelOffset, modelLimit, len(models), snapshot.Generation, modelFP), Models: modelItems,
 		GlobalTotals: globalTotals,
 	}, nil
 }
 
 func (service *QueryService) InvocationUsage(ctx context.Context, request invocationusage.InvocationUsageRequest) (invocationusage.InvocationUsageResponse, error) {
-	rangeValue, err := basequery.NormalizeExactTimeRange(request.Range, maxRangeDays)
+	rangeValue, err := basequery.NormalizeExactTimeRange(request.Range, providerquery.MaxRangeDays)
 	if err != nil || (request.Granularity != invocationusage.GranularityHour && request.Granularity != invocationusage.GranularityDay) ||
 		(request.SourceClass != invocationusage.SourceClassAll && request.SourceClass != invocationusage.SourceClassStructured && request.SourceClass != invocationusage.SourceClassDetected) {
 		return invocationusage.InvocationUsageResponse{}, basequery.NewValidationFailure("invocationUsage", nil)
@@ -799,46 +603,64 @@ func (service *QueryService) InvocationUsage(ctx context.Context, request invoca
 			}
 		}
 	}
-	return invocationResponse(snapshot, *rangeValue, request, tools), nil
+	return providerquery.BuildInvocationResponse(
+		tools,
+		*rangeValue,
+		request,
+		providerquery.InvocationOptions{
+			ProviderContext: contextFor(snapshot),
+			Meta:            providerquery.CompleteMeta(nil),
+			AIEditCount:     cursorAIEditCount(snapshot, *rangeValue),
+		},
+		func(event store.CursorToolEvent) providerquery.ToolFact {
+			return providerquery.ToolFact{
+				OccurredAtMS:      event.OccurredAtMS,
+				ExternalSessionID: event.ExternalSessionID,
+				ToolName:          event.ToolName,
+				Outcome:           event.Outcome,
+				Source:            event.Provenance,
+			}
+		},
+	), nil
 }
 
 func contextFor(snapshot store.CursorSnapshot) agentprovider.Context {
-	context := agentprovider.Context{
+	ctx := agentprovider.Context{
 		EffectiveProvider: agentprovider.Cursor,
 		Capabilities:      []string{"sessions", "projects", "models", "tools", "ai_edits", "requests"},
 		Coverage:          []agentprovider.Coverage{},
 	}
 	tokensAvailable := false
 	if len(snapshot.DashboardQuotaObservations) > 0 {
-		context.Capabilities = append(context.Capabilities, "quota")
+		ctx.Capabilities = append(ctx.Capabilities, "quota")
 	}
 	for _, source := range snapshot.Sources {
-		context.Sources = append(context.Sources, source.SourceKey)
+		ctx.Sources = append(ctx.Sources, source.SourceKey)
 		capability := sourceCapability(source.SourceKey)
-		context.Coverage = append(context.Coverage, agentprovider.Coverage{
+		ctx.Coverage = append(ctx.Coverage, agentprovider.Coverage{
 			Capability: capability, State: source.State, Source: source.SourceKey, Reason: source.CoverageState,
 			ItemCount: &source.RowCount,
 		})
 		if source.SourceKey == SourceState && source.State == "available" {
 			tokensAvailable = true
 		}
-		if source.SourceKey == SourceDashboardGrokBot && !containsString(context.Capabilities, "quota") {
-			context.Capabilities = append(context.Capabilities, "quota")
+		if source.SourceKey == SourceDashboardGrokBot && !providerquery.ContainsString(ctx.Capabilities, "quota") {
+			ctx.Capabilities = append(ctx.Capabilities, "quota")
 		}
 		if source.SourceKey == SourceDashboard && source.LastSuccessAtMS != nil {
 			tokensAvailable = true
-			if !containsString(context.Capabilities, "reported_cost") {
-				context.Capabilities = append(context.Capabilities, "reported_cost")
+			if !providerquery.ContainsString(ctx.Capabilities, "reported_cost") {
+				ctx.Capabilities = append(ctx.Capabilities, "reported_cost")
 			}
-			if !containsString(context.Capabilities, "estimated_cost") {
-				context.Capabilities = append(context.Capabilities, "estimated_cost")
+			if !providerquery.ContainsString(ctx.Capabilities, "estimated_cost") {
+				ctx.Capabilities = append(ctx.Capabilities, "estimated_cost")
 			}
 		}
 	}
 	if tokensAvailable {
-		context.Capabilities = append(context.Capabilities, "tokens")
+		ctx.Capabilities = append(ctx.Capabilities, "tokens")
 	}
-	return context
+	return ctx
 }
 
 func sourceCapability(source string) string {
@@ -860,28 +682,16 @@ func sourceCapability(source string) string {
 	}
 }
 
-func usageRange(local basequery.LocalDateRange, exact *basequery.UTCTimeRange) (*basequery.UTCTimeRange, error) {
-	if exact != nil {
-		if local != (basequery.LocalDateRange{}) {
-			return nil, basequery.NewValidationFailure("range", nil)
-		}
-		return basequery.NormalizeExactTimeRange(*exact, maxRangeDays)
-	}
-	return basequery.NormalizeLocalDateRange(local, maxRangeDays)
-}
-
-func validTrendGranularity(value usagecost.TrendGranularity) bool {
-	return value == usagecost.TrendHour || value == usagecost.TrendDay || value == usagecost.TrendWeek || value == usagecost.TrendMonth
-}
-
 func usageEventsInRange(events []store.CursorUsageEvent, rangeValue basequery.UTCTimeRange) []store.CursorUsageEvent {
-	result := make([]store.CursorUsageEvent, 0)
-	for _, event := range events {
-		if event.OccurredAtMS >= rangeValue.StartAtMS && event.OccurredAtMS < rangeValue.EndAtMS {
-			result = append(result, event)
-		}
-	}
-	return result
+	return providerquery.FilterSlice(events, func(event store.CursorUsageEvent) bool {
+		return event.OccurredAtMS >= rangeValue.StartAtMS && event.OccurredAtMS < rangeValue.EndAtMS
+	})
+}
+
+func requestEventsInRange(events []store.CursorRequestEvent, rangeValue basequery.UTCTimeRange) []store.CursorRequestEvent {
+	return providerquery.FilterSlice(events, func(event store.CursorRequestEvent) bool {
+		return event.OccurredAtMS >= rangeValue.StartAtMS && event.OccurredAtMS < rangeValue.EndAtMS
+	})
 }
 
 func dashboardEventsInRange(snapshot store.CursorSnapshot, rangeValue basequery.UTCTimeRange) ([]store.CursorDashboardUsageEvent, bool, bool) {
@@ -889,60 +699,468 @@ func dashboardEventsInRange(snapshot store.CursorSnapshot, rangeValue basequery.
 		snapshot.DashboardWindowEndMS <= rangeValue.StartAtMS {
 		return nil, false, false
 	}
-	result := make([]store.CursorDashboardUsageEvent, 0)
-	for _, event := range snapshot.DashboardUsageEvents {
-		if event.OccurredAtMS >= rangeValue.StartAtMS && event.OccurredAtMS < rangeValue.EndAtMS {
-			result = append(result, event)
-		}
-	}
+	result := providerquery.FilterSlice(snapshot.DashboardUsageEvents, func(event store.CursorDashboardUsageEvent) bool {
+		return event.OccurredAtMS >= rangeValue.StartAtMS && event.OccurredAtMS < rangeValue.EndAtMS
+	})
 	partial := snapshot.DashboardWindowStartMS > rangeValue.StartAtMS ||
 		snapshot.DashboardWindowEndMS < rangeValue.EndAtMS
 	return result, true, partial
 }
 
-func reportedTotalForDashboardEvents(events []store.CursorDashboardUsageEvent) int64 {
-	var total int64
-	for _, event := range events {
-		total += event.ReportedChargeMicros * event.OccurrenceCount
-	}
-	return total
+type dashboardTotalsAcc struct {
+	turns, input, output, cacheWrite, cacheRead int64
+	first, last                                 int64
+	reportedMicros, tokenFeeMicros              int64
+	eventCount                                  int
+	hasPriceable                                bool
+	pricedTurns, unpricedTurns                  int64
+	unpricedReasons                             map[pricing.CostReason]int64
+	numerator                                   *big.Int
 }
 
-func cursorTokenFeeTotalForDashboardEvents(events []store.CursorDashboardUsageEvent) int64 {
-	var total int64
-	for _, event := range events {
-		total += event.CursorTokenFeeMicros * event.OccurrenceCount
-	}
-	return total
-}
-
-func cursorUsagePoolSummaries(events []store.CursorDashboardUsageEvent) []usagecost.CursorUsagePoolSummary {
-	eventsByPool := map[string][]store.CursorDashboardUsageEvent{
-		pricing.CursorUsagePoolModels:      {},
-		pricing.CursorUsagePoolOtherModels: {},
-	}
-	for _, event := range events {
-		poolID := pricing.CursorUsagePoolUnknown
-		if event.ModelKey != nil {
-			poolID = pricing.CursorUsagePoolForModel(*event.ModelKey, event.OccurredAtMS)
+func (a *dashboardTotalsAcc) add(
+	event store.CursorDashboardUsageEvent,
+	reason pricing.CostReason,
+	eventNumerator *big.Int,
+) {
+	occ := event.OccurrenceCount
+	a.eventCount++
+	a.turns += occ
+	a.input += event.InputTokens * occ
+	a.output += event.OutputTokens * occ
+	a.cacheWrite += event.CacheWriteTokens * occ
+	a.cacheRead += event.CacheReadTokens * occ
+	a.first = minPositive(a.first, event.OccurredAtMS)
+	a.last = maxInt64(a.last, event.OccurredAtMS)
+	a.reportedMicros += event.ReportedChargeMicros * occ
+	a.tokenFeeMicros += event.CursorTokenFeeMicros * occ
+	if reason != pricing.CostReasonPriced {
+		a.unpricedTurns += occ
+		if a.unpricedReasons == nil {
+			a.unpricedReasons = make(map[pricing.CostReason]int64)
 		}
-		eventsByPool[poolID] = append(eventsByPool[poolID], event)
+		a.unpricedReasons[reason] += occ
+		return
 	}
-	poolIDs := []string{pricing.CursorUsagePoolModels, pricing.CursorUsagePoolOtherModels}
-	if len(eventsByPool[pricing.CursorUsagePoolUnknown]) > 0 {
-		poolIDs = append(poolIDs, pricing.CursorUsagePoolUnknown)
+	a.hasPriceable = true
+	a.pricedTurns += occ
+	if a.numerator == nil {
+		a.numerator = new(big.Int)
 	}
-	result := make([]usagecost.CursorUsagePoolSummary, 0, len(poolIDs))
-	for _, poolID := range poolIDs {
-		poolEvents := eventsByPool[poolID]
-		result = append(result, usagecost.CursorUsagePoolSummary{
-			PoolID:                  poolID,
-			Totals:                  totalsForDashboardEvents(poolEvents),
-			ReportedUSDMicros:       known(reportedTotalForDashboardEvents(poolEvents), basequery.NumericMicroUSD),
-			CursorTokenFeeUSDMicros: known(cursorTokenFeeTotalForDashboardEvents(poolEvents), basequery.NumericMicroUSD),
-		})
+	if eventNumerator != nil {
+		a.numerator.Add(a.numerator, eventNumerator)
 	}
-	return result
+}
+
+func (a *dashboardTotalsAcc) build() (usagecost.UsageTotals, cursorDashboardCostEstimate) {
+	estimate := cursorDashboardCostEstimate{
+		pricedTurnCount:     a.pricedTurns,
+		unpricedTurnCount:   a.unpricedTurns,
+		unpricedReasonCount: a.unpricedReasons,
+	}
+	if estimate.unpricedReasonCount == nil {
+		estimate.unpricedReasonCount = make(map[pricing.CostReason]int64)
+	}
+	if a.eventCount == 0 || a.hasPriceable {
+		num := a.numerator
+		if num == nil {
+			num = new(big.Int)
+		}
+		quotient, remainder := new(big.Int), new(big.Int)
+		quotient.QuoRem(num, big.NewInt(cursorTokensPerMillion), remainder)
+		if remainder.Cmp(big.NewInt(cursorTokensPerMillion/2)) >= 0 {
+			quotient.Add(quotient, big.NewInt(1))
+		}
+		if quotient.IsInt64() {
+			estimate.estimatedUSDMicros = quotient.Int64()
+			estimate.pricingVersion = cursorPricingVersion
+			estimate.hasKnownEstimate = true
+		}
+	}
+	estimated := unknown(basequery.NumericMicroUSD, basequery.UnknownUnavailable)
+	if estimate.hasKnownEstimate {
+		estimated = known(estimate.estimatedUSDMicros, basequery.NumericMicroUSD)
+	}
+	firstActivity, lastActivity := providerquery.ActivityBoundaries(a.turns, a.first, a.last)
+	return usagecost.UsageTotals{
+		TurnCount:          known(a.turns, basequery.NumericCount),
+		InputTokens:        known(a.input+a.cacheWrite, basequery.NumericTokens),
+		CachedInputTokens:  known(a.cacheRead, basequery.NumericTokens),
+		OutputTokens:       known(a.output, basequery.NumericTokens),
+		ReasoningTokens:    unknown(basequery.NumericTokens, basequery.UnknownUnavailable),
+		TotalTokens:        known(a.input+a.output+a.cacheWrite+a.cacheRead, basequery.NumericTokens),
+		EstimatedUSDMicros: estimated,
+		PricedTurnCount:    known(estimate.pricedTurnCount, basequery.NumericCount),
+		UnpricedTurnCount:  known(estimate.unpricedTurnCount, basequery.NumericCount),
+		FirstActivityAtMS:  firstActivity,
+		LastActivityAtMS:   lastActivity,
+	}, estimate
+}
+
+func computeDashboardEventNumerator(event store.CursorDashboardUsageEvent) (pricing.CostReason, *big.Int) {
+	reason, rate := cursorDashboardEventPrice(event)
+	if reason != pricing.CostReasonPriced {
+		return reason, nil
+	}
+	num := new(big.Int)
+	occurrences := big.NewInt(event.OccurrenceCount)
+	addCursorCostComponent(num, event.InputTokens, rate.InputMicros, occurrences)
+	if rate.CacheWriteMicros != nil {
+		addCursorCostComponent(num, event.CacheWriteTokens, *rate.CacheWriteMicros, occurrences)
+	}
+	addCursorCostComponent(num, event.CacheReadTokens, rate.CacheReadMicros, occurrences)
+	addCursorCostComponent(num, event.OutputTokens, rate.OutputMicros, occurrences)
+	return reason, num
+}
+
+type dashboardAggregateResult struct {
+	totals         usagecost.UsageTotals
+	estimate       cursorDashboardCostEstimate
+	reportedMicros int64
+	tokenFeeMicros int64
+	trend          []usagecost.TrendPoint
+	models         []usagecost.UsageModelItem
+	pools          []usagecost.CursorUsagePoolSummary
+}
+
+func aggregateDashboardUsage(
+	events []store.CursorDashboardUsageEvent,
+	rangeValue basequery.UTCTimeRange,
+	granularity usagecost.TrendGranularity,
+	includeTrend, includeModels, includePools bool,
+) dashboardAggregateResult {
+	var location *time.Location
+	if includeTrend || includeModels {
+		if loc, err := time.LoadLocation(rangeValue.TimeZone); err == nil {
+			location = loc
+		}
+	}
+	type trendBucket struct {
+		start, end time.Time
+		acc        dashboardTotalsAcc
+	}
+	type modelGroup struct {
+		acc     dashboardTotalsAcc
+		buckets map[int64]*trendBucket
+	}
+
+	var global dashboardTotalsAcc
+	var trendBuckets map[int64]*trendBucket
+	if includeTrend && location != nil {
+		trendBuckets = make(map[int64]*trendBucket)
+	}
+	var modelGroups map[string]*modelGroup
+	if includeModels {
+		modelGroups = make(map[string]*modelGroup)
+	}
+	var poolAccs map[string]*dashboardTotalsAcc
+	if includePools {
+		poolAccs = map[string]*dashboardTotalsAcc{
+			pricing.CursorUsagePoolModels:      {},
+			pricing.CursorUsagePoolOtherModels: {},
+		}
+	}
+
+	for _, event := range events {
+		reason, num := computeDashboardEventNumerator(event)
+		global.add(event, reason, num)
+
+		if includePools {
+			poolID := pricing.CursorUsagePoolUnknown
+			if event.ModelKey != nil {
+				poolID = pricing.CursorUsagePoolForModel(*event.ModelKey, event.OccurredAtMS)
+			}
+			acc := poolAccs[poolID]
+			if acc == nil {
+				acc = &dashboardTotalsAcc{}
+				poolAccs[poolID] = acc
+			}
+			acc.add(event, reason, num)
+		}
+
+		var bucketKey int64
+		var bucketStart, bucketEnd time.Time
+		if location != nil {
+			bucketStart, bucketEnd = providerquery.BucketBounds(event.OccurredAtMS, location, granularity)
+			bucketKey = bucketStart.UnixMilli()
+		}
+
+		if trendBuckets != nil {
+			tb := trendBuckets[bucketKey]
+			if tb == nil {
+				tb = &trendBucket{start: bucketStart, end: bucketEnd}
+				trendBuckets[bucketKey] = tb
+			}
+			tb.acc.add(event, reason, num)
+		}
+
+		if modelGroups != nil {
+			mKey := "unknown"
+			if event.ModelKey != nil {
+				mKey = *event.ModelKey
+			}
+			mg := modelGroups[mKey]
+			if mg == nil {
+				mg = &modelGroup{}
+				if location != nil {
+					mg.buckets = make(map[int64]*trendBucket)
+				}
+				modelGroups[mKey] = mg
+			}
+			mg.acc.add(event, reason, num)
+			if mg.buckets != nil {
+				mtb := mg.buckets[bucketKey]
+				if mtb == nil {
+					mtb = &trendBucket{start: bucketStart, end: bucketEnd}
+					mg.buckets[bucketKey] = mtb
+				}
+				mtb.acc.add(event, reason, num)
+			}
+		}
+	}
+
+	buildTrend := func(buckets map[int64]*trendBucket) []usagecost.TrendPoint {
+		if len(buckets) == 0 {
+			return []usagecost.TrendPoint{}
+		}
+		keys := make([]int64, 0, len(buckets))
+		for k := range buckets {
+			keys = append(keys, k)
+		}
+		sort.Slice(keys, func(i, j int) bool { return keys[i] < keys[j] })
+		points := make([]usagecost.TrendPoint, 0, len(keys))
+		for _, k := range keys {
+			b := buckets[k]
+			t, _ := b.acc.build()
+			points = append(points, usagecost.TrendPoint{
+				Key:       providerquery.TrendKey(b.start, granularity),
+				StartAtMS: known(b.start.UnixMilli(), basequery.NumericMilliseconds),
+				EndAtMS:   known(b.end.UnixMilli(), basequery.NumericMilliseconds),
+				Totals:    t,
+			})
+		}
+		return points
+	}
+
+	totals, estimate := global.build()
+	res := dashboardAggregateResult{
+		totals:         totals,
+		estimate:       estimate,
+		reportedMicros: global.reportedMicros,
+		tokenFeeMicros: global.tokenFeeMicros,
+		trend:          []usagecost.TrendPoint{},
+		models:         []usagecost.UsageModelItem{},
+		pools:          []usagecost.CursorUsagePoolSummary{},
+	}
+	if includeTrend && location != nil {
+		res.trend = buildTrend(trendBuckets)
+	}
+	if includeModels && len(modelGroups) > 0 {
+		keys := make([]string, 0, len(modelGroups))
+		for k := range modelGroups {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		models := make([]usagecost.UsageModelItem, 0, len(keys))
+		for _, k := range keys {
+			var modelPtr *string
+			if k != "unknown" {
+				v := k
+				modelPtr = &v
+			}
+			mg := modelGroups[k]
+			t, _ := mg.acc.build()
+			models = append(models, usagecost.UsageModelItem{
+				DimensionKey: k,
+				Model:        modelAttribution(modelPtr),
+				Totals:       t,
+				Trend:        buildTrend(mg.buckets),
+			})
+		}
+		res.models = models
+	}
+	if includePools {
+		poolIDs := []string{pricing.CursorUsagePoolModels, pricing.CursorUsagePoolOtherModels}
+		if unknownAcc := poolAccs[pricing.CursorUsagePoolUnknown]; unknownAcc != nil && unknownAcc.eventCount > 0 {
+			poolIDs = append(poolIDs, pricing.CursorUsagePoolUnknown)
+		}
+		pools := make([]usagecost.CursorUsagePoolSummary, 0, len(poolIDs))
+		for _, poolID := range poolIDs {
+			acc := poolAccs[poolID]
+			t, _ := acc.build()
+			pools = append(pools, usagecost.CursorUsagePoolSummary{
+				PoolID:                  poolID,
+				Totals:                  t,
+				ReportedUSDMicros:       known(acc.reportedMicros, basequery.NumericMicroUSD),
+				CursorTokenFeeUSDMicros: known(acc.tokenFeeMicros, basequery.NumericMicroUSD),
+			})
+		}
+		res.pools = pools
+	}
+	return res
+}
+
+type localAggregateResult struct {
+	totals usagecost.UsageTotals
+	trend  []usagecost.TrendPoint
+	models []usagecost.UsageModelItem
+}
+
+func aggregateLocalUsage(
+	events []store.CursorUsageEvent,
+	rangeValue basequery.UTCTimeRange,
+	granularity usagecost.TrendGranularity,
+	exactUsage, includeTrend, includeModels bool,
+) localAggregateResult {
+	var location *time.Location
+	if includeTrend || includeModels {
+		if loc, err := time.LoadLocation(rangeValue.TimeZone); err == nil {
+			location = loc
+		}
+	}
+	type localAcc struct {
+		count, input, output, first, last int64
+	}
+	addLocal := func(a *localAcc, e store.CursorUsageEvent) {
+		a.count++
+		a.input += e.InputTokens
+		a.output += e.OutputTokens
+		a.first = minPositive(a.first, e.OccurredAtMS)
+		a.last = maxInt64(a.last, e.OccurredAtMS)
+	}
+	buildLocal := func(a localAcc) usagecost.UsageTotals {
+		if !exactUsage {
+			return unavailableUsageTotals()
+		}
+		firstAct, lastAct := providerquery.ActivityBoundaries(a.count, a.first, a.last)
+		return usagecost.UsageTotals{
+			TurnCount:          known(a.count, basequery.NumericCount),
+			InputTokens:        known(a.input, basequery.NumericTokens),
+			CachedInputTokens:  unknown(basequery.NumericTokens, basequery.UnknownUnavailable),
+			OutputTokens:       known(a.output, basequery.NumericTokens),
+			ReasoningTokens:    unknown(basequery.NumericTokens, basequery.UnknownUnavailable),
+			TotalTokens:        known(a.input+a.output, basequery.NumericTokens),
+			EstimatedUSDMicros: unknown(basequery.NumericMicroUSD, basequery.UnknownUnavailable),
+			PricedTurnCount:    known(0, basequery.NumericCount),
+			UnpricedTurnCount:  known(a.count, basequery.NumericCount),
+			FirstActivityAtMS:  firstAct,
+			LastActivityAtMS:   lastAct,
+		}
+	}
+
+	type bucket struct {
+		start, end time.Time
+		acc        localAcc
+	}
+	type modelGroup struct {
+		acc     localAcc
+		buckets map[int64]*bucket
+	}
+	var global localAcc
+	var trendBuckets map[int64]*bucket
+	if includeTrend && location != nil {
+		trendBuckets = make(map[int64]*bucket)
+	}
+	var modelGroups map[string]*modelGroup
+	if includeModels {
+		modelGroups = make(map[string]*modelGroup)
+	}
+
+	for _, ev := range events {
+		addLocal(&global, ev)
+		var bKey int64
+		var bStart, bEnd time.Time
+		if location != nil {
+			bStart, bEnd = providerquery.BucketBounds(ev.OccurredAtMS, location, granularity)
+			bKey = bStart.UnixMilli()
+		}
+		if trendBuckets != nil {
+			tb := trendBuckets[bKey]
+			if tb == nil {
+				tb = &bucket{start: bStart, end: bEnd}
+				trendBuckets[bKey] = tb
+			}
+			addLocal(&tb.acc, ev)
+		}
+		if modelGroups != nil {
+			mKey := "unknown"
+			if ev.ModelKey != nil {
+				mKey = *ev.ModelKey
+			}
+			mg := modelGroups[mKey]
+			if mg == nil {
+				mg = &modelGroup{}
+				if location != nil {
+					mg.buckets = make(map[int64]*bucket)
+				}
+				modelGroups[mKey] = mg
+			}
+			addLocal(&mg.acc, ev)
+			if mg.buckets != nil {
+				mtb := mg.buckets[bKey]
+				if mtb == nil {
+					mtb = &bucket{start: bStart, end: bEnd}
+					mg.buckets[bKey] = mtb
+				}
+				addLocal(&mtb.acc, ev)
+			}
+		}
+	}
+
+	buildTrend := func(buckets map[int64]*bucket) []usagecost.TrendPoint {
+		if len(buckets) == 0 {
+			return []usagecost.TrendPoint{}
+		}
+		keys := make([]int64, 0, len(buckets))
+		for k := range buckets {
+			keys = append(keys, k)
+		}
+		sort.Slice(keys, func(i, j int) bool { return keys[i] < keys[j] })
+		points := make([]usagecost.TrendPoint, 0, len(keys))
+		for _, k := range keys {
+			b := buckets[k]
+			points = append(points, usagecost.TrendPoint{
+				Key:       providerquery.TrendKey(b.start, granularity),
+				StartAtMS: known(b.start.UnixMilli(), basequery.NumericMilliseconds),
+				EndAtMS:   known(b.end.UnixMilli(), basequery.NumericMilliseconds),
+				Totals:    buildLocal(b.acc),
+			})
+		}
+		return points
+	}
+
+	res := localAggregateResult{
+		totals: buildLocal(global),
+		trend:  []usagecost.TrendPoint{},
+		models: []usagecost.UsageModelItem{},
+	}
+	if includeTrend && location != nil {
+		res.trend = buildTrend(trendBuckets)
+	}
+	if includeModels && len(modelGroups) > 0 {
+		keys := make([]string, 0, len(modelGroups))
+		for k := range modelGroups {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		models := make([]usagecost.UsageModelItem, 0, len(keys))
+		for _, k := range keys {
+			var modelPtr *string
+			if k != "unknown" {
+				v := k
+				modelPtr = &v
+			}
+			mg := modelGroups[k]
+			models = append(models, usagecost.UsageModelItem{
+				DimensionKey: k,
+				Model:        modelAttribution(modelPtr),
+				Totals:       buildLocal(mg.acc),
+				Trend:        buildTrend(mg.buckets),
+			})
+		}
+		res.models = models
+	}
+	return res
 }
 
 func cursorBillingSummary(snapshot store.CursorSnapshot) *usagecost.CursorBillingSummary {
@@ -962,38 +1180,13 @@ func cursorBillingSummary(snapshot store.CursorSnapshot) *usagecost.CursorBillin
 }
 
 func totalsForDashboardEvents(events []store.CursorDashboardUsageEvent) usagecost.UsageTotals {
-	return totalsForDashboardEventsWithEstimate(events, summarizeCursorDashboardCost(events))
-}
-
-func totalsForDashboardEventsWithEstimate(
-	events []store.CursorDashboardUsageEvent,
-	estimate cursorDashboardCostEstimate,
-) usagecost.UsageTotals {
-	var turns, input, output, cacheWrite, cacheRead, first, last int64
-	for _, event := range events {
-		turns += event.OccurrenceCount
-		input += event.InputTokens * event.OccurrenceCount
-		output += event.OutputTokens * event.OccurrenceCount
-		cacheWrite += event.CacheWriteTokens * event.OccurrenceCount
-		cacheRead += event.CacheReadTokens * event.OccurrenceCount
-		first = minPositive(first, event.OccurredAtMS)
-		last = maxInt64(last, event.OccurredAtMS)
+	var acc dashboardTotalsAcc
+	for _, ev := range events {
+		reason, num := computeDashboardEventNumerator(ev)
+		acc.add(ev, reason, num)
 	}
-	estimated := unknown(basequery.NumericMicroUSD, basequery.UnknownUnavailable)
-	if estimate.hasKnownEstimate {
-		estimated = known(estimate.estimatedUSDMicros, basequery.NumericMicroUSD)
-	}
-	firstActivity, lastActivity := activityBoundaries(turns, first, last)
-	return usagecost.UsageTotals{
-		TurnCount: known(turns, basequery.NumericCount), InputTokens: known(input+cacheWrite, basequery.NumericTokens),
-		CachedInputTokens: known(cacheRead, basequery.NumericTokens), OutputTokens: known(output, basequery.NumericTokens),
-		ReasoningTokens:    unknown(basequery.NumericTokens, basequery.UnknownUnavailable),
-		TotalTokens:        known(input+output+cacheWrite+cacheRead, basequery.NumericTokens),
-		EstimatedUSDMicros: estimated,
-		PricedTurnCount:    known(estimate.pricedTurnCount, basequery.NumericCount),
-		UnpricedTurnCount:  known(estimate.unpricedTurnCount, basequery.NumericCount),
-		FirstActivityAtMS:  firstActivity, LastActivityAtMS: lastActivity,
-	}
+	totals, _ := acc.build()
+	return totals
 }
 
 func cursorDashboardUnpricedReasons(estimate cursorDashboardCostEstimate) []usagecost.ReasonCount {
@@ -1012,58 +1205,6 @@ func cursorDashboardUnpricedReasons(estimate cursorDashboardCostEstimate) []usag
 		result = append(result, usagecost.ReasonCount{
 			Reason: reason,
 			Count:  known(count, basequery.NumericCount),
-		})
-	}
-	return result
-}
-
-func dashboardUsageTrend(events []store.CursorDashboardUsageEvent, rangeValue basequery.UTCTimeRange, granularity usagecost.TrendGranularity) []usagecost.TrendPoint {
-	location, err := time.LoadLocation(rangeValue.TimeZone)
-	if err != nil {
-		return []usagecost.TrendPoint{}
-	}
-	type dashboardBucket struct {
-		start, end time.Time
-		events     []store.CursorDashboardUsageEvent
-	}
-	groups := make(map[int64]*dashboardBucket)
-	for _, event := range events {
-		at := time.UnixMilli(event.OccurredAtMS).In(location)
-		start := time.Date(at.Year(), at.Month(), at.Day(), 0, 0, 0, 0, location)
-		switch granularity {
-		case usagecost.TrendHour:
-			start = time.Date(at.Year(), at.Month(), at.Day(), at.Hour(), 0, 0, 0, location)
-		case usagecost.TrendWeek:
-			start = start.AddDate(0, 0, -(int(start.Weekday())+6)%7)
-		case usagecost.TrendMonth:
-			start = time.Date(at.Year(), at.Month(), 1, 0, 0, 0, 0, location)
-		}
-		end := start.Add(time.Hour)
-		switch granularity {
-		case usagecost.TrendDay:
-			end = start.AddDate(0, 0, 1)
-		case usagecost.TrendWeek:
-			end = start.AddDate(0, 0, 7)
-		case usagecost.TrendMonth:
-			end = start.AddDate(0, 1, 0)
-		}
-		key := start.UnixMilli()
-		if groups[key] == nil {
-			groups[key] = &dashboardBucket{start: start, end: end}
-		}
-		groups[key].events = append(groups[key].events, event)
-	}
-	keys := make([]int64, 0, len(groups))
-	for key := range groups {
-		keys = append(keys, key)
-	}
-	sort.Slice(keys, func(i, j int) bool { return keys[i] < keys[j] })
-	result := make([]usagecost.TrendPoint, 0, len(keys))
-	for _, key := range keys {
-		value := groups[key]
-		result = append(result, usagecost.TrendPoint{
-			Key: cursorTrendKey(value.start, granularity), StartAtMS: known(value.start.UnixMilli(), basequery.NumericMilliseconds),
-			EndAtMS: known(value.end.UnixMilli(), basequery.NumericMilliseconds), Totals: totalsForDashboardEvents(value.events),
 		})
 	}
 	return result
@@ -1260,55 +1401,11 @@ func adaptiveCursorActivityBucketMinutes(rangeValue basequery.UTCTimeRange) int 
 	return activityBucketMinuteOptions[len(activityBucketMinuteOptions)-1]
 }
 
-func dashboardUsageModels(
-	events []store.CursorDashboardUsageEvent,
-	rangeValue basequery.UTCTimeRange,
-	granularity usagecost.TrendGranularity,
-) []usagecost.UsageModelItem {
-	groups := make(map[string][]store.CursorDashboardUsageEvent)
-	for _, event := range events {
-		key := "unknown"
-		if event.ModelKey != nil {
-			key = *event.ModelKey
-		}
-		groups[key] = append(groups[key], event)
-	}
-	keys := make([]string, 0, len(groups))
-	for key := range groups {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	result := make([]usagecost.UsageModelItem, 0, len(keys))
-	for _, key := range keys {
-		var model *string
-		if key != "unknown" {
-			value := key
-			model = &value
-		}
-		result = append(result, usagecost.UsageModelItem{
-			DimensionKey: key, Model: modelAttribution(model), Totals: totalsForDashboardEvents(groups[key]),
-			Trend: dashboardUsageTrend(groups[key], rangeValue, granularity),
-		})
-	}
-	return result
-}
-
-func requestEventsInRange(events []store.CursorRequestEvent, rangeValue basequery.UTCTimeRange) []store.CursorRequestEvent {
-	result := make([]store.CursorRequestEvent, 0)
-	for _, event := range events {
-		if event.OccurredAtMS >= rangeValue.StartAtMS && event.OccurredAtMS < rangeValue.EndAtMS {
-			result = append(result, event)
-		}
-	}
-	return result
-}
-
 func totalsForUsageEvents(events []store.CursorUsageEvent, exact ...bool) usagecost.UsageTotals {
 	if len(exact) > 0 && !exact[0] {
 		return unavailableUsageTotals()
 	}
-	var input, output int64
-	first, last := int64(0), int64(0)
+	var input, output, first, last int64
 	for _, event := range events {
 		input += event.InputTokens
 		output += event.OutputTokens
@@ -1316,24 +1413,20 @@ func totalsForUsageEvents(events []store.CursorUsageEvent, exact ...bool) usagec
 		last = maxInt64(last, event.OccurredAtMS)
 	}
 	count := int64(len(events))
-	total := input + output
-	firstActivity, lastActivity := activityBoundaries(count, first, last)
+	firstActivity, lastActivity := providerquery.ActivityBoundaries(count, first, last)
 	return usagecost.UsageTotals{
-		TurnCount: known(count, basequery.NumericCount), InputTokens: known(input, basequery.NumericTokens),
-		CachedInputTokens: unknown(basequery.NumericTokens, basequery.UnknownUnavailable),
-		OutputTokens:      known(output, basequery.NumericTokens), ReasoningTokens: unknown(basequery.NumericTokens, basequery.UnknownUnavailable),
-		TotalTokens: known(total, basequery.NumericTokens), EstimatedUSDMicros: unknown(basequery.NumericMicroUSD, basequery.UnknownUnavailable),
-		PricedTurnCount: known(0, basequery.NumericCount), UnpricedTurnCount: known(count, basequery.NumericCount),
-		FirstActivityAtMS: firstActivity, LastActivityAtMS: lastActivity,
+		TurnCount:          known(count, basequery.NumericCount),
+		InputTokens:        known(input, basequery.NumericTokens),
+		CachedInputTokens:  unknown(basequery.NumericTokens, basequery.UnknownUnavailable),
+		OutputTokens:       known(output, basequery.NumericTokens),
+		ReasoningTokens:    unknown(basequery.NumericTokens, basequery.UnknownUnavailable),
+		TotalTokens:        known(input+output, basequery.NumericTokens),
+		EstimatedUSDMicros: unknown(basequery.NumericMicroUSD, basequery.UnknownUnavailable),
+		PricedTurnCount:    known(0, basequery.NumericCount),
+		UnpricedTurnCount:  known(count, basequery.NumericCount),
+		FirstActivityAtMS:  firstActivity,
+		LastActivityAtMS:   lastActivity,
 	}
-}
-
-func activityBoundaries(count, first, last int64) (basequery.NumericValue, basequery.NumericValue) {
-	if count == 0 {
-		return unknown(basequery.NumericMilliseconds, basequery.UnknownNotApplicable),
-			unknown(basequery.NumericMilliseconds, basequery.UnknownNotApplicable)
-	}
-	return known(first, basequery.NumericMilliseconds), known(last, basequery.NumericMilliseconds)
 }
 
 func unavailableUsageTotals() usagecost.UsageTotals {
@@ -1359,108 +1452,6 @@ func exactUsageAvailable(snapshot store.CursorSnapshot) bool {
 		}
 	}
 	return false
-}
-
-func usageTrend(
-	events []store.CursorUsageEvent,
-	rangeValue basequery.UTCTimeRange,
-	granularity usagecost.TrendGranularity,
-	exact ...bool,
-) []usagecost.TrendPoint {
-	location, err := time.LoadLocation(rangeValue.TimeZone)
-	if err != nil {
-		return []usagecost.TrendPoint{}
-	}
-	type bucket struct {
-		start, end time.Time
-		events     []store.CursorUsageEvent
-	}
-	groups := make(map[int64]*bucket)
-	for _, event := range events {
-		at := time.UnixMilli(event.OccurredAtMS).In(location)
-		start := time.Date(at.Year(), at.Month(), at.Day(), 0, 0, 0, 0, location)
-		switch granularity {
-		case usagecost.TrendHour:
-			start = time.Date(at.Year(), at.Month(), at.Day(), at.Hour(), 0, 0, 0, location)
-		case usagecost.TrendWeek:
-			start = start.AddDate(0, 0, -(int(start.Weekday())+6)%7)
-		case usagecost.TrendMonth:
-			start = time.Date(at.Year(), at.Month(), 1, 0, 0, 0, 0, location)
-		}
-		end := start.Add(time.Hour)
-		switch granularity {
-		case usagecost.TrendDay:
-			end = start.AddDate(0, 0, 1)
-		case usagecost.TrendWeek:
-			end = start.AddDate(0, 0, 7)
-		case usagecost.TrendMonth:
-			end = start.AddDate(0, 1, 0)
-		}
-		key := start.UnixMilli()
-		if groups[key] == nil {
-			groups[key] = &bucket{start: start, end: end}
-		}
-		groups[key].events = append(groups[key].events, event)
-	}
-	keys := make([]int64, 0, len(groups))
-	for key := range groups {
-		keys = append(keys, key)
-	}
-	sort.Slice(keys, func(i, j int) bool { return keys[i] < keys[j] })
-	result := make([]usagecost.TrendPoint, 0, len(keys))
-	for _, key := range keys {
-		value := groups[key]
-		result = append(result, usagecost.TrendPoint{Key: cursorTrendKey(value.start, granularity), StartAtMS: known(value.start.UnixMilli(), basequery.NumericMilliseconds), EndAtMS: known(value.end.UnixMilli(), basequery.NumericMilliseconds), Totals: totalsForUsageEvents(value.events, exact...)})
-	}
-	return result
-}
-
-func cursorTrendKey(value time.Time, granularity usagecost.TrendGranularity) string {
-	switch granularity {
-	case usagecost.TrendHour:
-		return value.Format("2006-01-02T15:00-07:00")
-	case usagecost.TrendDay:
-		return value.Format("2006-01-02")
-	case usagecost.TrendWeek:
-		year, week := value.ISOWeek()
-		return fmt.Sprintf("%04d-W%02d", year, week)
-	default:
-		return value.Format("2006-01")
-	}
-}
-
-func usageModels(
-	events []store.CursorUsageEvent,
-	rangeValue basequery.UTCTimeRange,
-	granularity usagecost.TrendGranularity,
-	exact ...bool,
-) []usagecost.UsageModelItem {
-	groups := make(map[string][]store.CursorUsageEvent)
-	for _, event := range events {
-		key := "unknown"
-		if event.ModelKey != nil {
-			key = *event.ModelKey
-		}
-		groups[key] = append(groups[key], event)
-	}
-	keys := make([]string, 0, len(groups))
-	for key := range groups {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	result := make([]usagecost.UsageModelItem, 0, len(keys))
-	for _, key := range keys {
-		var model *string
-		if key != "unknown" {
-			value := key
-			model = &value
-		}
-		result = append(result, usagecost.UsageModelItem{
-			DimensionKey: key, Model: modelAttribution(model), Totals: totalsForUsageEvents(groups[key], exact...),
-			Trend: usageTrend(groups[key], rangeValue, granularity, exact...),
-		})
-	}
-	return result
 }
 
 func sessionItem(session store.CursorSession, events []store.CursorUsageEvent, exact ...bool) usagecost.SessionItem {
@@ -1531,95 +1522,34 @@ func modelAttribution(model *string) usagecost.AttributionValue {
 }
 
 func filterSessions(sessions []store.CursorSession, rangeValue *basequery.UTCTimeRange) []store.CursorSession {
-	result := make([]store.CursorSession, 0)
-	for _, session := range sessions {
-		if rangeValue == nil || (session.LastActivityAtMS >= rangeValue.StartAtMS && session.LastActivityAtMS < rangeValue.EndAtMS) {
-			result = append(result, session)
-		}
-	}
-	return result
+	return providerquery.FilterSlice(sessions, func(session store.CursorSession) bool {
+		return rangeValue == nil || (session.LastActivityAtMS >= rangeValue.StartAtMS && session.LastActivityAtMS < rangeValue.EndAtMS)
+	})
 }
 
-func cursorSessions(
-	snapshot store.CursorSnapshot,
-	request basequery.ValidatedRequest,
-) ([]store.CursorSession, error) {
-	result := filterSessions(snapshot.Sessions, request.TimeRange)
-	seen := make(map[string]struct{}, len(request.Filters))
-	for _, filter := range request.Filters {
-		if _, exists := seen[filter.Field]; exists || duplicateStrings(filter.Values) {
-			return nil, basequery.NewValidationFailure("filters", nil)
+func cursorSessions(snapshot store.CursorSnapshot, request basequery.ValidatedRequest) ([]store.CursorSession, error) {
+	return providerquery.FilterSessions(snapshot.Sessions, request, func(session store.CursorSession) providerquery.SessionFilterMeta {
+		return providerquery.SessionFilterMeta{
+			ProjectKey:         session.ProjectKey,
+			ProjectDisplayName: session.ProjectDisplayName,
+			ModelKey:           session.ModelKey,
+			LastActivityAtMS:   session.LastActivityAtMS,
+			Confidence:         "high",
 		}
-		seen[filter.Field] = struct{}{}
-		switch filter.Field {
-		case "projectId":
-			result = filterCursorSessions(result, func(session store.CursorSession) bool {
-				return containsString(filter.Values, session.ProjectKey) ||
-					containsString(filter.Values, session.ProjectDisplayName)
-			})
-		case "modelKey":
-			result = filterCursorSessions(result, func(session store.CursorSession) bool {
-				return session.ModelKey != nil && containsString(filter.Values, *session.ModelKey)
-			})
-		case "activity":
-			if len(filter.Values) != 1 || (filter.Values[0] != "active" && filter.Values[0] != "idle") {
-				return nil, basequery.NewValidationFailure("filters.values", nil)
-			}
-			if filter.Values[0] == "active" {
-				result = []store.CursorSession{}
-			}
-		default:
-			return nil, basequery.NewValidationFailure("filters.field", nil)
-		}
-	}
-	return result, nil
+	})
 }
 
-func cursorSessionsForProjects(
-	snapshot store.CursorSnapshot,
-	request basequery.ValidatedRequest,
-) ([]store.CursorSession, error) {
-	result := filterSessions(snapshot.Sessions, request.TimeRange)
-	seen := make(map[string]struct{}, len(request.Filters))
-	for _, filter := range request.Filters {
-		if _, exists := seen[filter.Field]; exists || duplicateStrings(filter.Values) {
-			return nil, basequery.NewValidationFailure("filters", nil)
+func cursorSessionsForProjects(snapshot store.CursorSnapshot, request basequery.ValidatedRequest) ([]store.CursorSession, error) {
+	return providerquery.FilterSessionsForProjects(snapshot.Sessions, request, func(session store.CursorSession) providerquery.SessionFilterMeta {
+		projectKey, projectName, confidence, _, _ := cursorProjectGroupIdentity(session)
+		return providerquery.SessionFilterMeta{
+			ProjectKey:         projectKey,
+			ProjectDisplayName: projectName,
+			ModelKey:           session.ModelKey,
+			LastActivityAtMS:   session.LastActivityAtMS,
+			Confidence:         confidence,
 		}
-		seen[filter.Field] = struct{}{}
-		switch filter.Field {
-		case "projectId":
-			result = filterCursorSessions(result, func(session store.CursorSession) bool {
-				projectKey, projectName, _, _, _ := cursorProjectGroupIdentity(session)
-				return containsString(filter.Values, projectKey) || containsString(filter.Values, projectName)
-			})
-		case "confidence":
-			for _, value := range filter.Values {
-				if value != "high" && value != "medium" && value != "low" && value != "unknown" {
-					return nil, basequery.NewValidationFailure("filters.values", nil)
-				}
-			}
-			result = filterCursorSessions(result, func(session store.CursorSession) bool {
-				_, _, confidence, _, _ := cursorProjectGroupIdentity(session)
-				return containsString(filter.Values, confidence)
-			})
-		default:
-			return nil, basequery.NewValidationFailure("filters.field", nil)
-		}
-	}
-	return result, nil
-}
-
-func filterCursorSessions(
-	sessions []store.CursorSession,
-	keep func(store.CursorSession) bool,
-) []store.CursorSession {
-	result := make([]store.CursorSession, 0, len(sessions))
-	for _, session := range sessions {
-		if keep(session) {
-			result = append(result, session)
-		}
-	}
-	return result
+	})
 }
 
 func sortCursorSessions(
@@ -1630,41 +1560,26 @@ func sortCursorSessions(
 	dashboard map[string][]store.CursorDashboardUsageEvent,
 	useDashboard bool,
 ) {
-	sort.SliceStable(sessions, func(i, j int) bool {
-		left, right := sessions[i], sessions[j]
-		comparison := 0
+	providerquery.SortWithKeys(sessions, primary.Direction, func(session store.CursorSession) providerquery.SortKey {
+		key := providerquery.SortKey{Tie: session.ExternalSessionID}
 		switch primary.Field {
 		case "lastActivityAt":
-			comparison = compareInt64(left.LastActivityAtMS, right.LastActivityAtMS)
+			key.IntVal = session.LastActivityAtMS
 		case "totalTokens":
-			leftTotal, leftKnown := cursorSessionTokenTotal(
-				left.ExternalSessionID, usage, exactUsage, dashboard, useDashboard,
-			)
-			rightTotal, rightKnown := cursorSessionTokenTotal(
-				right.ExternalSessionID, usage, exactUsage, dashboard, useDashboard,
-			)
-			switch {
-			case leftKnown && rightKnown:
-				comparison = compareInt64(leftTotal, rightTotal)
-			case leftKnown:
-				comparison = 1
-			case rightKnown:
-				comparison = -1
+			total, isKnown := cursorSessionTokenTotal(session.ExternalSessionID, usage, exactUsage, dashboard, useDashboard)
+			if isKnown {
+				key.IntVal = total
+			} else {
+				key.IntVal = -1
 			}
 		case "estimatedCost":
 			// Session-scoped Dashboard cost attribution is not yet projected onto local
 			// session rows, so only the stable identity tie-breaker applies.
 		default:
-			comparison = compareString(left.ExternalSessionID, right.ExternalSessionID)
+			key.UseStr = true
+			key.StrVal = session.ExternalSessionID
 		}
-		if comparison == 0 {
-			comparison = compareString(left.ExternalSessionID, right.ExternalSessionID)
-			return comparison > 0
-		}
-		if primary.Direction == basequery.SortAscending {
-			return comparison < 0
-		}
-		return comparison > 0
+		return key
 	})
 }
 
@@ -1711,34 +1626,28 @@ func sortCursorProjects(
 	exactUsage bool,
 	useDashboard bool,
 ) {
-	sort.SliceStable(groups, func(i, j int) bool {
-		left, right := groups[i], groups[j]
-		comparison := 0
+	providerquery.SortWithKeys(groups, primary.Direction, func(group cursorProjectGroup) providerquery.SortKey {
+		key := providerquery.SortKey{Tie: group.key}
 		switch primary.Field {
 		case "lastActivityAt":
-			comparison = compareInt64(projectLastActivity(left), projectLastActivity(right))
+			key.IntVal = projectLastActivity(group)
 		case "totalTokens":
 			if useDashboard {
-				comparison = compareInt64(dashboardTokenTotal(left.dashboardEvents), dashboardTokenTotal(right.dashboardEvents))
+				key.IntVal = dashboardTokenTotal(group.dashboardEvents)
 			} else if exactUsage {
-				comparison = compareInt64(cursorTokenTotal(left.events), cursorTokenTotal(right.events))
+				key.IntVal = cursorTokenTotal(group.events)
 			}
 		case "displayName":
-			comparison = compareString(left.name, right.name)
+			key.UseStr = true
+			key.StrVal = group.name
 		case "estimatedCost":
 			// Project-scoped Dashboard cost attribution is not yet projected onto local
 			// project rows, so only the stable identity tie-breaker applies.
 		default:
-			comparison = compareString(left.key, right.key)
+			key.UseStr = true
+			key.StrVal = group.key
 		}
-		if comparison == 0 {
-			comparison = compareString(left.key, right.key)
-			return comparison > 0
-		}
-		if primary.Direction == basequery.SortAscending {
-			return comparison < 0
-		}
-		return comparison > 0
+		return key
 	})
 }
 
@@ -1764,38 +1673,6 @@ func cursorSessionRequestCount(sessions []store.CursorSession) int64 {
 		total += session.RequestCount
 	}
 	return total
-}
-
-func compareInt64(left, right int64) int {
-	if left < right {
-		return -1
-	}
-	if left > right {
-		return 1
-	}
-	return 0
-}
-
-func compareString(left, right string) int { return strings.Compare(left, right) }
-
-func containsString(values []string, expected string) bool {
-	for _, value := range values {
-		if value == expected {
-			return true
-		}
-	}
-	return false
-}
-
-func duplicateStrings(values []string) bool {
-	seen := make(map[string]struct{}, len(values))
-	for _, value := range values {
-		if _, exists := seen[value]; exists {
-			return true
-		}
-		seen[value] = struct{}{}
-	}
-	return false
 }
 
 type cursorProjectGroup struct {
@@ -1851,12 +1728,17 @@ func cursorProjectGroupIdentity(session store.CursorSession) (string, string, st
 }
 
 func projectItem(group cursorProjectGroup, exactUsage, useDashboard bool) usagecost.ProjectItem {
-	totals := totalsForUsageEvents(group.events, exactUsage)
+	var totals usagecost.UsageTotals
 	if useDashboard {
 		totals = totalsForDashboardEvents(group.dashboardEvents)
 	} else {
+		totals = totalsForUsageEvents(group.events, exactUsage)
 		totals.TurnCount = known(int64(len(group.requests)), basequery.NumericCount)
 	}
+	return projectItemWithTotals(group, totals)
+}
+
+func projectItemWithTotals(group cursorProjectGroup, totals usagecost.UsageTotals) usagecost.ProjectItem {
 	return usagecost.ProjectItem{
 		DimensionKey: group.key,
 		Project: usagecost.AttributionValue{
@@ -1911,34 +1793,6 @@ func dashboardEventsForProjectGroups(groups []cursorProjectGroup) []store.Cursor
 	return result
 }
 
-func projectDaily(
-	events []store.CursorUsageEvent,
-	rangeValue basequery.UTCTimeRange,
-	exact ...bool,
-) []usagecost.ProjectDailyPoint {
-	trend := usageTrend(events, rangeValue, usagecost.TrendDay, exact...)
-	result := make([]usagecost.ProjectDailyPoint, 0, len(trend))
-	for _, point := range trend {
-		result = append(result, usagecost.ProjectDailyPoint{BucketStartAt: point.StartAtMS, Confidence: "high", Source: "cursor_state_usage", Reason: "exact_usage_event", Totals: point.Totals})
-	}
-	return result
-}
-
-func dashboardProjectDaily(
-	events []store.CursorDashboardUsageEvent,
-	rangeValue basequery.UTCTimeRange,
-) []usagecost.ProjectDailyPoint {
-	trend := dashboardUsageTrend(events, rangeValue, usagecost.TrendDay)
-	result := make([]usagecost.ProjectDailyPoint, 0, len(trend))
-	for _, point := range trend {
-		result = append(result, usagecost.ProjectDailyPoint{
-			BucketStartAt: point.StartAtMS, Confidence: "high", Source: SourceDashboard,
-			Reason: "official_usage_event", Totals: point.Totals,
-		})
-	}
-	return result
-}
-
 func groupUsageBySession(events []store.CursorUsageEvent) map[string][]store.CursorUsageEvent {
 	result := make(map[string][]store.CursorUsageEvent)
 	for _, event := range events {
@@ -1961,68 +1815,13 @@ func requestEventsForSession(
 ) []store.CursorRequestEvent {
 	return append([]store.CursorRequestEvent(nil), groupRequestsBySession(events)[externalSessionID]...)
 }
+
 func projectLastActivity(group cursorProjectGroup) int64 {
 	var value int64
 	for _, session := range group.sessions {
 		value = maxInt64(value, session.LastActivityAtMS)
 	}
 	return value
-}
-
-func invocationResponse(snapshot store.CursorSnapshot, rangeValue basequery.UTCTimeRange, request invocationusage.InvocationUsageRequest, tools []store.CursorToolEvent) invocationusage.InvocationUsageResponse {
-	type toolStats struct {
-		count, succeeded, failed, unknown, last int64
-		sessions                                map[string]struct{}
-		sources                                 map[string]struct{}
-	}
-	stats := map[string]*toolStats{}
-	sessions := map[string]struct{}{}
-	failures := int64(0)
-	for _, event := range tools {
-		item := stats[event.ToolName]
-		if item == nil {
-			item = &toolStats{sessions: map[string]struct{}{}, sources: map[string]struct{}{}}
-			stats[event.ToolName] = item
-		}
-		item.count++
-		item.last = maxInt64(item.last, event.OccurredAtMS)
-		item.sessions[event.ExternalSessionID] = struct{}{}
-		item.sources[event.Provenance] = struct{}{}
-		sessions[event.ExternalSessionID] = struct{}{}
-		switch event.Outcome {
-		case "succeeded":
-			item.succeeded++
-		case "failed":
-			item.failed++
-			failures++
-		default:
-			item.unknown++
-		}
-	}
-	names := make([]string, 0, len(stats))
-	for name := range stats {
-		names = append(names, name)
-	}
-	sort.Slice(names, func(i, j int) bool { return stats[names[i]].count > stats[names[j]].count })
-	limit := request.TopLimit
-	if limit <= 0 || limit > 100 {
-		limit = 20
-	}
-	if len(names) > limit {
-		names = names[:limit]
-	}
-	items := make([]invocationusage.ToolUsageItem, 0, len(names))
-	for _, name := range names {
-		item := stats[name]
-		sources := make([]string, 0, len(item.sources))
-		for source := range item.sources {
-			sources = append(sources, source)
-		}
-		sort.Strings(sources)
-		items = append(items, invocationusage.ToolUsageItem{Name: name, CallCount: known(item.count, basequery.NumericCount), SessionCount: known(int64(len(item.sessions)), basequery.NumericCount), SucceededCount: known(item.succeeded, basequery.NumericCount), FailedCount: known(item.failed, basequery.NumericCount), UnknownCount: known(item.unknown, basequery.NumericCount), AverageDurationMS: unknown(basequery.NumericMilliseconds, basequery.UnknownUnavailable), LastSeenAtMS: known(item.last, basequery.NumericMilliseconds), Sources: sources})
-	}
-	trend := invocationTrend(tools, rangeValue, request.Granularity)
-	return invocationusage.InvocationUsageResponse{ProviderContext: contextFor(snapshot), Meta: completeMeta(nil), Range: rangeValue, Granularity: request.Granularity, SourceClass: request.SourceClass, Totals: invocationusage.InvocationTotals{ToolCallCount: known(int64(len(tools)), basequery.NumericCount), DistinctToolCount: known(int64(len(stats)), basequery.NumericCount), SkillActivityCount: unknown(basequery.NumericCount, basequery.UnknownUnavailable), DistinctSkillCount: unknown(basequery.NumericCount, basequery.UnknownUnavailable), ToolFailureCount: known(failures, basequery.NumericCount), SessionCount: known(int64(len(sessions)), basequery.NumericCount), AIEditCount: cursorAIEditCount(snapshot, rangeValue)}, Trend: trend, Tools: items, Skills: []invocationusage.SkillUsageItem{}, Coverage: invocationusage.InvocationCoverage{StructuredEventCount: known(int64(len(tools)), basequery.NumericCount), DetectedEventCount: known(0, basequery.NumericCount)}}
 }
 
 func cursorAIEditCount(snapshot store.CursorSnapshot, rangeValue basequery.UTCTimeRange) basequery.NumericValue {
@@ -2036,7 +1835,7 @@ func cursorAIEditCount(snapshot store.CursorSnapshot, rangeValue basequery.UTCTi
 	if !available {
 		return unknown(basequery.NumericCount, basequery.UnknownUnavailable)
 	}
-	count := int64(0)
+	var count int64
 	for _, event := range snapshot.AIEditEvents {
 		if event.OccurredAtMS >= rangeValue.StartAtMS && event.OccurredAtMS < rangeValue.EndAtMS {
 			count += event.EditCount
@@ -2045,129 +1844,24 @@ func cursorAIEditCount(snapshot store.CursorSnapshot, rangeValue basequery.UTCTi
 	return known(count, basequery.NumericCount)
 }
 
-func invocationTrend(events []store.CursorToolEvent, rangeValue basequery.UTCTimeRange, granularity invocationusage.Granularity) []invocationusage.InvocationTrendPoint {
-	location, err := time.LoadLocation(rangeValue.TimeZone)
-	if err != nil {
-		return []invocationusage.InvocationTrendPoint{}
-	}
-	counts := map[int64]int64{}
-	ends := map[int64]int64{}
-	for _, event := range events {
-		at := time.UnixMilli(event.OccurredAtMS).In(location)
-		start := time.Date(at.Year(), at.Month(), at.Day(), 0, 0, 0, 0, location)
-		end := start.AddDate(0, 0, 1)
-		if granularity == invocationusage.GranularityHour {
-			start = time.Date(at.Year(), at.Month(), at.Day(), at.Hour(), 0, 0, 0, location)
-			end = start.Add(time.Hour)
-		}
-		counts[start.UnixMilli()]++
-		ends[start.UnixMilli()] = end.UnixMilli()
-	}
-	keys := make([]int64, 0, len(counts))
-	for key := range counts {
-		keys = append(keys, key)
-	}
-	sort.Slice(keys, func(i, j int) bool { return keys[i] < keys[j] })
-	result := make([]invocationusage.InvocationTrendPoint, 0, len(keys))
-	for _, key := range keys {
-		result = append(result, invocationusage.InvocationTrendPoint{Key: strconv.FormatInt(key, 10), StartAtMS: known(key, basequery.NumericMilliseconds), EndAtMS: known(ends[key], basequery.NumericMilliseconds), ToolCallCount: known(counts[key], basequery.NumericCount), SkillActivityCount: unknown(basequery.NumericCount, basequery.UnknownUnavailable)})
-	}
-	return result
+func completeMeta(page *basequery.PageInfo) basequery.ResponseMeta {
+	return providerquery.CompleteMeta(page)
 }
 
-func page(request basequery.PageRequest, generation int64, fingerprint string) (int, int, error) {
-	limit := request.Limit
-	if limit <= 0 {
-		limit = 50
-	}
-	if limit > 100 {
-		return 0, 0, basequery.NewValidationFailure("page.limit", nil)
-	}
-	offset := 0
-	if request.Cursor != nil {
-		decoded, decodeErr := base64.RawURLEncoding.DecodeString(*request.Cursor)
-		if decodeErr != nil {
-			return 0, 0, basequery.NewValidationFailure("page.cursor", nil)
-		}
-		parts := strings.Split(string(decoded), ":")
-		if len(parts) != 3 || parts[2] != fingerprint {
-			return 0, 0, basequery.NewValidationFailure("page.cursor", nil)
-		}
-		parsedGeneration, err := strconv.ParseInt(parts[0], 10, 64)
-		if err != nil || parsedGeneration != generation {
-			return 0, 0, basequery.NewValidationFailure("page.cursor", nil)
-		}
-		offset, err = strconv.Atoi(parts[1])
-		if err != nil || offset < 0 {
-			return 0, 0, basequery.NewValidationFailure("page.cursor", nil)
-		}
-	}
-	return offset, limit, nil
-}
-func pageInfo(offset, limit, total int, generation int64, fingerprint string) *basequery.PageInfo {
-	hasMore := offset+limit < total
-	var next *string
-	if hasMore {
-		payload := strconv.FormatInt(generation, 10) + ":" + strconv.Itoa(offset+limit) + ":" + fingerprint
-		value := base64.RawURLEncoding.EncodeToString([]byte(payload))
-		next = &value
-	}
-	return &basequery.PageInfo{Limit: limit, HasMore: hasMore, NextCursor: next}
-}
-func queryFingerprint(request basequery.ValidatedRequest) string {
-	var builder strings.Builder
-	for _, term := range request.Sort {
-		builder.WriteString(term.Field)
-		builder.WriteByte('=')
-		builder.WriteString(string(term.Direction))
-		builder.WriteByte(';')
-	}
-	for _, filter := range request.Filters {
-		builder.WriteString(filter.Field)
-		builder.WriteByte('=')
-		builder.WriteString(string(filter.Operator))
-		builder.WriteByte(':')
-		builder.WriteString(strings.Join(filter.Values, ","))
-		builder.WriteByte(';')
-	}
-	if request.TimeRange != nil {
-		builder.WriteString(strconv.FormatInt(request.TimeRange.StartAtMS, 10))
-		builder.WriteByte(':')
-		builder.WriteString(strconv.FormatInt(request.TimeRange.EndAtMS, 10))
-		builder.WriteByte(':')
-		builder.WriteString(request.TimeRange.TimeZone)
-	}
-	return digestString(builder.String())[:16]
-}
-func completeMeta(page *basequery.PageInfo) basequery.ResponseMeta {
-	meta, err := basequery.NewResponseMeta(basequery.ResponseComplete, page, nil)
-	if err != nil {
-		panic(err)
-	}
-	return meta
-}
 func partialMeta(page *basequery.PageInfo) basequery.ResponseMeta {
-	meta, err := basequery.NewResponseMeta(basequery.ResponsePartial, page, []basequery.ErrorCode{basequery.ErrorPartial})
-	if err != nil {
-		panic(err)
-	}
-	return meta
+	return providerquery.PartialMeta(page)
 }
+
 func known(value int64, unit basequery.NumericUnit) basequery.NumericValue {
-	result, err := basequery.KnownNumeric(maxInt64(value, 0), unit)
-	if err != nil {
-		panic(err)
-	}
-	return result
+	return providerquery.Known(maxInt64(value, 0), unit)
 }
+
 func unknown(unit basequery.NumericUnit, reason basequery.UnknownReason) basequery.NumericValue {
-	result, err := basequery.UnknownNumeric(unit, reason)
-	if err != nil {
-		panic(err)
-	}
-	return result
+	return providerquery.Unknown(unit, reason)
 }
+
 func pointerCostReason(value pricing.CostReason) *pricing.CostReason { return &value }
+
 func sessionRange(session store.CursorSession, timezone string) basequery.UTCTimeRange {
 	start := session.CreatedAtMS
 	end := session.LastActivityAtMS + 1
@@ -2176,6 +1870,7 @@ func sessionRange(session store.CursorSession, timezone string) basequery.UTCTim
 	}
 	return basequery.UTCTimeRange{StartAtMS: start, EndAtMS: end, TimeZone: timezone}
 }
+
 func dereferenceRange(value *basequery.UTCTimeRange, snapshot store.CursorSnapshot) basequery.UTCTimeRange {
 	if value != nil {
 		return *value
@@ -2186,27 +1881,4 @@ func dereferenceRange(value *basequery.UTCTimeRange, snapshot store.CursorSnapsh
 		start = minPositive(start, session.CreatedAtMS)
 	}
 	return basequery.UTCTimeRange{StartAtMS: start, EndAtMS: end, TimeZone: "UTC"}
-}
-func minInt(left, right int) int {
-	if left < right {
-		return left
-	}
-	return right
-}
-func maxInt(left, right int) int {
-	if left > right {
-		return left
-	}
-	return right
-}
-
-func slicePage[T any](values []T, offset, limit int) []T {
-	if offset >= len(values) {
-		return []T{}
-	}
-	end := offset + limit
-	if end > len(values) {
-		end = len(values)
-	}
-	return values[offset:end]
 }

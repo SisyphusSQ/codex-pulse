@@ -23,15 +23,32 @@ const (
 )
 
 var (
-	tokenCountNeedle       = []byte(`"token_count"`)
-	turnContextNeedle      = []byte(`"turn_context"`)
-	functionCallNeedle     = []byte(`"function_call"`)
-	customToolCallNeedle   = []byte(`"custom_tool_call"`)
-	mcpToolCallEndNeedle   = []byte(`"mcp_tool_call_end"`)
-	webSearchEndNeedle     = []byte(`"web_search_end"`)
-	imageGenerationNeedle  = []byte(`"image_generation_end"`)
-	explicitSkillNeedle    = []byte(`<skill>`)
-	skillFileNeedle        = []byte(`SKILL.md`)
+	sessionMetaNeedle     = []byte(`"session_meta"`)
+	taskStartedNeedle     = []byte(`"task_started"`)
+	turnStartedNeedle     = []byte(`"turn_started"`)
+	taskCompleteNeedle    = []byte(`"task_complete"`)
+	turnCompleteNeedle    = []byte(`"turn_complete"`)
+	turnAbortedNeedle     = []byte(`"turn_aborted"`)
+	tokenCountNeedle      = []byte(`"token_count"`)
+	turnContextNeedle     = []byte(`"turn_context"`)
+	functionCallNeedle    = []byte(`"function_call"`)
+	customToolCallNeedle  = []byte(`"custom_tool_call"`)
+	mcpToolCallEndNeedle  = []byte(`"mcp_tool_call_end"`)
+	webSearchEndNeedle    = []byte(`"web_search_end"`)
+	imageGenerationNeedle = []byte(`"image_generation_end"`)
+	explicitSkillNeedle   = []byte(`<skill>`)
+	skillFileNeedle       = []byte(`SKILL.md`)
+	candidateNeedles      = [][]byte{
+		sessionMetaNeedle,
+		taskStartedNeedle, turnStartedNeedle, taskCompleteNeedle, turnCompleteNeedle, turnAbortedNeedle,
+		tokenCountNeedle, turnContextNeedle, functionCallNeedle, customToolCallNeedle,
+		mcpToolCallEndNeedle, webSearchEndNeedle, imageGenerationNeedle,
+		explicitSkillNeedle, skillFileNeedle,
+	}
+	strictEventNeedles = [][]byte{
+		tokenCountNeedle,
+		taskStartedNeedle, turnStartedNeedle, taskCompleteNeedle, turnCompleteNeedle, turnAbortedNeedle,
+	}
 	nestedToolPattern      = regexp.MustCompile(`tools\.([A-Za-z][A-Za-z0-9_]*)[[:space:]]*\(`)
 	explicitSkillPattern   = regexp.MustCompile(`(?s)<skill>.*?<name>[[:space:]]*([^<]{1,256})[[:space:]]*</name>`)
 	loadedSkillPathPattern = regexp.MustCompile(`(?:^|[/\\])(?:(?:plugins[/\\]cache[/\\][^/\\[:space:]'\"]+[/\\]([^/\\[:space:]'\"]+)[/\\][^/\\[:space:]'\"]+[/\\])?skills[/\\]([^/\\[:space:]'\"]{1,256})[/\\]SKILL\.md)`)
@@ -162,65 +179,127 @@ func NewTokenScanner(options TokenScannerOptions) *TokenScanner {
 	return &TokenScanner{chunkBytes: chunkBytes, maxLine: maxLine}
 }
 
+type tokenScanSession struct {
+	scanner      *TokenScanner
+	result       ScanResult
+	buf          []byte
+	pending      []byte
+	dailyIndexes map[string]int
+}
+
+func (scanner *TokenScanner) newSession(seed ScanState) *tokenScanSession {
+	if seed.CurrentModelSource == "" {
+		seed.CurrentModelSource = attribution.SourceMissing
+	}
+	buf := make([]byte, 0, scanner.chunkBytes)
+	return &tokenScanSession{
+		scanner:      scanner,
+		result:       ScanResult{State: seed, DurableOffset: seed.DurableOffset},
+		buf:          buf,
+		pending:      buf,
+		dailyIndexes: make(map[string]int),
+	}
+}
+
+func (session *tokenScanSession) feed(ctx context.Context, chunk []byte) error {
+	if len(chunk) == 0 {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	session.result.BytesRead += int64(len(chunk))
+	session.buf = append(session.pending, chunk...)
+	session.pending = session.buf
+	for {
+		newline := bytes.IndexByte(session.pending, '\n')
+		if newline < 0 {
+			break
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		lineStart := session.result.DurableOffset
+		lineEnd := lineStart + int64(newline+1)
+		line := session.pending[:newline]
+		session.result.LinesSeen++
+		if len(line) > session.scanner.maxLine {
+			session.result.TurnEvents = append(session.result.TurnEvents, throughput.Event{Offset: lineEnd, Kind: "gap"})
+			session.result.Diagnostics = append(session.result.Diagnostics, ScanDiagnostic{
+				Code: "candidate_line_too_long", StartOffset: lineStart, EndOffset: lineEnd,
+			})
+		} else {
+			session.scanner.processLine(line, lineStart, lineEnd, session.dailyIndexes, &session.result)
+		}
+		session.result.DurableOffset = lineEnd
+		session.result.State.DurableOffset = lineEnd
+		session.pending = session.pending[newline+1:]
+	}
+	// 压缩残余字节回到缓冲区头部；遇超大行扩容后及时缩回 64KB 避免长期占内存。
+	if len(session.pending) == 0 {
+		if cap(session.buf) > session.scanner.chunkBytes {
+			clear(session.buf[:cap(session.buf)])
+			session.buf = make([]byte, 0, session.scanner.chunkBytes)
+		} else {
+			session.buf = session.buf[:0]
+		}
+		session.pending = session.buf
+	} else if cap(session.buf) > session.scanner.chunkBytes && len(session.pending) <= session.scanner.chunkBytes {
+		shrunk := make([]byte, len(session.pending), session.scanner.chunkBytes)
+		copy(shrunk, session.pending)
+		clear(session.buf[:cap(session.buf)])
+		session.buf = shrunk
+		session.pending = session.buf
+	} else {
+		n := copy(session.buf[:cap(session.buf)], session.pending)
+		session.buf = session.buf[:n]
+		session.pending = session.buf
+	}
+	return nil
+}
+
+func (session *tokenScanSession) finish() ScanResult {
+	session.result.Complete = len(session.pending) == 0
+	clear(session.buf[:cap(session.buf)])
+	session.buf = nil
+	session.pending = nil
+	return session.result
+}
+
 func (scanner *TokenScanner) Scan(ctx context.Context, reader io.Reader, seed ScanState) (ScanResult, error) {
 	if seed.CurrentModelSource == "" {
 		seed.CurrentModelSource = attribution.SourceMissing
 	}
-	result := ScanResult{State: seed, DurableOffset: seed.DurableOffset}
 	if scanner == nil || scanner.chunkBytes <= 0 || scanner.maxLine <= 0 || reader == nil || seed.DurableOffset < 0 {
-		return result, errors.New("invalid token scanner input")
+		return ScanResult{State: seed, DurableOffset: seed.DurableOffset}, errors.New("invalid token scanner input")
 	}
 	if err := ctx.Err(); err != nil {
-		return result, err
+		return ScanResult{State: seed, DurableOffset: seed.DurableOffset}, err
 	}
 
 	buffer := make([]byte, scanner.chunkBytes)
-	pending := make([]byte, 0, scanner.chunkBytes)
-	dailyIndexes := make(map[string]int)
+	defer clear(buffer)
+	session := scanner.newSession(seed)
 
 	for {
 		if err := ctx.Err(); err != nil {
-			return result, err
+			return session.result, err
 		}
 		readBytes, readErr := reader.Read(buffer)
 		if readBytes > 0 {
-			result.BytesRead += int64(readBytes)
-			pending = append(pending, buffer[:readBytes]...)
-			for {
-				newline := bytes.IndexByte(pending, '\n')
-				if newline < 0 {
-					break
-				}
-				if err := ctx.Err(); err != nil {
-					return result, err
-				}
-				lineStart := result.DurableOffset
-				lineEnd := lineStart + int64(newline+1)
-				line := pending[:newline]
-				result.LinesSeen++
-				if len(line) > scanner.maxLine {
-					result.TurnEvents = append(result.TurnEvents, throughput.Event{Offset: lineEnd, Kind: "gap"})
-					result.Diagnostics = append(result.Diagnostics, ScanDiagnostic{
-						Code: "candidate_line_too_long", StartOffset: lineStart, EndOffset: lineEnd,
-					})
-				} else {
-					scanner.processLine(line, lineStart, lineEnd, dailyIndexes, &result)
-				}
-				result.DurableOffset = lineEnd
-				result.State.DurableOffset = lineEnd
-				pending = pending[newline+1:]
+			if err := session.feed(ctx, buffer[:readBytes]); err != nil {
+				return session.result, err
 			}
 		}
 
 		if readErr != nil {
 			if errors.Is(readErr, io.EOF) {
-				result.Complete = len(pending) == 0
-				return result, nil
+				return session.finish(), nil
 			}
-			return result, fmt.Errorf("read token source: %w", readErr)
+			return session.result, fmt.Errorf("read token source: %w", readErr)
 		}
 		if readBytes == 0 {
-			return result, io.ErrNoProgress
+			return session.result, io.ErrNoProgress
 		}
 	}
 }
@@ -281,25 +360,23 @@ func (scanner *TokenScanner) processLine(
 	if envelope.Type != "event_msg" {
 		return
 	}
-	if bytes.Contains(line, tokenCountNeedle) || bytes.Contains(line, []byte(`"task_started"`)) || bytes.Contains(line, []byte(`"turn_started"`)) || bytes.Contains(line, []byte(`"task_complete"`)) || bytes.Contains(line, []byte(`"turn_complete"`)) || bytes.Contains(line, []byte(`"turn_aborted"`)) {
+	if hasAnyNeedle(line, strictEventNeedles) {
 		if jsonshape.ValidateDocument(line) != nil {
 			result.TurnEvents = append(result.TurnEvents, throughput.Event{Offset: endOffset, Kind: "gap"})
 			result.Diagnostics = append(result.Diagnostics, ScanDiagnostic{Code: "candidate_invalid_payload", StartOffset: startOffset, EndOffset: endOffset})
 			return
 		}
 	}
-	if event, handled := decodeThroughputLifecycle(envelope.Timestamp, envelope.Payload, endOffset); handled {
-		result.TurnEvents = append(result.TurnEvents, event)
-		return
-	}
 
 	var payload struct {
-		Type       string          `json:"type"`
-		TurnID     *string         `json:"turn_id"`
-		DurationMS *int64          `json:"duration_ms"`
-		Invocation json.RawMessage `json:"invocation"`
-		Result     json.RawMessage `json:"result"`
-		Info       *struct {
+		Type        string          `json:"type"`
+		TurnID      *string         `json:"turn_id"`
+		StartedAt   *int64          `json:"started_at"`
+		CompletedAt *int64          `json:"completed_at"`
+		DurationMS  *int64          `json:"duration_ms"`
+		Invocation  json.RawMessage `json:"invocation"`
+		Result      json.RawMessage `json:"result"`
+		Info        *struct {
 			Last *struct {
 				Output *int64 `json:"output_tokens"`
 			} `json:"last_token_usage"`
@@ -312,13 +389,30 @@ func (scanner *TokenScanner) processLine(
 		} `json:"info"`
 	}
 	if err := json.Unmarshal(envelope.Payload, &payload); err != nil {
+		if event, handled := decodeThroughputLifecycle(envelope.Timestamp, envelope.Payload, endOffset); handled {
+			result.TurnEvents = append(result.TurnEvents, event)
+			return
+		}
 		result.TurnEvents = append(result.TurnEvents, throughput.Event{Offset: endOffset, Kind: "gap"})
 		result.Diagnostics = append(result.Diagnostics, ScanDiagnostic{
 			Code: "candidate_invalid_payload", StartOffset: startOffset, EndOffset: endOffset,
 		})
 		return
 	}
-	if payload.Type != "token_count" {
+	switch payload.Type {
+	case "task_started", "turn_started", "task_complete", "turn_complete", "turn_aborted":
+		result.TurnEvents = append(result.TurnEvents, buildThroughputLifecycleEvent(
+			envelope.Timestamp,
+			payload.Type,
+			payload.TurnID,
+			payload.StartedAt,
+			payload.CompletedAt,
+			payload.DurationMS,
+			endOffset,
+		))
+		return
+	case "token_count":
+	default:
 		scanner.processEventInvocation(envelope.Timestamp, payload.Type, payload.DurationMS, payload.Invocation, payload.Result, startOffset, endOffset, result)
 		return
 	}
@@ -382,13 +476,11 @@ func (scanner *TokenScanner) processLine(
 }
 
 func candidateLine(line []byte) bool {
-	for _, needle := range [][]byte{
-		[]byte(`"session_meta"`),
-		[]byte(`"task_started"`), []byte(`"turn_started"`), []byte(`"task_complete"`), []byte(`"turn_complete"`), []byte(`"turn_aborted"`),
-		tokenCountNeedle, turnContextNeedle, functionCallNeedle, customToolCallNeedle,
-		mcpToolCallEndNeedle, webSearchEndNeedle, imageGenerationNeedle,
-		explicitSkillNeedle, skillFileNeedle,
-	} {
+	return hasAnyNeedle(line, candidateNeedles)
+}
+
+func hasAnyNeedle(line []byte, needles [][]byte) bool {
+	for _, needle := range needles {
 		if bytes.Contains(line, needle) {
 			return true
 		}

@@ -75,8 +75,10 @@ func TestDSHProjectRangeAndFilterKeepSelectedFacts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	service.disabled, service.localRefreshing = false, true
-	service.snapshotCache = &store.DSHSnapshot{
+	service.disabled = false
+	service.cache.SetDisabled(false)
+	service.cache.SetRefreshing("local", true)
+	service.cache.Seed(store.DSHSnapshot{
 		Generation: 1,
 		Sessions: []store.DSHSession{
 			{ExternalSessionID: "a", ProjectKey: "first", CreatedAtMS: 1000, LastActivityAtMS: 3000, RequestCount: 2, CoverageState: "exact"},
@@ -87,7 +89,7 @@ func TestDSHProjectRangeAndFilterKeepSelectedFacts(t *testing.T) {
 			{ExternalSessionID: "a", OccurredAtMS: 2500, InputTokens: 20, TotalTokens: 20, TotalKnown: true, CacheReadKnown: true, CacheWriteKnown: true},
 			{ExternalSessionID: "b", OccurredAtMS: 2500, InputTokens: 30, TotalTokens: 30, TotalKnown: true, CacheReadKnown: true, CacheWriteKnown: true},
 		},
-	}
+	})
 	rangeValue := &basequery.UTCTimeRange{StartAtMS: 2000, EndAtMS: 4000, TimeZone: "UTC"}
 	list, err := service.ListProjects(t.Context(), basequery.Request{ExactTimeRange: rangeValue,
 		Filters: []basequery.FilterTerm{{Field: "projectId", Operator: basequery.FilterEqual, Values: []string{"first"}}}})
@@ -117,8 +119,11 @@ func TestDSHCodexPricingMetadataMixedModelsAndUnknownRetry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	service.disabled, service.localRefreshing = false, true
-	service.snapshotCache = &store.DSHSnapshot{Generation: 1, Sessions: []store.DSHSession{{ExternalSessionID: "a", ProjectKey: "project", CreatedAtMS: at - 1000, LastActivityAtMS: at + 1000, RequestCount: 1, CoverageState: "exact"}}, UsageEvents: []store.DSHUsageEvent{codex}}
+	service.disabled = false
+	service.cache.SetDisabled(false)
+	service.cache.SetRefreshing("local", true)
+	snap := store.DSHSnapshot{Generation: 1, Sessions: []store.DSHSession{{ExternalSessionID: "a", ProjectKey: "project", CreatedAtMS: at - 1000, LastActivityAtMS: at + 1000, RequestCount: 1, CoverageState: "exact"}}, UsageEvents: []store.DSHUsageEvent{codex}}
+	service.cache.Seed(snap)
 	request := usagecost.UsageCostRequest{ExactRange: &basequery.UTCTimeRange{StartAtMS: at - 1000, EndAtMS: at + 2000, TimeZone: "UTC"}, Granularity: usagecost.TrendDay}
 	usage, err := service.UsageCost(t.Context(), request)
 	if err != nil {
@@ -137,8 +142,9 @@ func TestDSHCodexPricingMetadataMixedModelsAndUnknownRetry(t *testing.T) {
 	}
 	deepseek := codex
 	deepseek.EventID, deepseek.ModelProvider, deepseek.ModelKey = "deepseek", "deepseek-account", new("deepseek-flash")
-	service.snapshotCache.UsageEvents = append(service.snapshotCache.UsageEvents, deepseek)
-	service.snapshotCache.Sessions[0].RequestCount = 2
+	snap.UsageEvents = append(snap.UsageEvents, deepseek)
+	snap.Sessions[0].RequestCount = 2
+	service.cache.Seed(snap)
 	usage, err = service.UsageCost(t.Context(), request)
 	if err != nil || usage.PricingSource != nil || len(usage.PricingVersions) != 2 {
 		t.Fatal("mixed sources mislabeled", usage, err)
@@ -146,8 +152,9 @@ func TestDSHCodexPricingMetadataMixedModelsAndUnknownRetry(t *testing.T) {
 	unknown := codex
 	unknown.EventID = "retry"
 	unknown.StartedAtMS = nil
-	service.snapshotCache.UsageEvents = append(service.snapshotCache.UsageEvents, unknown)
-	service.snapshotCache.Sessions[0].RequestCount = 3
+	snap.UsageEvents = append(snap.UsageEvents, unknown)
+	snap.Sessions[0].RequestCount = 3
+	service.cache.Seed(snap)
 	usage, err = service.UsageCost(t.Context(), request)
 	if err != nil || usage.Totals.EstimatedUSDMicros.Value != nil || len(usage.PricingVersions) != 2 || *usage.Totals.UnpricedTurnCount.Value != 1 {
 		t.Fatal("unknown retry fabricated a complete cost", usage, err)

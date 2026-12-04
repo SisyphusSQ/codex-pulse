@@ -46,12 +46,16 @@ public actor InvalidationStreamController {
     private let lifecycleNotifier: LifecycleNotifier
     private let terminalFailureHandler: TerminalFailureHandler
     private let maximumReconnectAttempts: Int
+    private let stableConnectionDuration: Duration
     private var streamTask: Task<Void, Never>?
+    private var stabilityResetTask: Task<Void, Never>?
     private var streamGeneration: UInt64 = 0
+    private var readyGeneration: UInt64 = 0
     private var desiredRunning = false
     private var reconnectAttempts = 0
     private var reconnectStartedAt: ContinuousClock.Instant?
     private var lastSequence: UInt64 = 0
+    private var needsFullResyncOnWake = false
     private var state: InvalidationStreamState = .stopped
     private var metrics = InvalidationStreamMetrics()
 
@@ -59,12 +63,14 @@ public actor InvalidationStreamController {
         client: CoreClient,
         domains: [String],
         maximumReconnectAttempts: Int = 3,
+        stableConnectionDuration: Duration = .seconds(5),
         onReady: @escaping ReadyHandler = {},
         onTerminalFailure: @escaping TerminalFailureHandler = {},
         onEvent: @escaping EventHandler
     ) {
         self.domains = domains
         self.maximumReconnectAttempts = max(0, maximumReconnectAttempts)
+        self.stableConnectionDuration = stableConnectionDuration
         self.eventHandler = onEvent
         self.readyHandler = onReady
         self.terminalFailureHandler = onTerminalFailure
@@ -84,6 +90,7 @@ public actor InvalidationStreamController {
     public init(
         domains: [String],
         maximumReconnectAttempts: Int = 3,
+        stableConnectionDuration: Duration = .seconds(5),
         consumeInvalidations: @escaping StreamConsumer,
         notifyLifecycle: @escaping LifecycleNotifier = { _ in },
         onReady: @escaping ReadyHandler = {},
@@ -92,6 +99,7 @@ public actor InvalidationStreamController {
     ) {
         self.domains = domains
         self.maximumReconnectAttempts = max(0, maximumReconnectAttempts)
+        self.stableConnectionDuration = stableConnectionDuration
         self.eventHandler = onEvent
         self.readyHandler = onReady
         self.streamConsumer = consumeInvalidations
@@ -103,6 +111,7 @@ public actor InvalidationStreamController {
         guard !desiredRunning, state == .stopped || state == .failed else { return }
         desiredRunning = true
         reconnectAttempts = 0
+        needsFullResyncOnWake = false
         state = .connecting
         streamGeneration &+= 1
         launchStream(generation: streamGeneration)
@@ -111,18 +120,23 @@ public actor InvalidationStreamController {
     public func stop() {
         desiredRunning = false
         streamGeneration &+= 1
+        stabilityResetTask?.cancel()
+        stabilityResetTask = nil
         streamTask?.cancel()
         streamTask = nil
+        needsFullResyncOnWake = false
         state = .stopped
     }
 
     public func prepareForSleep(sendLifecycle: Bool = true) async throws {
-        guard desiredRunning,
-              state == .connecting || state == .ready || state == .reconnecting
-        else { throw InvalidationStreamError.invalidTransition }
+        let canSuspend = (desiredRunning && (state == .connecting || state == .ready || state == .reconnecting))
+            || (!desiredRunning && state == .failed)
+        guard canSuspend else { throw InvalidationStreamError.invalidTransition }
         desiredRunning = false
         streamGeneration &+= 1
         let generation = streamGeneration
+        stabilityResetTask?.cancel()
+        stabilityResetTask = nil
         streamTask?.cancel()
         streamTask = nil
         state = .suspending
@@ -134,16 +148,24 @@ public actor InvalidationStreamController {
                 throw InvalidationStreamError.invalidTransition
             }
             state = .sleeping
+        } catch InvalidationStreamError.invalidTransition {
+            throw InvalidationStreamError.invalidTransition
         } catch {
-            if generation == streamGeneration, state == .suspending { state = .failed }
+            // Even when systemWillSleep fails (for example, socket drops as the machine sleeps),
+            // converge to .sleeping and require a full resync on wake instead of deadlocking in .failed.
+            if generation == streamGeneration, state == .suspending {
+                state = .sleeping
+                needsFullResyncOnWake = true
+            }
             throw error
         }
     }
 
     public func resumeAfterWake(sendLifecycle: Bool = true) async throws {
-        guard state == .sleeping, !desiredRunning else {
+        guard (state == .sleeping || state == .failed), !desiredRunning else {
             throw InvalidationStreamError.invalidTransition
         }
+        let previousState = state
         streamGeneration &+= 1
         let generation = streamGeneration
         state = .waking
@@ -155,8 +177,14 @@ public actor InvalidationStreamController {
                 throw InvalidationStreamError.invalidTransition
             }
         } catch {
-            if generation == streamGeneration, state == .waking { state = .sleeping }
+            if generation == streamGeneration, state == .waking {
+                state = previousState == .failed ? .failed : .sleeping
+            }
             throw error
+        }
+        if needsFullResyncOnWake || previousState == .failed {
+            lastSequence = 0
+            needsFullResyncOnWake = false
         }
         reconnectStartedAt = ContinuousClock().now
         metrics.reconnectCount += 1
@@ -164,6 +192,10 @@ public actor InvalidationStreamController {
         desiredRunning = true
         state = .reconnecting
         launchStream(generation: generation)
+    }
+
+    public func requiresFullResyncOnWake() -> Bool {
+        needsFullResyncOnWake
     }
 
     public func waitUntilReady(timeout: Duration = .seconds(5)) async throws {
@@ -214,7 +246,36 @@ public actor InvalidationStreamController {
             )
             self.reconnectStartedAt = nil
         }
+        stabilityResetTask?.cancel()
+        stabilityResetTask = nil
+        readyGeneration &+= 1
+        let currentReadyGeneration = readyGeneration
+        if stableConnectionDuration <= .zero {
+            reconnectAttempts = 0
+        } else {
+            let delay = stableConnectionDuration
+            stabilityResetTask = Task { [weak self] in
+                try? await Task.sleep(for: delay)
+                await self?.resetReconnectAttemptsIfStable(
+                    generation: generation,
+                    readyGeneration: currentReadyGeneration
+                )
+            }
+        }
         await readyHandler()
+    }
+
+    private func resetReconnectAttemptsIfStable(
+        generation: UInt64,
+        readyGeneration: UInt64
+    ) {
+        guard desiredRunning,
+              generation == streamGeneration,
+              readyGeneration == self.readyGeneration,
+              state == .ready
+        else { return }
+        reconnectAttempts = 0
+        stabilityResetTask = nil
     }
 
     private func accept(
@@ -234,6 +295,8 @@ public actor InvalidationStreamController {
 
     private func streamEnded(error: (any Error)?, generation: UInt64) async {
         guard generation == streamGeneration else { return }
+        stabilityResetTask?.cancel()
+        stabilityResetTask = nil
         streamTask = nil
         guard desiredRunning else { return }
         if error is InvalidationStreamError {

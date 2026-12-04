@@ -462,6 +462,101 @@ func TestAGYDisableCancelsDrainsAndStaysDisabledOnRediscovery(t *testing.T) {
 	}
 }
 
+func TestRefreshDiscoveryCannotResurrectDisabledProviderAndDrainsToDisabled(t *testing.T) {
+	t.Parallel()
+
+	probeEntered := make(chan struct{})
+	releaseProbe := make(chan struct{})
+	var firstProbe sync.Once
+
+	prefs := preferences.DefaultProviderPreferences()
+	reader := &mutablePreferences{snapshot: testPreferences(prefs).snapshot}
+
+	probes := ProbeSet{
+		Codex: func(context.Context, *preferences.CodexHomePreferences) ProbeResult {
+			return ProbeResult{State: DiscoveryAvailable, ReasonCode: ReasonAvailable}
+		},
+		Cursor: func(context.Context) ProbeResult {
+			firstProbe.Do(func() {
+				close(probeEntered)
+				<-releaseProbe
+			})
+			return ProbeResult{State: DiscoveryAvailable, ReasonCode: ReasonAvailable}
+		},
+		Grok: func(context.Context) ProbeResult {
+			return ProbeResult{State: DiscoveryAvailable, ReasonCode: ReasonAvailable}
+		},
+		DSH: func(context.Context) ProbeResult {
+			return ProbeResult{State: DiscoveryAvailable, ReasonCode: ReasonAvailable}
+		},
+		AGY: func(context.Context) ProbeResult {
+			return ProbeResult{State: DiscoveryAvailable, ReasonCode: ReasonAvailable}
+		},
+	}
+
+	controller, err := NewController(reader, probes)
+	if err != nil {
+		t.Fatalf("NewController() error = %v", err)
+	}
+
+	// 启动一轮慢 RefreshDiscovery（启动时读取到 Auto）
+	discoveryDone := make(chan error, 1)
+	go func() {
+		_, err := controller.RefreshDiscovery(context.Background(), "wake")
+		discoveryDone <- err
+	}()
+
+	<-probeEntered
+
+	// 探测期间用户将 Cursor 设为 Disabled 并落盘 + 调用 Apply
+	disabled := preferences.DefaultProviderPreferences()
+	disabled.Cursor = preferences.ProviderPreference{Intent: preferences.ProviderIntentDisabled}
+	reader.mu.Lock()
+	reader.snapshot.Revision++
+	reader.snapshot.Providers = disabled
+	reader.mu.Unlock()
+
+	applyDone := make(chan error, 1)
+	go func() {
+		_, err := controller.Apply(context.Background(), disabled)
+		applyDone <- err
+	}()
+
+	close(releaseProbe)
+	if err := <-discoveryDone; err != nil {
+		t.Fatalf("RefreshDiscovery() error = %v", err)
+	}
+	if err := <-applyDone; err != nil {
+		t.Fatalf("Apply() error = %v", err)
+	}
+
+	state, err := controller.ProviderState(agentprovider.Cursor)
+	if err != nil || state.Effective != EffectiveDisabled || state.ReasonCode != ReasonDisabled {
+		t.Fatalf("Cursor state after concurrent RefreshDiscovery + Apply(Disabled) = %#v, %v, want EffectiveDisabled", state, err)
+	}
+
+	// 额外验证：先启用再仅通过 RefreshDiscovery 发现偏好已变为 Disabled，排空目标必须是 EffectiveDisabled（而非 EffectiveUnavailable）
+	enabled := preferences.DefaultProviderPreferences()
+	reader.mu.Lock()
+	reader.snapshot.Revision++
+	reader.snapshot.Providers = enabled
+	reader.mu.Unlock()
+	if _, err := controller.Apply(context.Background(), enabled); err != nil {
+		t.Fatalf("Apply(enabled) error = %v", err)
+	}
+	reader.mu.Lock()
+	reader.snapshot.Revision++
+	reader.snapshot.Providers = disabled
+	reader.mu.Unlock()
+	if _, err := controller.RefreshDiscovery(context.Background(), "reconcile"); err != nil {
+		t.Fatalf("RefreshDiscovery(disabled) error = %v", err)
+	}
+	state, err = controller.ProviderState(agentprovider.Cursor)
+	if err != nil || state.Effective != EffectiveDisabled || state.ReasonCode != ReasonDisabled {
+		t.Fatalf("Cursor state after RefreshDiscovery(disabled) = %#v, %v, want EffectiveDisabled", state, err)
+	}
+}
+
 type mutablePreferences struct {
 	mu       sync.Mutex
 	snapshot preferences.Snapshot

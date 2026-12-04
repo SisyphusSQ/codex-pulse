@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"gorm.io/gorm"
@@ -15,8 +16,8 @@ import (
 func TestApplicationSchemaVersionIncludesLightUsageSummaryIndex(t *testing.T) {
 	t.Parallel()
 
-	if applicationSchemaVersion != applicationSchemaV40Version {
-		t.Fatalf("applicationSchemaVersion = %d, want 34", applicationSchemaVersion)
+	if applicationSchemaVersion != applicationSchemaV41Version {
+		t.Fatalf("applicationSchemaVersion = %d, want %d", applicationSchemaVersion, applicationSchemaV41Version)
 	}
 	database := openTestDatabase(t)
 	seedApplicationSchemaV16(t, database)
@@ -37,7 +38,7 @@ func TestApplicationSchemaVersionIncludesLightUsageSummaryIndex(t *testing.T) {
 		t.Fatalf("run(v16->v21) error = %v", err)
 	}
 	if report.FromVersion != 16 || report.TargetVersion != applicationSchemaVersion ||
-		!equalInts(report.AppliedVersions, []int{17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40}) || backupVersions != [2]int{16, applicationSchemaVersion} {
+		!equalInts(report.AppliedVersions, []int{17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41}) || backupVersions != [2]int{16, applicationSchemaVersion} {
 		t.Fatalf("migration report = %#v backup=%v", report, backupVersions)
 	}
 	assertMigrationVersionAndHistory(t, database, applicationSchemaVersion, applicationSchemaVersion)
@@ -225,7 +226,7 @@ func TestApplicationSchemaV31AddsLightTokenCounterCheckpoints(t *testing.T) {
 		t.Fatalf("run(v30->v31) error = %v", err)
 	}
 	if report.FromVersion != 30 || report.TargetVersion != applicationSchemaVersion ||
-		!equalInts(report.AppliedVersions, []int{31, 32, 33, 34, 35, 36, 37, 38, 39, 40}) || backupVersions != [2]int{30, applicationSchemaVersion} {
+		!equalInts(report.AppliedVersions, []int{31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41}) || backupVersions != [2]int{30, applicationSchemaVersion} {
 		t.Fatalf("migration report = %#v backup=%v", report, backupVersions)
 	}
 	assertMigrationVersionAndHistory(t, database, applicationSchemaVersion, applicationSchemaVersion)
@@ -262,4 +263,59 @@ func seedApplicationSchemaV16(t *testing.T, database *storesqlite.Store) {
 		t.Fatalf("seed application schema v16 = %#v, %v", report, err)
 	}
 	assertMigrationVersionAndHistory(t, database, 16, 16)
+}
+
+func TestApplicationSchemaV40ToV41UpgradesLightTokenSummaryIndexAndAppendStage(t *testing.T) {
+	t.Parallel()
+
+	database := openTestDatabase(t)
+	runner := applicationMigrationRunnerForTest(database)
+	runner.catalog = applicationMigrations[:40]
+	runner.verifyCurrent = func(context.Context, *gorm.DB) error { return nil }
+	if report, err := runner.run(t.Context()); err != nil || report.TargetVersion != 40 {
+		t.Fatalf("seed v40 = %#v, %v", report, err)
+	}
+	assertMigrationVersionAndHistory(t, database, 40, 40)
+
+	var backupVersions [2]int
+	upgrade := applicationMigrationRunnerForTest(database)
+	upgrade.spaceCheck = func(context.Context, string, int64) error { return nil }
+	upgrade.backup = func(_ context.Context, fromVersion, targetVersion int, _ func(storesqlite.BackupProgress)) (string, error) {
+		backupVersions = [2]int{fromVersion, targetVersion}
+		return "/tmp/application-v40-before-v41.db", nil
+	}
+	report, err := upgrade.run(t.Context())
+	if err != nil {
+		t.Fatalf("run(v40->v41) error = %v", err)
+	}
+	if report.FromVersion != 40 || report.TargetVersion != applicationSchemaV41Version ||
+		!equalInts(report.AppliedVersions, []int{41}) || backupVersions != [2]int{40, 41} {
+		t.Fatalf("v40->v41 report = %#v backup=%v", report, backupVersions)
+	}
+	assertMigrationVersionAndHistory(t, database, applicationSchemaV41Version, applicationSchemaV41Version)
+
+	if err := database.View(t.Context(), func(_ context.Context, connection *gorm.DB) error {
+		if connection.Migrator().HasIndex("light_token_timed", "idx_light_token_timed_observed") {
+			t.Error("redundant index idx_light_token_timed_observed was not dropped in v41")
+		}
+		if !connection.Migrator().HasIndex("light_token_timed", "idx_light_token_timed_usage_summary") {
+			t.Error("upgraded index idx_light_token_timed_usage_summary is missing")
+		}
+		if !connection.Migrator().HasTable("light_token_append_targets") {
+			t.Error("v41 table light_token_append_targets is missing")
+		}
+		var indexSQL string
+		if err := connection.Raw(
+			`SELECT sql FROM sqlite_schema WHERE type = 'index' AND name = 'idx_light_token_timed_usage_summary'`,
+		).Scan(&indexSQL).Error; err != nil {
+			return err
+		}
+		normalized := storeschema.NormalizeSQL(indexSQL)
+		if !strings.Contains(normalized, "model_key") || !strings.Contains(normalized, "model_source") {
+			t.Errorf("idx_light_token_timed_usage_summary DDL = %q, want model_key and model_source", indexSQL)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("inspect v41 schema: %v", err)
+	}
 }

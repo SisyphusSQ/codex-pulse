@@ -36,10 +36,19 @@ type RecoveryAction struct {
 	CommandKey *string            `json:"commandKey"`
 }
 
+type QuotaDisplayPool struct {
+	PoolKey           string   `json:"poolKey"`
+	Label             string   `json:"label"`
+	WindowKeys        []string `json:"windowKeys"`
+	TightestWindowKey *string  `json:"tightestWindowKey,omitempty"`
+}
+
 type QuotaCurrentResponse struct {
-	Meta            basequery.ResponseMeta     `json:"meta"`
-	Current         quotaquery.CurrentResponse `json:"current"`
-	ProviderContext agentprovider.Context      `json:"providerContext"`
+	Meta              basequery.ResponseMeta     `json:"meta"`
+	Current           quotaquery.CurrentResponse `json:"current"`
+	ProviderContext   agentprovider.Context      `json:"providerContext"`
+	DisplayPools      []QuotaDisplayPool         `json:"displayPools,omitempty"`
+	TightestWindowKey *string                    `json:"tightestWindowKey,omitempty"`
 }
 
 type QuotaPaceResponse struct {

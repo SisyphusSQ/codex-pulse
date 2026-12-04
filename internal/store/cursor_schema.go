@@ -127,16 +127,19 @@ func currentCursorProviderSchemaObjects() []storeschema.Object {
 	return objects
 }
 
-var cursorSessionMetadataMigrationColumns = []struct {
-	column     string
-	definition string
-}{
+var cursorSessionMetadataMigrationColumns = []columnMigration{
 	{
+		model:      &cursorSessionModel{},
+		table:      "cursor_sessions",
 		column:     "display_title",
 		definition: `TEXT NOT NULL DEFAULT '未命名会话' CHECK (length(display_title) BETWEEN 1 AND 128)`,
+		rawDDL:     true,
 	},
 	{
+		model:      &cursorSessionModel{},
+		table:      "cursor_sessions",
 		column:     "title_source",
 		definition: `TEXT NOT NULL DEFAULT 'fallback' CHECK (title_source IN ('cursor_composer_header','cursor_conversation_search','fallback'))`,
+		rawDDL:     true,
 	},
 }

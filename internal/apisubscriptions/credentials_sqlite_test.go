@@ -157,3 +157,64 @@ func privateCredentialTestPath(t testing.TB) string {
 	}
 	return filepath.Join(directory, "credentials.db")
 }
+
+func TestSQLiteCredentialStoreOnChangeAndServiceInvalidation(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	store, err := OpenSQLiteCredentialStore(ctx, SQLiteCredentialStoreConfig{
+		Store: storesqlite.Config{Path: privateCredentialTestPath(t)},
+	})
+	if err != nil {
+		t.Fatalf("OpenSQLiteCredentialStore() error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close(context.Background()) })
+
+	var events []string
+	store.SetOnChange(func(svc string) {
+		// 回调期间读取 Status 不得死锁
+		if _, statusErr := store.Status(ctx); statusErr != nil {
+			t.Errorf("Status inside onChange error = %v", statusErr)
+		}
+		events = append(events, svc)
+	})
+
+	if err := store.Save(ctx, ServiceDeepSeek, []byte("sk-first")); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Delete(ctx, ServiceDeepSeek); err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 2 || events[0] != ServiceDeepSeek || events[1] != ServiceDeepSeek {
+		t.Fatalf("onChange events = %v, want [deepseek deepseek]", events)
+	}
+
+	// 验证 Service.InvalidateService 立即清空内存历史缓存
+	dsClient, err := NewDeepSeekClient(ClientConfig{Credentials: store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ocClient, err := NewOpenCodeGoClient(ClientConfig{Credentials: store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, err := NewService(ServiceConfig{DeepSeek: dsClient, OpenCodeGo: ocClient})
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := int64(1000)
+	svc.lastDeepSeek = &Balance{IsAvailable: true}
+	svc.lastDeepSeekAtMS = &at
+	svc.lastDeepSeekEpoch = "ep-1"
+	svc.lastOpenCodeGo = &Quota{}
+	svc.lastOpenCodeAtMS = &at
+	svc.lastOpenCodeEpoch = "ep-2"
+
+	svc.InvalidateService(ServiceDeepSeek)
+	if svc.lastDeepSeek != nil || svc.lastOpenCodeGo == nil {
+		t.Fatalf("InvalidateService(deepseek) did not scope correctly: ds=%v oc=%v", svc.lastDeepSeek, svc.lastOpenCodeGo)
+	}
+	svc.InvalidateService(ServiceOpenCodeGo)
+	if svc.lastOpenCodeGo != nil || svc.lastOpenCodeEpoch != "" {
+		t.Fatalf("InvalidateService(opencode_go) did not clear cache")
+	}
+}

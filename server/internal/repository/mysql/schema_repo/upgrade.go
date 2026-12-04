@@ -34,7 +34,8 @@ func (s *Schema) upgrade(ctx context.Context) error {
 	v7 := map[string]string{"mysql": "ec2e64d187cb542d1f9c0a7c45212bf9749c3b7b0c13597e6baab2474ba1aca8", "sqlite": "8a862017f2fc8963bce363e6c4f261d155a66671111affb95e412d2864165f7b"}
 	v8 := map[string]string{"mysql": "abee32ac651477051dd6354bfcae89075e8a091057965c4a70f6f460fdc61a8f", "sqlite": "f2ed58099b1ebca810f87244ece40540c9eb04895fa892863d8ec6f43a5f3bdd"}
 	v9 := map[string]string{"mysql": "05979cf59bcaf6c905e1d20b83e7b438163fa1b5d4b3696218477f374e377aab", "sqlite": "a79125d7ad241f8b4a09a73d65a5c897e50155c4f6f7f9ec9b7c484a14a59a4a"}
-	prior := map[int64]map[string]string{1: legacy, 2: v2, 3: v3, 4: v4, 5: v5, 6: v6, 7: v7, 8: v8, 9: v9}
+	v10 := map[string]string{"mysql": "2c267679ea270287ed691a9315e6921e33d8011a2da8c14f2fff35c7257b464f", "sqlite": "ca49f8facf10578de111d673cce9149d3f95bfbbbed84b2846e69d22f9651148"}
+	prior := map[int64]map[string]string{1: legacy, 2: v2, 3: v3, 4: v4, 5: v5, 6: v6, 7: v7, 8: v8, 9: v9, 10: v10}
 	driver := db.Dialector.Name()
 	expected := prior[marker.Version][driver]
 	knownV6CRLF := marker.Version == 6 && driver == "mysql" && marker.Checksum == "7f4c7f80de583a8e268c527cf5d3e6404b25edbe723345838607097bf17812d7"
@@ -47,13 +48,28 @@ func (s *Schema) upgrade(ctx context.Context) error {
 	}
 	prepare := func(ctx context.Context) error {
 		for _, ddl := range statements {
+			if strings.HasPrefix(ddl, "CREATE INDEX idx_") {
+				continue
+			}
 			if strings.HasPrefix(ddl, "CREATE TABLE IF NOT EXISTS pulse_machine_usage_sources ") {
 				if err := s.engine.DB(ctx).Exec(ddl).Error; err != nil {
 					return fmt.Errorf("create machine usage sources: %w", err)
 				}
 				continue
 			}
-			if marker.Version >= 8 || strings.HasPrefix(ddl, "CREATE INDEX idx_") {
+			if strings.HasPrefix(ddl, "CREATE TABLE IF NOT EXISTS pulse_retired_versions ") || strings.HasPrefix(ddl, "CREATE INDEX IF NOT EXISTS idx_retired_versions_") {
+				if err := s.engine.DB(ctx).Exec(ddl).Error; err != nil {
+					return fmt.Errorf("create retired versions: %w", err)
+				}
+				continue
+			}
+			if strings.HasPrefix(ddl, "ALTER TABLE ") {
+				if err := s.execAlter(ctx, ddl); err != nil {
+					return fmt.Errorf("alter center structure: %w", err)
+				}
+				continue
+			}
+			if marker.Version >= 8 {
 				continue
 			}
 			if strings.Contains(ddl, "pulse_paid_credits ") || strings.Contains(ddl, "idx_paid_credits_") || strings.Contains(ddl, "idx_publication_jobs_ready ") || strings.Contains(ddl, "idx_payload_parts_age ") || strings.Contains(ddl, "pulse_payload_owners ") || strings.Contains(ddl, "idx_payload_owners_key ") || strings.Contains(ddl, "idx_usage_versions_time ") || strings.Contains(ddl, "pulse_publication_jobs ") || strings.Contains(ddl, "pulse_session_publications ") || strings.Contains(ddl, "pulse_payload_parts ") || strings.Contains(ddl, "pulse_usage_versions ") || strings.HasPrefix(ddl, "CREATE TABLE IF NOT EXISTS pulse_account_token_") || strings.HasPrefix(ddl, "CREATE INDEX IF NOT EXISTS idx_account_tokens_") || strings.HasPrefix(ddl, "CREATE TABLE IF NOT EXISTS pulse_account_settings ") || strings.HasPrefix(ddl, "CREATE TABLE IF NOT EXISTS pulse_snapshot_chunks ") || strings.HasPrefix(ddl, "CREATE TABLE IF NOT EXISTS pulse_device_sync ") || strings.HasPrefix(ddl, "CREATE TABLE IF NOT EXISTS pulse_retired_observations ") || strings.HasPrefix(ddl, "CREATE TABLE IF NOT EXISTS pulse_session_capsules ") || strings.HasPrefix(ddl, "CREATE INDEX IF NOT EXISTS idx_capsules_session ") {
@@ -76,8 +92,10 @@ func (s *Schema) upgrade(ctx context.Context) error {
 				}
 			}
 		}
-		if err := s.backfillMachineUsage(ctx); err != nil {
-			return fmt.Errorf("backfill machine usage sources: %w", err)
+		if marker.Version < 11 {
+			if err := s.backfillMachineUsage(ctx, marker.Version >= 10); err != nil {
+				return fmt.Errorf("backfill machine usage sources: %w", err)
+			}
 		}
 		result := db.Model(&schema_do.SchemaVersion{}).Where("id = ? AND version = ? AND checksum = ?", 1, marker.Version, marker.Checksum).Updates(map[string]any{"version": schema.Version, "checksum": checksum, "initialized_at_ms": time.Now().UnixMilli()})
 		if result.Error != nil {

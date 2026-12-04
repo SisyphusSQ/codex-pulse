@@ -2,6 +2,7 @@ package quota_srv
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"slices"
 	"strconv"
@@ -16,6 +17,7 @@ import (
 	quota_vo "github.com/SisyphusSQ/codex-pulse/server/internal/models/vo/quota_vo"
 	quota_repo "github.com/SisyphusSQ/codex-pulse/server/internal/repository/mysql/quota_repo"
 	access_srv "github.com/SisyphusSQ/codex-pulse/server/internal/service/access_srv"
+	"github.com/SisyphusSQ/codex-pulse/server/utils"
 )
 
 type Quota struct {
@@ -76,6 +78,20 @@ func (s *Quota) current(ctx context.Context, principal access_dto.Principal, q q
 		if err != nil {
 			return err
 		}
+		var batchedHeaders map[string][]reporting_do.QuotaObservation
+		if q.WindowKey == "" && len(windows) > 1 {
+			allHeaders, err := s.repository.BatchHeaders(ctx, q, out.EvaluatedAtMS, store.DefaultQuotaArbitrationRule().MaxClockSkewMS)
+			if err == nil {
+				batchedHeaders = make(map[string][]reporting_do.QuotaObservation, len(windows))
+				for _, row := range allHeaders {
+					key := windowKey(row)
+					batchedHeaders[key] = append(batchedHeaders[key], row)
+				}
+			} else if !errors.Is(err, utils.ErrRequestBudget) {
+				return err
+			}
+			// 合计端点超过单次读取预算时，仍按原来的单窗口上限读取可见窗口。
+		}
 		for _, scope := range windows {
 			key := scopeKey(scope)
 			if q.WindowKey != "" && q.WindowKey != key {
@@ -84,9 +100,14 @@ func (s *Quota) current(ctx context.Context, principal access_dto.Principal, q q
 			if scope.Provider == "codex" && !store.CodexQuotaLimitActive(scope.LimitID) {
 				continue
 			}
-			headers, err := s.repository.Headers(ctx, q, scope, out.EvaluatedAtMS, store.DefaultQuotaArbitrationRule().MaxClockSkewMS)
-			if err != nil {
-				return err
+			var headers []reporting_do.QuotaObservation
+			if batchedHeaders != nil {
+				headers = batchedHeaders[key]
+			} else {
+				headers, err = s.repository.Headers(ctx, q, scope, out.EvaluatedAtMS, store.DefaultQuotaArbitrationRule().MaxClockSkewMS)
+				if err != nil {
+					return err
+				}
 			}
 			if len(headers) == 0 {
 				continue
@@ -116,6 +137,7 @@ func (s *Quota) current(ctx context.Context, principal access_dto.Principal, q q
 				return err
 			}
 			window = retainedWindow(window)
+			window.DistinctClients = distinctObservationClients(window.Observations)
 			if !pace {
 				if err := s.withAccountTokens(ctx, q, &window, out.EvaluatedAtMS); err != nil {
 					return err
@@ -263,8 +285,19 @@ func buildWindow(key string, rows []reporting_do.QuotaObservation, names map[str
 		}
 		out.Observations = append(out.Observations, o)
 	}
+	out.DistinctClients = distinctObservationClients(out.Observations)
 	buildCycles(&out)
 	return out, nil
+}
+
+func distinctObservationClients(observations []quota_vo.Observation) int {
+	seen := make(map[string]struct{}, len(observations))
+	for _, o := range observations {
+		if o.ClientID != "" {
+			seen[o.ClientID] = struct{}{}
+		}
+	}
+	return len(seen)
 }
 func eligible(e store.QuotaArbitrationEvidence) bool {
 	return e.Disposition == store.QuotaEvidenceSelected || e.Disposition == store.QuotaEvidenceEligible || e.Disposition == store.QuotaEvidenceSuperseded

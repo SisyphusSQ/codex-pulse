@@ -44,7 +44,7 @@ func TestAGYFreshSchemaAndNoToolEventsTable(t *testing.T) {
 	if err := repo.EnsureApplicationSchema(t.Context()); err != nil {
 		t.Fatalf("EnsureApplicationSchema() error = %v", err)
 	}
-	assertMigrationVersionAndHistory(t, database, applicationSchemaV40Version, applicationSchemaV40Version)
+	assertMigrationVersionAndHistory(t, database, applicationSchemaVersion, applicationSchemaVersion)
 
 	err := database.ViewSnapshot(t.Context(), func(_ context.Context, tx *gorm.DB) error {
 		for _, table := range []string{
@@ -73,8 +73,8 @@ func TestAGYFreshSchemaAndNoToolEventsTable(t *testing.T) {
 
 func TestAGYMigrationV39ToV40PreservesExistingFactsAndChecksums(t *testing.T) {
 	const frozenV36 = "0e83c4b1708adc579ccc2997ce2ba095d2096dcdc362c64ce8c81841898aedf1"
-	if applicationSchemaV36Checksum() != frozenV36 {
-		t.Fatalf("v36 checksum drifted: %s", applicationSchemaV36Checksum())
+	if applicationSchemaChecksum(36) != frozenV36 {
+		t.Fatalf("v36 checksum drifted: %s", applicationSchemaChecksum(36))
 	}
 	database, repo := seedAGYPreV40(t)
 	dshBefore, err := repo.DSHSnapshot(t.Context())
@@ -87,10 +87,10 @@ func TestAGYMigrationV39ToV40PreservesExistingFactsAndChecksums(t *testing.T) {
 	if err != nil {
 		t.Fatalf("v39->v40 run() error = %v", err)
 	}
-	if report.FromVersion != 39 || report.TargetVersion != 40 || !equalInts(report.AppliedVersions, []int{40}) {
-		t.Fatalf("report = %#v, want v39->v40 applying [40]", report)
+	if report.FromVersion != 39 || report.TargetVersion != applicationSchemaVersion || !equalInts(report.AppliedVersions, []int{40, 41}) {
+		t.Fatalf("report = %#v, want v39->v%d applying [40 41]", report, applicationSchemaVersion)
 	}
-	assertMigrationVersionAndHistory(t, database, applicationSchemaV40Version, applicationSchemaV40Version)
+	assertMigrationVersionAndHistory(t, database, applicationSchemaVersion, applicationSchemaVersion)
 
 	dshAfter, err := repo.DSHSnapshot(t.Context())
 	if err != nil || !reflect.DeepEqual(dshBefore, dshAfter) {
@@ -138,7 +138,7 @@ func TestAGYMigrationV40RollsBackAtomicallyOnFailure(t *testing.T) {
 	if _, err := retry.run(t.Context()); err != nil {
 		t.Fatalf("retry v40 migration failed: %v", err)
 	}
-	assertMigrationVersionAndHistory(t, database, applicationSchemaV40Version, applicationSchemaV40Version)
+	assertMigrationVersionAndHistory(t, database, applicationSchemaVersion, applicationSchemaVersion)
 }
 
 func TestAGYRepositoryCRUDConstraintsAndProviderIsolation(t *testing.T) {

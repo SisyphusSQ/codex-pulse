@@ -1,10 +1,10 @@
 package parser
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"math"
-	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -96,21 +96,18 @@ type rolloutEnvelope struct {
 }
 
 func decodeRolloutLine(frame lineFrame) decodeResult {
-	if len(strings.TrimSpace(string(frame.Content))) == 0 {
+	if len(bytes.TrimSpace(frame.Content)) == 0 {
 		return decodeDiagnostic(frame, DiagnosticClassFraming, DiagnosticEmptyLine)
 	}
 	if !utf8.Valid(frame.Content) {
 		return decodeDiagnostic(frame, DiagnosticClassFraming, DiagnosticInvalidUTF8)
 	}
-	if err := jsonshape.ValidateDocument(frame.Content); err != nil {
-		if errors.Is(err, jsonshape.ErrDuplicateKey) {
-			return decodeDiagnostic(frame, DiagnosticClassSyntax, DiagnosticDuplicateJSONKey)
-		}
-		return decodeDiagnostic(frame, DiagnosticClassSyntax, DiagnosticBadJSON)
-	}
 
 	var envelope rolloutEnvelope
 	if err := json.Unmarshal(frame.Content, &envelope); err != nil {
+		if !json.Valid(frame.Content) {
+			return decodeDiagnostic(frame, DiagnosticClassSyntax, DiagnosticBadJSON)
+		}
 		return decodeDiagnostic(frame, DiagnosticClassSyntax, DiagnosticInvalidField)
 	}
 	observedAtMS, ok := decodeTimestamp(envelope.Timestamp)
@@ -123,14 +120,23 @@ func decodeRolloutLine(frame lineFrame) decodeResult {
 	}
 
 	switch rolloutType {
+	case "response_item", "inter_agent_communication", "compacted":
+		return decodeResult{KnownIgnored: true}
+	}
+	if err := jsonshape.ValidateDocument(frame.Content); err != nil {
+		if errors.Is(err, jsonshape.ErrDuplicateKey) {
+			return decodeDiagnostic(frame, DiagnosticClassSyntax, DiagnosticDuplicateJSONKey)
+		}
+		return decodeDiagnostic(frame, DiagnosticClassSyntax, DiagnosticBadJSON)
+	}
+
+	switch rolloutType {
 	case "session_meta":
 		return decodeSessionMeta(frame, observedAtMS, envelope.Payload)
 	case "turn_context":
 		return decodeTurnContext(frame, observedAtMS, envelope.Payload)
 	case "event_msg":
 		return decodeEvent(frame, observedAtMS, envelope.Payload)
-	case "response_item", "inter_agent_communication", "compacted":
-		return decodeResult{KnownIgnored: true}
 	default:
 		return decodeDiagnostic(frame, DiagnosticClassCompatibility, DiagnosticUnknownRolloutType)
 	}
