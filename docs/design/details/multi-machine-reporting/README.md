@@ -264,7 +264,7 @@ server/
 
 Server 使用独立 `server/go.mod`，现有 Helper 保持根 module；必要时用 Go workspace 联合开发。各 module 的独立依赖、构建和 CI 不能依赖未声明的个人绝对路径替换。共享额度算法采用明确依赖与计算边界，不复制计算公式、不装配整个本机 runtime。
 
-后续将两个 module 的 Go 工具链和同类依赖统一到确认的最新稳定版本并固定；不在每次构建中自动追踪 `@latest`。Starter v2 当前声明 Go 1.27.1，当前 Helper 声明 Go 1.26.2；版本统一是后续有意升级，不把本次设计写入描述成已经升级。
+两个 module 使用相同的 Go 最低版本。升级时选定稳定补丁版本，同步更新根目录 `go.mod`、`server/go.mod` 和 `server/Dockerfile` 的构建镜像，再运行 `make verify-architecture` 检查一致性。共享依赖后续单独对齐，升级时确认并固定最新稳定版本。
 
 桌面 App 与中心服务独立构建、发布和 migration；中心 Web 与 Server 属于同一个二进制和部署单元，不单独部署前端。已有 App 标签、更新与打包路径不因 monorepo 自动改名；网络协议必须有版本与兼容策略，不能要求三台 App 与 Server 每次同步升级。
 

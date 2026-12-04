@@ -1,6 +1,6 @@
 # 快速开始
 
-中心通过单个 Go 二进制同时提供 Web 与 API，运行环境无需 Go、Node 或 Docker。构建环境使用 Go 1.27.1 与 Web 构建依赖；不要用 Starter 的 AK 或 debug 匿名模式替代中心配对认证。
+中心通过单个 Go 二进制同时提供 Web 与 API，运行环境无需 Go、Node 或 Docker。构建环境使用 [go.mod](../../../../go.mod) 指定的 Go 版本与 Web 构建依赖；不要用 Starter 的 AK 或 debug 匿名模式替代中心配对认证。
 
 在 `server/` 目录首次构建：
 

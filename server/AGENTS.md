@@ -2,7 +2,7 @@
 
 ## 项目事实
 
-- Go 1.27.1；Echo v5；依赖注入及生命周期统一用 Uber Fx。
+- Go 版本见 `go.mod`，与根模块保持一致。HTTP 使用 Echo v5，依赖注入及生命周期统一用 Uber Fx。
 - 入口：app/main.go、app/cmd；HTTP 与中间件在 internal/http。
 - controller、service、repository 和 DO/DTO/VO 按业务域分子包；各层根包只装配，VO 根包仅保留明确公共能力。MySQL DO 一表一文件，现有标签和 TableName() 与 DO 同文件。
 - service 不直接处理 Echo 或持久化连接。DO 不作为业务响应；事务在 service 边界发起，repository 使用 Engine.DB(ctx)。

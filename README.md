@@ -108,7 +108,7 @@ Requirements:
 
 - macOS 15+
 - Apple Silicon
-- Go 1.26.2
+- Go (see [go.mod](go.mod) for the required version)
 - `protoc 34.1`
 
 Local runs use the real `${CODEX_HOME:-$HOME/.codex}`. The following command reads session/JSONL data read-only and may write SQLite, preferences, runtime logs, and standard App Server housekeeping data inside a private app runtime. It does not modify original session content:

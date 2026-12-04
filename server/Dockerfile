@@ -6,7 +6,7 @@ RUN npm ci
 COPY server/web ./
 RUN npm run build
 
-FROM golang:1.27.1-alpine3.24 AS builder
+FROM golang:1.27.4-alpine3.24 AS builder
 
 WORKDIR /src
 # 从 monorepo 根构建，保留 server 的 replace .. 模块关系。

@@ -16,7 +16,7 @@ make verify
 
 ## 工具链
 
-- Go `1.26.2`
+- Go 版本见根目录 [go.mod](../../../go.mod)。`make verify-architecture` 检查 Server 模块和 Docker 构建镜像是否使用同一版本。
 - `protoc 34.1`
 - `protoc-gen-go v1.36.11`
 - `protoc-gen-go-grpc v1.6.2`

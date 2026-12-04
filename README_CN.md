@@ -103,7 +103,7 @@ Windows 11 24H2 及更高版本的 x64 用户，从同一个 GitHub Release 下�
 
 - macOS 15+
 - Apple Silicon
-- Go 1.26.2
+- Go，所需版本见 [go.mod](go.mod)
 - `protoc 34.1`
 
 本地运行使用真实 `${CODEX_HOME:-$HOME/.codex}`。下面的命令会只读 Session / JSONL，并可能在私有 App runtime 中写入 SQLite、偏好、运行日志和 App Server 的常规 housekeeping；不会修改原始 Session 内容：

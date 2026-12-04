@@ -69,7 +69,10 @@ require_file scripts/sparkle/generate_appcast.sh RELEASE-001 docs/design/details
 require_file scripts/sparkle/verify_archive_signature.py RELEASE-001 docs/design/details/updates-and-release/README.md
 
 go_version=$(awk '$1 == "go" { print $2; exit }' "$REPO_ROOT/go.mod")
-[ "$go_version" = "1.26.2" ] || fail TOOLCHAIN-001 go.mod "Go directive must be 1.26.2"
+[[ "$go_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail TOOLCHAIN-001 go.mod "Go directive must specify a stable patch version"
+server_go_version=$(awk '$1 == "go" { print $2; exit }' "$REPO_ROOT/server/go.mod")
+[ "$server_go_version" = "$go_version" ] || fail TOOLCHAIN-001 server/go.mod "Go directive must match go.mod ($go_version)"
+grep -Fq "FROM golang:${go_version}-" "$REPO_ROOT/server/Dockerfile" || fail TOOLCHAIN-001 server/Dockerfile "Go builder must match go.mod ($go_version)"
 grep -Fq 'google.golang.org/grpc v1.82.1' "$REPO_ROOT/go.mod" || fail TOOLCHAIN-001 go.mod "grpc-go must be v1.82.1"
 grep -Fq 'google.golang.org/protobuf v1.36.11' "$REPO_ROOT/go.mod" || fail TOOLCHAIN-001 go.mod "protobuf-go must be v1.36.11"
 
