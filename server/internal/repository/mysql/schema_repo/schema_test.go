@@ -83,6 +83,43 @@ func TestSchemaExplicitInitReopenAndVersionRejection(t *testing.T) {
 	}
 }
 
+func TestUnmarkedInitializationOnlyResumesEmptyTables(t *testing.T) {
+	s, engine, _ := openTestDatabase(t, filepath.Join(t.TempDir(), "private", "center.sqlite"))
+	ctx := t.Context()
+	if err := s.Init(ctx); err != nil {
+		t.Fatal(err)
+	}
+	db := engine.DB(ctx)
+	for _, ddl := range []string{
+		"DELETE FROM pulse_schema",
+		"DROP TABLE pulse_retired_versions",
+		"INSERT INTO pulse_batches(client_id,batch_id,digest,received_at_ms) VALUES('device','batch','digest',1)",
+	} {
+		if err := db.Exec(ddl).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.Migrate(ctx); !errors.Is(err, ErrSchemaIncompatible) {
+		t.Fatalf("unmarked facts accepted: %v", err)
+	}
+	if db.Migrator().HasTable("pulse_retired_versions") {
+		t.Fatal("incomplete restore was modified")
+	}
+	var value string
+	if err := db.Table("pulse_batches").Select("digest").Take(&value).Error; err != nil || value != "digest" {
+		t.Fatalf("unmarked fact changed: %q, %v", value, err)
+	}
+	if err := db.Exec("DELETE FROM pulse_batches").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Migrate(ctx); err != nil {
+		t.Fatalf("empty bootstrap did not resume: %v", err)
+	}
+	if err := s.Check(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestSQLiteTransactionRollbackAndUniqueness(t *testing.T) {
 	s, engine, _ := openTestDatabase(t, filepath.Join(t.TempDir(), "private", "center.sqlite"))
 	if err := s.Init(t.Context()); err != nil {

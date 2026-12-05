@@ -50,6 +50,11 @@ func TestPaidCreditsRejectsChangedReplayAndUnboundAccount(t *testing.T) {
 	if _, err := report.Accept(t.Context(), clients[1], changed); err == nil {
 		t.Fatal("other collector borrowed account binding")
 	}
+	changed.ID = uuid.New().String()
+	changed.PaidCredits[0].LocalScope += " "
+	if _, err := report.Accept(t.Context(), clients[0], changed); !errors.Is(err, utils.ErrBadParamInput) {
+		t.Fatalf("paid credit used another scope's binding: %v", err)
+	}
 	out := readQuota(t, s, admin, quota_dto.Query{})
 	if len(out.PaidCredits) != 1 || out.PaidCredits[0].Credit.Balance == nil || *out.PaidCredits[0].Credit.Balance != "10" {
 		t.Fatal("rejected transaction changed accepted balance")

@@ -57,13 +57,15 @@ bin/codex-pulse-server --config /private/restored-server.yml db bootstrap
 bin/codex-pulse-server --config /private/restored-server.yml http
 ```
 
+v12 恢复入口接受格式 1 的 SQLite v11 或 v12 备份。对于 v11，先核对清单和快照中的版本，在同目录的临时副本检查已登记摘要并升级到 v12。原备份保持可用于旧版本恢复。
+
 恢复校验源与复制后摘要、当前结构及 SQLite integrity；在同目录临时库完成撤销与关闭后原子发布，拒绝覆盖任何已有目标。失败不切换入口。旧管理员/采集授权及未消费设备码全部失效，防止备份复活后来撤销的凭证；原统计、reset/observedAt、收据 digest/receivedAt 不改为当前值。使用新管理员码和新设备码重新配对；App 的旧授权报告 reconnect_required 并保留待确认队列。既有收据继续提供幂等依据，不把重配当作历史事实丢弃。
 
 恢复只能回到备份截至的事实；备份之后已确认并被客户端移出队列的批次可能需要重新导出，不能只靠“队列为空”声明数据齐全。用设备来源、本地范围和中心总量核对；必要时在明确历史范围下重新导出，事实去重保持幂等。未观测的配额历史不重造。
 
 ## MySQL 运行与备份入口
 
-目标 MySQL 8.4 / InnoDB / utf8mb4，建专用数据库；DEV 已验证 SeekDB 1.2 的 MySQL 协议链路，具体证据见[联调记录](../../../docs/test/multi-machine-reporting.md)。SQL 唯一事实源 `docs/sqls/schema/center_mysql.sql`，由启动迁移器自动初始化或升级后读回。运行用户需要该专用库的业务读写及交付迁移所需 DDL 权限，限制在本库；备份用户按用途独立授权。`https-mysql.yml` 默认 TLS true，系统信任库需信任实际数据库 CA 且证书主机名匹配；不关闭校验或自动降级。现有 Engine 对 UTC 时间、ClientFoundRows 和有界连接/读写等待统一配置。
+目标 MySQL 8.4 / InnoDB / utf8mb4，建专用数据库；DEV 已验证 SeekDB 1.2 的 MySQL 协议链路，具体证据见[联调记录](../../../docs/test/multi-machine-reporting.md)。SQL 唯一事实源 `docs/sqls/schema/v12_mysql.sql`，由启动迁移器自动初始化或升级后读回。运行用户需要该专用库的业务读写及交付迁移所需 DDL 权限，限制在本库；备份用户按用途独立授权。`https-mysql.yml` 默认 TLS true，系统信任库需信任实际数据库 CA 且证书主机名匹配；不关闭校验或自动降级。现有 Engine 对 UTC 时间、ClientFoundRows 和有界连接/读写等待统一配置。
 
 ```sh
 bin/codex-pulse-server --config /private/mysql-server.yml http
@@ -91,15 +93,19 @@ SHOW SESSION VARIABLES LIKE 'max_allowed_packet';
 
 使用 MySQL 8.0+ `mysql`/`mysqldump`、`shasum` 和 GNU `timeout`；缺少 GNU timeout 时使用部署包内 Python 3 超时入口，不安装工具。MySQL 8.0 的隐式登录文件通过独立不存在的 `MYSQL_TEST_LOGIN_FILE` 隔离，不沿用个人 `.mylogin.cnf`；dump 关闭 column statistics，兼容已验证的 SeekDB。客户端配置复制自 `deploy/mysql-client.example.cnf` 到 0600 私有文件，密码不进入 argv。仅处理自己的受信任备份，不接受上传 SQL；恢复凭据限制为指定新库，禁止全局权限。备份单事务/quick/hex-blob/no-tablespaces/GTID OFF，不与 DDL 并行；输出与错误日志私有，整体 10 分钟截止。恢复先校验摘要并检查目标空库，不使用 `--force`，禁 LOCAL 文件导入和非交互客户端命令，恢复后撤销旧授权。MySQL DDL/导入失败可能留下部分新库：保留诊断，不启动、不切换、不假装事务回滚；修复后另建新空库重试。
 
-恢复后读回 schema/checksum、表结构、业务数量/来源/NULL/零、quota/reset/TPS、收据幂等和授权撤销；再 bootstrap、浏览器及三设备重配、核对真实数据，才可切换。**DEV 已完成数据库连接、自动初始化、上传与重启读回；上述备份/恢复命令尚未在实际数据库演练。** DEV 已使用 MySQL 8.0 与 Python 超时入口完成真实 dump/临时空库恢复演练；独立 MySQL 8.4 与生产恢复切换仍需单独验收。
+恢复后读回 schema/checksum、表结构、业务数量/来源/NULL/零、quota/reset/TPS、收据幂等和授权撤销；再 bootstrap、浏览器及三设备重配、核对真实数据，才可切换。历史 DEV 演练使用 MySQL 8.0.46 客户端与 Python 超时入口完成 dump，恢复到新空库后对账 14 张业务表、收据、版本、摘要及旧授权撤销情况。独立 MySQL 8.4 验收和生产恢复切换仍需单独验证。[DEV 备份恢复记录](../../../docs/test/multi-machine-reporting.md)
 
 官方选项依据：[mysqldump](https://dev.mysql.com/doc/refman/8.4/en/mysqldump.html)、[mysql 客户端](https://dev.mysql.com/doc/refman/8.4/en/mysql-command-options.html)。
 
 ## 升级、回滚和数据操作区别
 
-正常启动在 HTTP 监听前初始化 v11 或从已登记的 v1–v10 升级。当前版本检查结构，未知版本、摘要或结构漂移拒绝启动。`db init` 和 `db upgrade` 保留为运维工具。MySQL 在同一连接持有命名锁，完成 DDL 和字段读回后再开始数据事务。`database.migrationTimeout` 默认 2 分钟，普通请求使用 `contextTimeout`。释放锁使用独立的 15 秒预算。若启动报释放锁超时，先用 `db check` 核对实际版本，再重启并确认 `/ready`。升级保留备份与读回证据。[结构说明](../sqls/schema/README.md)
+空库可直接启动 v12。存量库升级前先停止同库旧 Server 及其他写入，保存一致备份和匹配的二进制、配置。MySQL 迁移器在同一连接上取得命名锁，先按目标排序规则检查受影响的完整主键与唯一键，再按表执行 DDL，读回结构，最后在事务中完成必要的业务回填与版本标记更新。遇到冲突，在私有环境按报错的表和索引列出原始键值，保留全部行并确认处置方案。[v12 检查范围](../sqls/schema/README.md#v12-字段排序与迁移读回)
 
-升级前停止同库的旧 Server 并完成一致备份，再启动候选版本。v9 建立全局用量的发布指针，v10 从各机器现存来源回填 Codex 范围索引。v11 将索引扩展到其它 Provider，增加会话角色投影与按键回收队列，并调整 MySQL 联查列的排序规则。采集队列在中心就绪后继续上报。检查 `/ready`、`db check`、对应版本的用量对账与采集续传。
+`database.migrationTimeout` 同时限制 HTTP 启动迁移和 `db init`、`db upgrade`，默认为 2 分钟。根据隔离副本上预检扫描、DDL 和回填的实测耗时在相应的服务配置中设置预算，或设置 `APP_DATABASE_MIGRATIONTIMEOUT`。普通请求与只读 `db check` 使用 `contextTimeout`。释放 MySQL 命名锁使用独立的 15 秒预算。
+
+DDL 权限不足、超时或预检冲突会使启动失败。保留现场和备份。使用相同配置运行 `db check`；如报告不兼容，可在对应库只读执行 `SELECT version, checksum FROM pulse_schema WHERE id=1` 确认标记。旧版本标记表示升级尚未完成，先前成功的 DDL 可能已经生效。修正原因后，重启或使用 `db upgrade` 继续，复核 `db check` 和 `/ready`。若故障发生在最后的锁释放阶段，先核对是否已经写入 v12 标记，再决定是否需要继续升级。独立演练记录见 [TOO-763](too-763-seekdb-collations.md)。
+
+从历史版本升级时，v9 建立全局用量的发布指针，v10 从各机器现存来源回填 Codex 范围索引。v11 将索引扩展到其它 Provider，增加会话角色投影与按键回收队列，并调整 MySQL 联查列的排序规则。采集队列在中心就绪后继续上报。检查 `/ready`、`db check`、对应版本的用量对账与采集续传。
 
 回滚先停服务，核对旧二进制对应结构。结构未变可切回完整旧产物；结构不兼容则恢复对应旧快照到新位置，和匹配二进制/配置成对切换，仍撤销恢复授权并重配；不盲降 schema、不删除原库、不隐瞒备份后数据缺口。
 

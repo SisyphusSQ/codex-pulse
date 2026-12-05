@@ -1,0 +1,26 @@
+-- 已升级旧库可能保有 v8 用量表。仅供已存在表的精确结构比对与升级，新中心不创建。
+CREATE TABLE IF NOT EXISTS pulse_usage (
+    session_key CHAR(64) COLLATE utf8mb4_bin NOT NULL COMMENT '所属中心会话键',
+    contribution_id CHAR(64) COLLATE utf8mb4_bin NOT NULL COMMENT '独立于设备与本地generation的贡献键',
+    position BIGINT NOT NULL COMMENT '会话结构化贡献顺序',
+    observed_at_ms BIGINT NULL COMMENT '来源贡献UTC毫秒',
+    model VARCHAR(128) COLLATE utf8mb4_bin NULL COMMENT '规范模型标识，NULL为未知',
+    input_tokens BIGINT NULL COMMENT '输入Token，NULL为未知，缓存可能为子集',
+    cached_tokens BIGINT NULL COMMENT '缓存输入Token',
+    cache_write_tokens BIGINT NULL COMMENT '独立缓存写入Token',
+    output_tokens BIGINT NULL COMMENT '输出Token',
+    reasoning_tokens BIGINT NULL COMMENT '推理Token，是否计入输出遵守Provider语义',
+    total_tokens BIGINT NULL COMMENT '按Provider口径的总Token',
+    cost_micro_usd BIGINT NULL COMMENT '历史API等价成本整数微美元',
+    reported_charge_micro_usd BIGINT NULL COMMENT '来源明确的实际收费整数微美元',
+    pricing_version VARCHAR(128) COLLATE utf8mb4_unicode_ci NULL COMMENT '不可变价格证据版本，NULL为未定价',
+    pricing_mode VARCHAR(32) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '历史成本舍入口径',
+    input_price BIGINT NULL COMMENT '输入微美元每百万Token',
+    cached_price BIGINT NULL COMMENT '缓存读取微美元每百万Token',
+    cache_write_price BIGINT NULL COMMENT '缓存写入微美元每百万Token',
+    output_price BIGINT NULL COMMENT '输出微美元每百万Token',
+    cost_status VARCHAR(32) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT 'known、partial或unpriced',
+    PRIMARY KEY (session_key, contribution_id),
+    UNIQUE KEY unq_usage_position (session_key, position),
+    KEY idx_usage_time (observed_at_ms, session_key)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='中心去重结构化Token与历史成本贡献';

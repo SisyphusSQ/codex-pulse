@@ -4,6 +4,7 @@ import (
 	"context"
 	"uuid"
 
+	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
 	gormv2 "github.com/SisyphusSQ/codex-pulse/server/internal/lib/gorm"
@@ -156,6 +157,12 @@ func (r *Reporting) BindingsByIDs(ctx context.Context, ids []string) (out map[st
 	}
 	return out, nil
 }
+
+// WithLocalScope 保留索引等值条件，长度区分 utf8mb4_bin 补齐比较时忽略的尾空格。
+func WithLocalScope(db *gorm.DB, scope string) *gorm.DB {
+	return db.Where("local_scope = ? AND LENGTH(local_scope) = LENGTH(?)", scope, scope)
+}
+
 func (r *Reporting) SaveBindings(ctx context.Context, rows []reporting_do.AccountBinding) error {
 	if len(rows) == 0 {
 		return nil
@@ -167,10 +174,11 @@ func (r *Reporting) SaveBindings(ctx context.Context, rows []reporting_do.Accoun
 	// HMAC-only records can be attached only through the same collector/scope proof.
 	// Legacy unassigned history needs an explicit upstream linked-history export.
 	for _, row := range rows {
-		if err := db.Model(&reporting_do.QuotaObservation{}).Where("client_id = ? AND provider = ? AND local_scope = ? AND account_key IS NULL AND history_origin IN ?", row.ClientID, row.Provider, row.LocalScope, []string{"pending_association", "confirmed"}).Updates(map[string]any{"account_key": row.AccountKey, "history_origin": "confirmed"}).Error; err != nil {
+		pending := WithLocalScope(db, row.LocalScope).Where("client_id = ? AND provider = ? AND account_key IS NULL", row.ClientID, row.Provider)
+		if err := pending.Session(&gorm.Session{}).Model(&reporting_do.QuotaObservation{}).Where("history_origin IN ?", []string{"pending_association", "confirmed"}).Updates(map[string]any{"account_key": row.AccountKey, "history_origin": "confirmed"}).Error; err != nil {
 			return err
 		}
-		if err := db.Model(&reporting_do.ResetCredits{}).Where("client_id = ? AND provider = ? AND local_scope = ? AND account_key IS NULL", row.ClientID, row.Provider, row.LocalScope).Update("account_key", row.AccountKey).Error; err != nil {
+		if err := pending.Model(&reporting_do.ResetCredits{}).Update("account_key", row.AccountKey).Error; err != nil {
 			return err
 		}
 	}

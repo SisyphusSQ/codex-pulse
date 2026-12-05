@@ -1,5 +1,7 @@
 # 测试与验收
 
+- [TOO-763 中心库字段映射与 seekdb 1.4.1 隔离回归](too-763-seekdb-collations.md)
+
 - [隔离集成测试](integration.md)
 - [测试 runbook 模板](RUNBOOK_TEMPLATE.md)
 - 构建目标见 [六平台构建](../design/details/build/README.md)，代码测试入口见 [开发与验证](../design/details/development/README.md)。

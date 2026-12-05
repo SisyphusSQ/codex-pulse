@@ -19,12 +19,8 @@ func (r *Reporting) StreamSourcesForSessions(ctx context.Context, sessionKeys []
 // StreamSourcePayloads 流式解引用一个有序来源查询中的内联正文和发布分片。
 func StreamSourcePayloads(ctx context.Context, db *gorm.DB, hint string, maxSources int, visit func(reporting_do.SessionSource) error) error {
 	const columns = "src.id,src.session_key,src.client_id,src.home_id,src.source_kind,src.revision,src.collected_at_ms,src.digest,src.payload,part.part_index,part.body"
-	ownerJoin := "LEFT JOIN pulse_payload_owners owner ON owner.id=CONCAT('source:',src.id)"
-	if db.Dialector.Name() == "mysql" {
-		ownerJoin = "LEFT JOIN pulse_payload_owners owner ON owner.id=CONCAT(_ascii'source:',src.id)"
-	}
 	rows, err := db.Select(hint + columns).
-		Joins(ownerJoin).
+		Joins("LEFT JOIN pulse_payload_owners owner ON owner.id=CONCAT('source:',src.id)").
 		Joins("LEFT JOIN pulse_payload_parts part ON part.payload_key=owner.payload_key").
 		Order("src.session_key,src.id,part.part_index").Rows()
 	if err != nil {

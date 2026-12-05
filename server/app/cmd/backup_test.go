@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"encoding/json/v2"
 	"os"
 	"path/filepath"
 	"testing"
@@ -11,8 +12,47 @@ import (
 	gormv2 "github.com/SisyphusSQ/codex-pulse/server/internal/lib/gorm"
 	"github.com/SisyphusSQ/codex-pulse/server/internal/models/do/mysql/access_do"
 	"github.com/SisyphusSQ/codex-pulse/server/internal/models/do/mysql/reporting_do"
+	"github.com/SisyphusSQ/codex-pulse/server/internal/models/dto/schema_dto"
 	"github.com/SisyphusSQ/codex-pulse/server/internal/repository/mysql/schema_repo"
 )
+
+func TestRestoreSQLiteV11Backup(t *testing.T) {
+	cfg, err := config.Load("../../config/config.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	backup := filepath.Join(t.TempDir(), "v11")
+	cfg.Database.Path = filepath.Join(backup, "center.sqlite")
+	if err := withConfiguredDatabase(t.Context(), cfg, func(ctx context.Context, engine *gormv2.Engine) error {
+		if err := schema_repo.NewSchema(engine).Init(ctx); err != nil {
+			return err
+		}
+		// v12 与 v11 的 SQLite 结构相同；这里还原已发布的版本和字节摘要。
+		return engine.DB(ctx).Exec("UPDATE pulse_schema SET version = 11, checksum = ? WHERE id = 1", "f7606bcfdac976c0a2b7bffee1e55cb81d91b672220119ee3c90e162a6638b3a").Error
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sum, err := fileDigest(t.Context(), cfg.Database.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := json.Marshal(schema_dto.BackupManifest{Format: 1, Driver: "sqlite", Schema: 11, SHA256: sum})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(backup, "manifest.json"), manifest, 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Database.Path = filepath.Join(t.TempDir(), "private", "center.sqlite")
+	if err := restoreSQLite(t.Context(), cfg, backup); err != nil {
+		t.Fatal(err)
+	}
+	if err := withConfiguredDatabase(t.Context(), cfg, func(ctx context.Context, engine *gormv2.Engine) error {
+		return schema_repo.NewSchema(engine).Check(ctx)
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestSQLiteBackupRestoreFactsReceiptsAndAuthorization(t *testing.T) {
 	cfg, err := config.Load("../../config/config.yml")

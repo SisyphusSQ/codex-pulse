@@ -1,5 +1,7 @@
 # 未发布结构
 
+TOO-763 将 MySQL 协议中心升级至 schema v12。先保存一致备份并停止同库旧中心写入，再由启动迁移器核对实际字段与键、预检目标规则下的冲突并逐表升级。MySQL DDL 分步生效，发生错误时保留旧标记，处理错误后用同一版本续行。空库及已登记旧库共用[目标定义](../schema/v12_mysql.sql)，旧库中已有的 `pulse_usage` 使用[留存表定义](../schema/v12_retained_usage_mysql.sql)。SQLite 结构沿用 v11。字段取舍、实际执行结果与回退条件见[隔离验收](../../test/too-763-seekdb-collations.md)。
+
 TOO-752 的中心结构 v11 已归入 [v0.19.5 发布档案](../releases/v0.19.5/README.md)。
 
 TOO-725 增加按日期读取机器用量的范围索引。启动迁移器创建表和索引，按同机器、同会话的原规则选来源，再将派生数据与 v10 标记一并提交。前置条件是已登记的结构、停止同库旧中心写入及一致备份。DDL 唯一来源为 [MySQL / SeekDB v10](../schema/v10_mysql.sql) 和 [SQLite v10](../schema/v10_sqlite.sql)。
