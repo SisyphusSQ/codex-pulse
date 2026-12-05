@@ -30,7 +30,12 @@ func TestDSHCollectorExporterDurableQueueAndDisable(t *testing.T) {
 	for _, tc := range []struct {
 		route, model string
 		cost         int64
-	}{{"deepseek-account", "deepseek-flash", 136}, {"openai-codex", "gpt-6.1-sol", 2230}, {"openai-codex", "gpt-6.1-terra", 1115}} {
+	}{
+		{"deepseek-account", "deepseek-flash", 136},
+		{"opencode-go", "deepseek-v4.1-flash", 136},
+		{"openai-codex", "gpt-6.1-sol", 2230},
+		{"openai-codex", "gpt-6.1-terra", 1115},
+	} {
 		t.Run(tc.route, func(t *testing.T) {
 			ctx := t.Context()
 			root := filepath.Join(t.TempDir(), "private")
@@ -95,6 +100,9 @@ func TestDSHCollectorExporterDurableQueueAndDisable(t *testing.T) {
 				t.Fatal("DSH export unavailable", err)
 			}
 			snapshot := page.Sessions[0]
+			if len(snapshot.Contributions) != 1 || snapshot.Contributions[0].Model == nil || *snapshot.Contributions[0].Model != tc.model {
+				t.Fatal("pricing changed the observed model")
+			}
 			if snapshot.Title != "合成会话名称" || snapshot.Provider != "dsh" || snapshot.Contributions[0].CostMicroUSD == nil || *snapshot.Contributions[0].CostMicroUSD != tc.cost {
 				t.Fatal("USD facts lost")
 			}

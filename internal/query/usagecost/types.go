@@ -37,17 +37,18 @@ type UsageCostRequest struct {
 }
 
 type UsageTotals struct {
-	TurnCount          basequery.NumericValue `json:"turnCount"`
-	InputTokens        basequery.NumericValue `json:"inputTokens"`
-	CachedInputTokens  basequery.NumericValue `json:"cachedInputTokens"`
-	OutputTokens       basequery.NumericValue `json:"outputTokens"`
-	ReasoningTokens    basequery.NumericValue `json:"reasoningTokens"`
-	TotalTokens        basequery.NumericValue `json:"totalTokens"`
-	EstimatedUSDMicros basequery.NumericValue `json:"estimatedUsdMicros"`
-	PricedTurnCount    basequery.NumericValue `json:"pricedTurnCount"`
-	UnpricedTurnCount  basequery.NumericValue `json:"unpricedTurnCount"`
-	FirstActivityAtMS  basequery.NumericValue `json:"firstActivityAtMs"`
-	LastActivityAtMS   basequery.NumericValue `json:"lastActivityAtMs"`
+	MissingUsageRequestCount *int64                 `json:"missingUsageRequestCount,omitempty"`
+	TurnCount                basequery.NumericValue `json:"turnCount"`
+	InputTokens              basequery.NumericValue `json:"inputTokens"`
+	CachedInputTokens        basequery.NumericValue `json:"cachedInputTokens"`
+	OutputTokens             basequery.NumericValue `json:"outputTokens"`
+	ReasoningTokens          basequery.NumericValue `json:"reasoningTokens"`
+	TotalTokens              basequery.NumericValue `json:"totalTokens"`
+	EstimatedUSDMicros       basequery.NumericValue `json:"estimatedUsdMicros"`
+	PricedTurnCount          basequery.NumericValue `json:"pricedTurnCount"`
+	UnpricedTurnCount        basequery.NumericValue `json:"unpricedTurnCount"`
+	FirstActivityAtMS        basequery.NumericValue `json:"firstActivityAtMs"`
+	LastActivityAtMS         basequery.NumericValue `json:"lastActivityAtMs"`
 }
 
 type TrendPoint struct {

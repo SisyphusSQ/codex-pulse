@@ -60,7 +60,8 @@ const (
 	applicationSchemaV39Version = 39
 	applicationSchemaV40Version = 40
 	applicationSchemaV41Version = 41
-	applicationSchemaVersion    = applicationSchemaV41Version
+	applicationSchemaV42Version = 42
+	applicationSchemaVersion    = applicationSchemaV42Version
 )
 
 // ApplicationSchemaVersion 返回当前二进制支持的 schema，不访问数据库。
@@ -362,6 +363,9 @@ var applicationMigrations = []migrationDefinition{
 	}},
 	{version: applicationSchemaV40Version, name: "agy-local-facts", apply: migrateAGYForV40},
 	{version: applicationSchemaV41Version, name: "light-token-index-and-append-stage", apply: migrateLightIndexForV41},
+	{version: applicationSchemaV42Version, name: "dsh-missing-usage-requests", apply: func(ctx context.Context, tx *gorm.DB) error {
+		return storeschema.EnsureObjects(ctx, tx, dshMissingUsageObjects)
+	}},
 }
 
 func init() {
@@ -905,6 +909,7 @@ func verifyApplicationSchema(ctx context.Context, transaction *gorm.DB) error {
 		metricsSchemaObjects, quotaPerformanceSchemaObjects,
 		storelight.CurrentSchemaObjects(),
 		currentAGYProviderSchemaObjects(),
+		dshMissingUsageObjects,
 		cursorDashboardSchemaObjects,
 		cursorDashboardQuotaSchemaObjects,
 		apiSubscriptionSchemaObjects,
@@ -1328,6 +1333,8 @@ func applicationSchemaChecksumSpec(version int) (schemaChecksumSpec, bool) {
 			version: applicationSchemaV40Version, name: "agy-local-facts",
 			objectGroups: [][]storeschema.Object{agyRegistryObjects(), agyProviderSchemaObjects},
 		}, true
+	case applicationSchemaV42Version:
+		return schemaChecksumSpec{version: applicationSchemaV42Version, name: "dsh-missing-usage-requests", objectGroups: [][]storeschema.Object{dshMissingUsageObjects}}, true
 	case applicationSchemaV41Version:
 		return schemaChecksumSpec{
 			version: applicationSchemaV41Version, name: "light-token-index-and-append-stage",

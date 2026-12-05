@@ -3,6 +3,7 @@ package store
 import reportingv1 "github.com/SisyphusSQ/codex-pulse/api/codexpulse/reporting/v1"
 
 type DSHSession struct {
+	MissingUsageAtMS   []int64
 	Throughput         *reportingv1.ThroughputCapsule
 	ExternalSessionID  string
 	DisplayTitle       string

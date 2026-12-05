@@ -924,7 +924,7 @@ private struct PricingCatalogView: View {
 
 	private var referencePriceNotice: String {
 		switch catalogProvider {
-		case .dsh: return "按实际模型路由和请求时间选价：DeepSeek 使用美元峰谷价，OpenAI 使用 Standard 基础文本历史价。不代表订阅实际扣费或剩余额度；缺少价格、时间或用量时费用显示未知。"
+		case .dsh: return AppLocalizationRegistry.shared.current.text("dsh.pricing.reference-notice")
 		case .cursor:
 			return "来自 Cursor 官方 Models & Pricing。实际费用优先使用 Dashboard 上报值；Grok 4.6 在 2026-08-12 至 2026-08-19 的限时折扣仅用于对应时间内的费用估算。"
 		case .grok:

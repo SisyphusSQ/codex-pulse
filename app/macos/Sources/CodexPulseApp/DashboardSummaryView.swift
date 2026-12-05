@@ -493,9 +493,9 @@ private struct DashboardSummaryContentView: View {
             spacing: 12
         ) {
             MetricCard(
-                title: "Token 总量",
+                title: "dashboard.recorded_tokens",
                 value: metricText(presentation.totals.tokens, localization: localization),
-                detail: coverageText(known: presentation.coverage.knownProviderCount),
+                detail: tokenCoverageDetail,
                 systemImage: "number"
             )
             .accessibilityIdentifier("dashboard.summary.kpi.tokens")
@@ -649,7 +649,7 @@ private struct DashboardSummaryContentView: View {
 
     private func toolAndModelUsageSection(fillsProposedHeight: Bool) -> some View {
         SectionCard(title: "工具与模型用量", fillsProposedHeight: fillsProposedHeight) {
-            Text(localization.textValue("按客户端比较总 Token，并展示模型构成"))
+            Text(localization.textValue("dashboard.recorded_share"))
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
             if presentation.providers.isEmpty {
@@ -673,9 +673,8 @@ private struct DashboardSummaryContentView: View {
     private func toolAndModelUsageRow(
         _ card: DashboardSummaryPresentation.ProviderCard
     ) -> some View {
-        let providerTokens = chartValue(card.tokens)
         let totalTokens = chartValue(presentation.totals.tokens)
-        let fraction = totalTokens > 0 ? Double(providerTokens) / Double(totalTokens) : 0
+        let fraction = card.tokenShare(of: presentation.totals.tokens)
         let costDetails = card.costDetails(localization: localization)
         return Button {
             onOpenProvider(card.provider)
@@ -693,6 +692,11 @@ private struct DashboardSummaryContentView: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.72)
+                    if let note = card.usageCoverageNote(localization: localization) {
+                        Text(note)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
                     if let reportedText = costDetails.reportedText {
                         Text(reportedText)
                             .font(.caption2)
@@ -709,7 +713,7 @@ private struct DashboardSummaryContentView: View {
                 )
                 .frame(minWidth: 120, maxWidth: .infinity)
                 VStack(alignment: .trailing, spacing: 3) {
-                    Text(localization.percent(fraction * 100, fractionDigits: 1))
+                    Text(fraction.map { localization.percent($0 * 100, fractionDigits: 1) } ?? "—")
                         .font(.headline)
                         .monospacedDigit()
                     Text(metricText(card.tokens, localization: localization))
@@ -735,7 +739,7 @@ private struct DashboardSummaryContentView: View {
     private func providerDistributionSection(fillsProposedHeight: Bool) -> some View {
         distributionSection(
             title: "工具分布",
-            subtitle: "按客户端查看 Token 与费用占比",
+            subtitle: providerDistributionMetric == .tokens ? "dashboard.recorded_share" : "按客户端查看 Token 与费用占比",
             metric: $providerDistributionMetric,
             items: providerDonutItems(metric: providerDistributionMetric),
             total: distributionTotal(metric: providerDistributionMetric),
@@ -747,7 +751,7 @@ private struct DashboardSummaryContentView: View {
     private func modelDistributionSection(fillsProposedHeight: Bool) -> some View {
         distributionSection(
             title: "模型分布",
-            subtitle: "按模型查看 Token 与费用占比",
+            subtitle: modelDistributionMetric == .tokens ? "dashboard.recorded_model_share" : "按模型查看 Token 与费用占比",
             metric: $modelDistributionMetric,
             items: modelDonutItems(metric: modelDistributionMetric),
             total: distributionTotal(metric: modelDistributionMetric),
@@ -1108,6 +1112,13 @@ private struct DashboardSummaryContentView: View {
 
     private var reportingTimeZone: TimeZone {
         TimeZone(identifier: presentation.reportingTimeZone) ?? .current
+    }
+
+    private var tokenCoverageDetail: String {
+        let coverage = coverageText(known: presentation.coverage.knownProviderCount)
+        guard let dsh = presentation.providers.first(where: { $0.provider == .dsh }),
+              let note = dsh.usageCoverageNote(localization: localization) else { return coverage }
+        return "\(coverage) · DSH \(note)"
     }
 
     private func coverageText(known: Int32) -> String {

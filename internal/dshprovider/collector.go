@@ -435,6 +435,8 @@ func parseSession(ctx context.Context, r io.Reader, version int, at int64) (file
 		case "session/end-seed":
 			if data.Inherited {
 				out.usage = nil
+				out.session.MissingUsageAtMS = nil
+				out.session.CoverageState = "exact"
 				out.tools = nil
 				tools = map[string]int{}
 				starts = map[string]int64{}
@@ -471,6 +473,7 @@ func parseSession(ctx context.Context, r io.Reader, version int, at int64) (file
 				}
 			}
 			if u == nil {
+				out.session.MissingUsageAtMS = append(out.session.MissingUsageAtMS, row.Time)
 				out.session.CoverageState = "partial"
 				throughputState.Add(throughput.Event{Kind: "gap", TurnID: &turnKey})
 				continue

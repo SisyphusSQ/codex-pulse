@@ -2573,8 +2573,11 @@ type UsageTotals struct {
 	UnpricedTurnCount  *NumericValue          `protobuf:"bytes,9,opt,name=unpriced_turn_count,json=unpricedTurnCount,proto3" json:"unpriced_turn_count,omitempty"`
 	FirstActivityAtMs  *NumericValue          `protobuf:"bytes,10,opt,name=first_activity_at_ms,json=firstActivityAtMs,proto3" json:"first_activity_at_ms,omitempty"`
 	LastActivityAtMs   *NumericValue          `protobuf:"bytes,11,opt,name=last_activity_at_ms,json=lastActivityAtMs,proto3" json:"last_activity_at_ms,omitempty"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	// Observed DSH requests with no usage or no confirmed token total in scope.
+	// A positive count indicates incomplete coverage. Absent when undetermined.
+	MissingUsageRequestCount *int64 `protobuf:"varint,12,opt,name=missing_usage_request_count,json=missingUsageRequestCount,proto3,oneof" json:"missing_usage_request_count,omitempty"`
+	unknownFields            protoimpl.UnknownFields
+	sizeCache                protoimpl.SizeCache
 }
 
 func (x *UsageTotals) Reset() {
@@ -2682,6 +2685,13 @@ func (x *UsageTotals) GetLastActivityAtMs() *NumericValue {
 		return x.LastActivityAtMs
 	}
 	return nil
+}
+
+func (x *UsageTotals) GetMissingUsageRequestCount() int64 {
+	if x != nil && x.MissingUsageRequestCount != nil {
+		return *x.MissingUsageRequestCount
+	}
+	return 0
 }
 
 type ReasonCount struct {
@@ -17965,7 +17975,7 @@ const file_api_codexpulse_core_v1_core_proto_rawDesc = "" +
 	"\x06source\x18\x04 \x01(\tR\x06source\x12\x16\n" +
 	"\x06reason\x18\x05 \x01(\tR\x06reasonB\x05\n" +
 	"\x03_idB\x0f\n" +
-	"\r_display_name\"\xd6\x06\n" +
+	"\r_display_name\"\xba\a\n" +
 	"\vUsageTotals\x12?\n" +
 	"\n" +
 	"turn_count\x18\x01 \x01(\v2 .codexpulse.core.v1.NumericValueR\tturnCount\x12C\n" +
@@ -17979,7 +17989,9 @@ const file_api_codexpulse_core_v1_core_proto_rawDesc = "" +
 	"\x13unpriced_turn_count\x18\t \x01(\v2 .codexpulse.core.v1.NumericValueR\x11unpricedTurnCount\x12Q\n" +
 	"\x14first_activity_at_ms\x18\n" +
 	" \x01(\v2 .codexpulse.core.v1.NumericValueR\x11firstActivityAtMs\x12O\n" +
-	"\x13last_activity_at_ms\x18\v \x01(\v2 .codexpulse.core.v1.NumericValueR\x10lastActivityAtMs\"]\n" +
+	"\x13last_activity_at_ms\x18\v \x01(\v2 .codexpulse.core.v1.NumericValueR\x10lastActivityAtMs\x12B\n" +
+	"\x1bmissing_usage_request_count\x18\f \x01(\x03H\x00R\x18missingUsageRequestCount\x88\x01\x01B\x1e\n" +
+	"\x1c_missing_usage_request_count\"]\n" +
 	"\vReasonCount\x12\x16\n" +
 	"\x06reason\x18\x01 \x01(\tR\x06reason\x126\n" +
 	"\x05count\x18\x02 \x01(\v2 .codexpulse.core.v1.NumericValueR\x05count\"\xa9\x02\n" +
@@ -20513,6 +20525,7 @@ func file_api_codexpulse_core_v1_core_proto_init() {
 	file_api_codexpulse_core_v1_core_proto_msgTypes[24].OneofWrappers = []any{}
 	file_api_codexpulse_core_v1_core_proto_msgTypes[26].OneofWrappers = []any{}
 	file_api_codexpulse_core_v1_core_proto_msgTypes[27].OneofWrappers = []any{}
+	file_api_codexpulse_core_v1_core_proto_msgTypes[28].OneofWrappers = []any{}
 	file_api_codexpulse_core_v1_core_proto_msgTypes[32].OneofWrappers = []any{}
 	file_api_codexpulse_core_v1_core_proto_msgTypes[39].OneofWrappers = []any{}
 	file_api_codexpulse_core_v1_core_proto_msgTypes[40].OneofWrappers = []any{}

@@ -68,9 +68,17 @@ func DSHBillingPeriod(atMS int64) (string, bool) {
 // DSHRateAt 按已确认的模型路由与请求时间选价，不给未知路由的同名模型猜价。
 // Flash 新价生效时间取自 news260910；Pro 沿用现行独立费率，不执行已撤回的重定向。
 func DSHRateAt(provider, model string, atMS int64) (DSHRate, bool) {
+	version := DSHPriceVersion
 	switch strings.ToLower(provider) {
 	case "openai-codex":
 		return dshOpenAIRateAt(model, atMS)
+	case "opencode-go":
+		if !strings.EqualFold(model, "deepseek-v4.1-flash") {
+			return DSHRate{}, false
+		}
+		// 此路由采用对应模型公价作参考，保留独立价格版本以区分官方路由。
+		model = "deepseek-flash"
+		version += ":reference-deepseek-flash"
 	case "deepseek", "deepseek-official", "deepseek-account":
 	default:
 		return DSHRate{}, false
@@ -79,7 +87,7 @@ func DSHRateAt(provider, model string, atMS int64) (DSHRate, bool) {
 	if !ok {
 		return DSHRate{}, false
 	}
-	rate := DSHRate{Version: DSHPriceVersion, SourceURL: DSHPriceSource, Period: period}
+	rate := DSHRate{Version: version, SourceURL: DSHPriceSource, Period: period}
 	switch strings.ToLower(model) {
 	case "deepseek-flash", "deepseek-v4-flash", "deepseek-v4-flash-vision-exp":
 		if atMS < dshFlashEffective {

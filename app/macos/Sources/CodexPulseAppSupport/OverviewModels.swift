@@ -2747,7 +2747,35 @@ public struct OverviewInvocationProfilePresentation: Equatable, Sendable {
     public var isEmpty: Bool { tools.isEmpty && skills.isEmpty }
 }
 
+public struct DSHOverviewMetrics: Equatable, Sendable {
+    public let missingUsageRequests: Int64?
+    public let usageIsPartial: Bool
+    public let includesFlashReferencePrice: Bool
+    public let pricedRequests: DisplayMetric
+    public let unpricedRequests: DisplayMetric
+
+    init(_ usage: Codexpulse_Core_V1_UsageCostResponse) {
+        missingUsageRequests = usage.totals.hasMissingUsageRequestCount
+            ? usage.totals.missingUsageRequestCount : nil
+        usageIsPartial = ResponseDisposition(status: usage.meta.status) == .partial
+        pricedRequests = DisplayMetric(usage.totals.pricedTurnCount)
+        unpricedRequests = DisplayMetric(usage.totals.unpricedTurnCount)
+        includesFlashReferencePrice = usage.pricingVersions.contains {
+            $0.contains(":reference-deepseek-flash:")
+        }
+    }
+
+    public func coverageNote(localization: AppLocalization) -> String? {
+        if let missingUsageRequests {
+            return missingUsageRequests > 0
+                ? localization.quantity("dsh.missing_usage", count: missingUsageRequests) : nil
+        }
+        return usageIsPartial ? localization.text("dsh.overview.missing.unknown") : nil
+    }
+}
+
 public struct OverviewPresentation: Equatable, Sendable {
+    public let dshMetrics: DSHOverviewMetrics?
     public let paidCredits: [Codexpulse_Core_V1_PaidCredits]
     private static let maximumSessionRows = 5
     private static let maximumProjectRows = 5
@@ -2816,6 +2844,7 @@ public struct OverviewPresentation: Equatable, Sendable {
 
     public init(_ responses: OverviewResponses) {
 		self.provider = responses.provider
+        self.dshMetrics = responses.provider == .dsh ? DSHOverviewMetrics(responses.usage) : nil
 		self.requestCount = DisplayMetric(responses.usage.totals.turnCount)
 		self.todayRequestCount = DisplayMetric(responses.todayUsage.totals.turnCount)
 		self.providerCoverage = responses.usage.providerContext.coverage.map(ProviderCoveragePresentation.init)
@@ -3379,7 +3408,7 @@ public struct OverviewRequestSet: Sendable {
         var sessionPage = Codexpulse_Core_V1_PageRequest()
         sessionPage.limit = sessionLimit
         var sessionSort = Codexpulse_Core_V1_SortTerm()
-		sessionSort.field = provider == .cursor ? "lastActivityAt" : "totalTokens"
+		sessionSort.field = (provider == .cursor || provider == .dsh) ? "lastActivityAt" : "totalTokens"
         sessionSort.direction = "desc"
         var sessionQuery = Codexpulse_Core_V1_QueryRequest()
 		sessionQuery.provider = provider.scope

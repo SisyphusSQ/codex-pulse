@@ -145,18 +145,29 @@ func (service *QueryService) UsageCost(ctx context.Context, request usagecost.Us
 		*rangeValue,
 		request.Granularity,
 		providerquery.AggregateOptions{
-			IncludeTrend:     true,
-			IncludeModels:    !request.TokenTotalsOnly,
-			IncludeActivity:  request.IncludeActivityDistribution,
-			ModelAttribution: modelAttribution,
+			IncludeTrend:          true,
+			IncludeModels:         !request.TokenTotalsOnly,
+			IncludeActivity:       request.IncludeActivityDistribution,
+			IncludePricedSubtotal: true,
+			ModelAttribution:      modelAttribution,
 		},
 		dshUsageFact,
 	)
 	totals := agg.Totals
-	markMissingUsage(&totals, filterSessions(snapshot.Sessions, rangeValue))
+	gaps := summedGaps(snapshot.Sessions, gapsInRange(snapshot, *rangeValue))
+	for _, source := range snapshot.Sources {
+		if len(events) == 0 && gaps.count == 0 && source.SourceKey == SourceUpdates && (source.State == "unavailable" || source.State == "not_configured") {
+			gaps.undated = true
+		}
+	}
+	applyRequestGaps(&totals, gaps, int64(len(events)))
+	meta := snapshotMeta(snapshot, nil)
+	if gaps.undated || (totals.MissingUsageRequestCount != nil && *totals.MissingUsageRequestCount > 0) {
+		meta = providerquery.PartialMeta(nil)
+	}
 	response := usagecost.UsageCostResponse{
 		ProviderContext:      contextFor(snapshot),
-		Meta:                 snapshotMeta(snapshot, nil),
+		Meta:                 meta,
 		Range:                *rangeValue,
 		ReportingTimeZone:    rangeValue.TimeZone,
 		Totals:               totals,
@@ -211,10 +222,13 @@ func (service *QueryService) ListSessions(ctx context.Context, request basequery
 	if err != nil {
 		return usagecost.SessionListResponse{}, err
 	}
-	markMissingUsage(&page.MatchedTotals, sessions)
-	markMissingUsage(&page.PageTotals, page.Rows)
-	page.MatchedTotals.TurnCount = providerquery.Known(sessionRequestCount(sessions), basequery.NumericCount)
-	page.PageTotals.TurnCount = providerquery.Known(sessionRequestCount(page.Rows), basequery.NumericCount)
+	for _, scope := range []struct {
+		totals   *usagecost.UsageTotals
+		sessions []store.DSHSession
+	}{{&page.MatchedTotals, sessions}, {&page.PageTotals, page.Rows}} {
+		recorded := *scope.totals.TurnCount.Value
+		applyRequestGaps(scope.totals, requestGaps{count: sessionRequestCount(scope.sessions) - recorded}, recorded)
+	}
 	return usagecost.SessionListResponse{
 		ProviderContext: contextFor(snapshot),
 		Meta:            snapshotMeta(snapshot, page.Info),
@@ -328,27 +342,34 @@ func (service *QueryService) ListProjects(ctx context.Context, request basequery
 	if validated.TimeRange == nil {
 		return usagecost.ProjectListResponse{}, basequery.NewValidationFailure("timeRange", nil)
 	}
-	sessions, err := providerquery.FilterSessionsForProjects(snapshot.Sessions, validated, dshSessionFilterMeta)
+	rangeEvents := usageEventsInRange(snapshot.UsageEvents, *validated.TimeRange)
+	rangeGaps := gapsInRange(snapshot, *validated.TimeRange)
+	candidates := projectSessionsInRange(snapshot.Sessions, rangeEvents, rangeGaps, *validated.TimeRange)
+	filters := validated
+	filters.TimeRange = nil // candidates already include all observed activity in range.
+	sessions, err := providerquery.FilterSessionsForProjects(candidates, filters, dshSessionFilterMeta)
 	if err != nil {
 		return usagecost.ProjectListResponse{}, err
 	}
-	rangeEvents := usageEventsInRange(snapshot.UsageEvents, *validated.TimeRange)
 	groups := projectGroups(sessions, rangeEvents)
 	providerquery.SortProjects(groups, validated.Sort[0], tokenTotal, estimatedTotal)
 	page, err := providerquery.CollectUsagePage(groups, validated, snapshot.Generation,
 		func(group dshProjectGroup) []store.DSHUsageEvent { return group.Events },
 		dshUsageFact, func(group dshProjectGroup, _ int, totals usagecost.UsageTotals) usagecost.ProjectItem {
+			applyRequestGaps(&totals, summedGaps(group.Sessions, rangeGaps), int64(len(group.Events)))
 			return projectItemWithTotals(group, totals)
 		})
 	if err != nil {
 		return usagecost.ProjectListResponse{}, err
 	}
 	globalTotals, _ := providerquery.TotalsForEvents(rangeEvents, dshUsageFact)
-	markMissingUsage(&globalTotals, filterSessions(snapshot.Sessions, validated.TimeRange))
-	markMissingUsage(&page.MatchedTotals, sessions)
+	applyRequestGaps(&globalTotals, summedGaps(snapshot.Sessions, rangeGaps), int64(len(rangeEvents)))
+	applyRequestGaps(&page.MatchedTotals, summedGaps(sessions, rangeGaps), *page.MatchedTotals.TurnCount.Value)
+	var pageSessions []store.DSHSession
 	for _, group := range page.Rows {
-		markMissingUsage(&page.PageTotals, group.Sessions)
+		pageSessions = append(pageSessions, group.Sessions...)
 	}
+	applyRequestGaps(&page.PageTotals, summedGaps(pageSessions, rangeGaps), *page.PageTotals.TurnCount.Value)
 	return usagecost.ProjectListResponse{
 		ProviderContext:   contextFor(snapshot),
 		Meta:              snapshotMeta(snapshot, page.Info),
@@ -373,7 +394,8 @@ func (service *QueryService) ProjectDetail(ctx context.Context, request usagecos
 		return usagecost.ProjectDetailResponse{}, err
 	}
 	rangeEvents := usageEventsInRange(snapshot.UsageEvents, *rangeValue)
-	groups := projectGroups(filterSessions(snapshot.Sessions, rangeValue), rangeEvents)
+	rangeGaps := gapsInRange(snapshot, *rangeValue)
+	groups := projectGroups(projectSessionsInRange(snapshot.Sessions, rangeEvents, rangeGaps, *rangeValue), rangeEvents)
 	var selected *dshProjectGroup
 	for index := range groups {
 		if groups[index].Key == request.DimensionKey {
@@ -397,8 +419,9 @@ func (service *QueryService) ProjectDetail(ctx context.Context, request usagecos
 	usageBySession := groupUsageBySession(selected.Events)
 	sessionItems := make([]usagecost.ProjectSessionItem, 0)
 	for _, session := range providerquery.SlicePage(selected.Sessions, sessionOffset, sessionLimit) {
-		session.RequestCount = int64(len(usageBySession[session.ExternalSessionID]))
-		item := sessionItem(session, usageBySession[session.ExternalSessionID])
+		events := usageBySession[session.ExternalSessionID]
+		totals, _ := totalsForUsageEvents(events)
+		item := sessionItemWithGaps(session, len(events), totals, rangeGaps[session.ExternalSessionID])
 		sessionItems = append(sessionItems, usagecost.ProjectSessionItem{
 			SessionID: item.SessionID, DisplayTitle: item.DisplayTitle, TitleConfidence: item.TitleConfidence,
 			TitleSource: item.TitleSource, TitleReason: item.TitleReason, Model: item.Model,
@@ -421,6 +444,8 @@ func (service *QueryService) ProjectDetail(ctx context.Context, request usagecos
 		modelItems = append(modelItems, usagecost.ProjectModelItem{DimensionKey: item.DimensionKey, Model: item.Model, Totals: item.Totals})
 	}
 	globalTotals, _ := providerquery.TotalsForEvents(rangeEvents, dshUsageFact)
+	applyRequestGaps(&globalTotals, summedGaps(snapshot.Sessions, rangeGaps), int64(len(rangeEvents)))
+	applyRequestGaps(&selectedAgg.Totals, summedGaps(selected.Sessions, rangeGaps), int64(len(selected.Events)))
 	return usagecost.ProjectDetailResponse{
 		ProviderContext:   contextFor(snapshot),
 		Meta:              snapshotMeta(snapshot, nil),

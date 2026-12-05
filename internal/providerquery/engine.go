@@ -14,25 +14,26 @@ import (
 
 // UsageFact 是各 Provider 单条用量事件归一化后的单遍聚合输入，避免在一次查询内重复定价。
 type UsageFact struct {
-	OccurredAtMS        int64
-	ExternalSessionID   string
-	ModelKey            string
-	InputTokens         int64
-	CachedInputTokens   int64
-	OutputTokens        int64
-	ReasoningTokens     int64
-	TotalTokens         int64
-	ActivityTokens      int64
-	ActivityIncomplete  bool
-	CacheKnown          bool
-	TotalKnown          bool
-	ReasoningKnown      bool
-	InputOutputKnown    bool
-	ReportedCostMicros  *int64
-	EstimatedCostMicros int64
-	EstimatedOK         bool
-	PricingSource       string
-	PricingVersion      string
+	OccurredAtMS         int64
+	ExternalSessionID    string
+	ModelKey             string
+	InputTokens          int64
+	CachedInputTokens    int64
+	OutputTokens         int64
+	ReasoningTokens      int64
+	TotalTokens          int64
+	ActivityTokens       int64
+	ActivityIncomplete   bool
+	CacheKnown           bool
+	TotalKnown           bool
+	OmitUnconfirmedTotal bool // Report the observed subtotal and count the omitted request.
+	ReasoningKnown       bool
+	InputOutputKnown     bool
+	ReportedCostMicros   *int64
+	EstimatedCostMicros  int64
+	EstimatedOK          bool
+	PricingSource        string
+	PricingVersion       string
 }
 
 // TotalsAccumulator 以零中间切片的方式增量聚合 UsageTotals。
@@ -43,6 +44,7 @@ type TotalsAccumulator struct {
 	output            int64
 	reasoning         int64
 	total             int64
+	omittedTotals     int64
 	first             int64
 	last              int64
 	priced            int64
@@ -68,14 +70,18 @@ func (a *TotalsAccumulator) Add(f UsageFact) {
 	}
 	a.count++
 	a.cacheKnown = a.cacheKnown && f.CacheKnown
-	a.totalKnown = a.totalKnown && f.TotalKnown
+	if !f.TotalKnown && f.OmitUnconfirmedTotal {
+		a.omittedTotals++
+	} else {
+		a.totalKnown = a.totalKnown && f.TotalKnown
+		a.total += f.TotalTokens
+	}
 	a.reasoningKnown = a.reasoningKnown && f.ReasoningKnown
 	a.ioKnown = a.ioKnown && f.InputOutputKnown
 	a.input += f.InputTokens
 	a.cached += f.CachedInputTokens
 	a.output += f.OutputTokens
 	a.reasoning += f.ReasoningTokens
-	a.total += f.TotalTokens
 	a.first = MinPositive(a.first, f.OccurredAtMS)
 	a.last = MaxInt64(a.last, f.OccurredAtMS)
 	if f.EstimatedOK {
@@ -89,12 +95,16 @@ func (a *TotalsAccumulator) Add(f UsageFact) {
 
 // Build 输出聚合后的 UsageTotals 以及是否全部事件均已精确估价。
 func (a *TotalsAccumulator) Build() (usagecost.UsageTotals, bool) {
+	return a.build(false)
+}
+
+func (a *TotalsAccumulator) build(includePricedSubtotal bool) (usagecost.UsageTotals, bool) {
 	if a.count == 0 {
 		return EmptyUsageTotals(), false
 	}
 	estimatedOK := a.estimatedAllKnown && a.priced > 0
 	estimatedValue := Unknown(basequery.NumericMicroUSD, basequery.UnknownUnavailable)
-	if estimatedOK {
+	if a.priced > 0 && (a.estimatedAllKnown || includePricedSubtotal) {
 		estimatedValue = Known(a.estimated, basequery.NumericMicroUSD)
 	}
 	firstActivity, lastActivity := ActivityBoundaries(a.count, a.first, a.last)
@@ -111,33 +121,39 @@ func (a *TotalsAccumulator) Build() (usagecost.UsageTotals, bool) {
 		inputValue = Unknown(basequery.NumericTokens, basequery.UnknownUnavailable)
 		cacheValue = Unknown(basequery.NumericTokens, basequery.UnknownUnavailable)
 	}
-	if !a.totalKnown {
+	if !a.totalKnown || a.omittedTotals == a.count {
 		totalValue = Unknown(basequery.NumericTokens, basequery.UnknownUnavailable)
 	}
 	if !a.reasoningKnown {
 		reasoningValue = Unknown(basequery.NumericTokens, basequery.UnknownUnavailable)
 	}
+	var missing *int64
+	if a.omittedTotals > 0 {
+		missing = new(a.omittedTotals)
+	}
 	return usagecost.UsageTotals{
-		TurnCount:          Known(a.count, basequery.NumericCount),
-		InputTokens:        inputValue,
-		CachedInputTokens:  cacheValue,
-		OutputTokens:       outputValue,
-		ReasoningTokens:    reasoningValue,
-		TotalTokens:        totalValue,
-		EstimatedUSDMicros: estimatedValue,
-		PricedTurnCount:    Known(a.priced, basequery.NumericCount),
-		UnpricedTurnCount:  Known(a.unpriced, basequery.NumericCount),
-		FirstActivityAtMS:  firstActivity,
-		LastActivityAtMS:   lastActivity,
+		MissingUsageRequestCount: missing,
+		TurnCount:                Known(a.count, basequery.NumericCount),
+		InputTokens:              inputValue,
+		CachedInputTokens:        cacheValue,
+		OutputTokens:             outputValue,
+		ReasoningTokens:          reasoningValue,
+		TotalTokens:              totalValue,
+		EstimatedUSDMicros:       estimatedValue,
+		PricedTurnCount:          Known(a.priced, basequery.NumericCount),
+		UnpricedTurnCount:        Known(a.unpriced, basequery.NumericCount),
+		FirstActivityAtMS:        firstActivity,
+		LastActivityAtMS:         lastActivity,
 	}, estimatedOK
 }
 
 // AggregateOptions 控制单遍 UsageCost 聚合需要同步产出的维度。
 type AggregateOptions struct {
-	IncludeTrend     bool
-	IncludeModels    bool
-	IncludeActivity  bool
-	ModelAttribution func(model *string) usagecost.AttributionValue
+	IncludeTrend          bool
+	IncludeModels         bool
+	IncludeActivity       bool
+	IncludePricedSubtotal bool // 与 PricedTurnCount / UnpricedTurnCount 搭配展示。
+	ModelAttribution      func(model *string) usagecost.AttributionValue
 }
 
 // UsageAggregate 保存单遍事件扫描产出的全量 UsageCost 结果。
@@ -202,6 +218,7 @@ func AggregateUsage[E any](
 		start, end int64
 		tokens     int64
 		unknown    bool
+		recorded   bool
 		sessions   map[string]struct{}
 	}
 
@@ -283,8 +300,11 @@ func AggregateUsage[E any](
 				tl = &activityBucket{start: tlKey, end: tlEnd, sessions: make(map[string]struct{})}
 				timeline[tlKey] = tl
 			}
-			tl.unknown = tl.unknown || fact.ActivityIncomplete
-			tl.tokens += fact.ActivityTokens
+			if !fact.OmitUnconfirmedTotal || fact.TotalKnown {
+				tl.unknown = tl.unknown || fact.ActivityIncomplete
+				tl.tokens += fact.ActivityTokens
+				tl.recorded = true
+			}
 			tl.sessions[fact.ExternalSessionID] = struct{}{}
 
 			weekday := int(at.Weekday())
@@ -297,8 +317,11 @@ func AggregateUsage[E any](
 				wh = &activityBucket{sessions: make(map[string]struct{})}
 				weekdayHours[cellKey] = wh
 			}
-			wh.unknown = wh.unknown || fact.ActivityIncomplete
-			wh.tokens += fact.ActivityTokens
+			if !fact.OmitUnconfirmedTotal || fact.TotalKnown {
+				wh.unknown = wh.unknown || fact.ActivityIncomplete
+				wh.tokens += fact.ActivityTokens
+				wh.recorded = true
+			}
 			wh.sessions[fact.ExternalSessionID] = struct{}{}
 		}
 	}
@@ -315,7 +338,7 @@ func AggregateUsage[E any](
 		points := make([]usagecost.TrendPoint, 0, len(keys))
 		for _, k := range keys {
 			b := buckets[k]
-			totals, _ := b.acc.Build()
+			totals, _ := b.acc.build(opts.IncludePricedSubtotal)
 			points = append(points, usagecost.TrendPoint{
 				Key:       TrendKey(b.start, granularity),
 				StartAtMS: Known(b.start.UnixMilli(), basequery.NumericMilliseconds),
@@ -326,7 +349,7 @@ func AggregateUsage[E any](
 		return points
 	}
 
-	result.Totals, result.EstimatedAllKnown = globalAcc.Build()
+	result.Totals, result.EstimatedAllKnown = globalAcc.build(opts.IncludePricedSubtotal)
 	result.UnpricedCount = unpricedCount
 	result.AllReported = allReported
 	result.ReportedMicros = reportedSum
@@ -368,7 +391,7 @@ func AggregateUsage[E any](
 			if opts.ModelAttribution != nil {
 				attr = opts.ModelAttribution(modelPtr)
 			}
-			totals, _ := mg.acc.Build()
+			totals, _ := mg.acc.build(opts.IncludePricedSubtotal)
 			models = append(models, usagecost.UsageModelItem{
 				DimensionKey: k,
 				Model:        attr,
@@ -397,7 +420,7 @@ func AggregateUsage[E any](
 				StartAtMS: Known(item.start, basequery.NumericMilliseconds),
 				EndAtMS:   Known(item.end, basequery.NumericMilliseconds),
 				Metrics: usagecost.ActivityMetrics{
-					TotalTokens:  ActivityTokens(item.tokens, item.unknown),
+					TotalTokens:  ActivityTokens(item.tokens, item.unknown || !item.recorded),
 					SessionCount: Known(int64(len(item.sessions)), basequery.NumericCount),
 				},
 			})
@@ -413,7 +436,7 @@ func AggregateUsage[E any](
 				Weekday: k / 24,
 				Hour:    k % 24,
 				Metrics: usagecost.ActivityMetrics{
-					TotalTokens:  ActivityTokens(item.tokens, item.unknown),
+					TotalTokens:  ActivityTokens(item.tokens, item.unknown || !item.recorded),
 					SessionCount: Known(int64(len(item.sessions)), basequery.NumericCount),
 				},
 			})

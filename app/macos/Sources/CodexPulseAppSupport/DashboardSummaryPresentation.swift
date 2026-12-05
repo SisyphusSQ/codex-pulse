@@ -195,6 +195,7 @@ public struct DashboardSummaryPresentation: Equatable, Sendable {
         public let reportedCost: DisplayMetric
         public let reportedCostSource: String?
         public let modelCount: Int32
+        public let missingUsageRequestCount: Int64?
 
         public init?(_ value: Codexpulse_Core_V1_DashboardSummaryProviderSlice) {
             guard let provider = AgentProvider(rawValue: value.provider) else { return nil }
@@ -206,6 +207,22 @@ public struct DashboardSummaryPresentation: Equatable, Sendable {
             reportedCost = DisplayMetric(value.reportedUsdMicros)
             reportedCostSource = value.hasReportedCostSource ? value.reportedCostSource : nil
             modelCount = max(value.modelCount, 0)
+            missingUsageRequestCount = value.totals.hasMissingUsageRequestCount
+                ? value.totals.missingUsageRequestCount : nil
+        }
+
+        public func usageCoverageNote(localization: AppLocalization) -> String? {
+            guard provider == .dsh else { return nil }
+            if let missingUsageRequestCount, missingUsageRequestCount > 0 {
+                return localization.quantity("dsh.missing_usage", count: missingUsageRequestCount)
+            }
+            return coverage == .partial ? localization.textValue("仅展示当前已采集数据") : nil
+        }
+
+        public func tokenShare(of recordedTotal: DisplayMetric) -> Double? {
+            guard case .known(let subtotal, _) = tokens,
+                  case .known(let total, _) = recordedTotal, total > 0 else { return nil }
+            return Double(subtotal) / Double(total)
         }
 
         public func costDetails(localization: AppLocalization) -> CostDetails {

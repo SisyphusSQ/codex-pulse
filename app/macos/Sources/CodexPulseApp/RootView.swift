@@ -368,10 +368,12 @@ private struct OverviewContentView: View {
         GeometryReader { geometry in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 16) {
-                    if provider == .codex {
-                        codexHeader
-                        if overview.fellBackFromQuotaWeek { fallbackNotice }
-                        quotaStatusStrip
+                    if provider == .codex || provider == .dsh {
+                        usageHeader
+                        if provider == .codex {
+                            if overview.fellBackFromQuotaWeek { fallbackNotice }
+                            quotaStatusStrip
+                        }
                     } else {
                         providerHeader
                         if officialPeriodFellBack { monthlyQuotaFallbackNotice }
@@ -383,23 +385,23 @@ private struct OverviewContentView: View {
                         if provider.usesOfficialPeriodRing { cursorQuotaStatusStrip }
                     }
                     tokenActivitySection
-                    if provider == .codex {
+                    if provider == .codex || provider == .dsh {
                         consumptionSection
                     } else {
-                        let summary = CursorOverviewSummaryPresentation(overview)
-                        consumptionSection(summary)
-                        modelSection(summary, fillsProposedHeight: false)
+                        consumptionSection(CursorOverviewSummaryPresentation(overview))
+                        modelSection(fillsProposedHeight: false)
                     }
                     activityAndSessionsSection(availableWidth: geometry.size.width - 48)
-                    if provider.supportsInvocationStatistics {
+                    if provider == .dsh {
+                        modelSection(fillsProposedHeight: false)
+                    }
+                    if provider.showsOverviewInvocationStatistics {
                         OverviewInvocationProfileCard(
                             profile: overview.invocationProfile,
                             rangeLabel: overview.usageRangeLabel,
-                            localization: localization,
-                            showsSkillActivity: provider == .codex,
-                            showsAIEditActivity: provider == .cursor
+                            localization: localization
                         )
-                        .accessibilityIdentifier(provider == .codex ? "overview.invocation-profile" : "cursor.overview.invocations")
+                        .accessibilityIdentifier("overview.invocation-profile")
                     }
                 }
                 .padding(24)
@@ -648,6 +650,30 @@ private struct OverviewContentView: View {
 		.accessibilityIdentifier("cursor.overview.quota")
 	}
 
+    @ViewBuilder
+    private func dshCost(_ dsh: DSHOverviewMetrics) -> some View {
+        if overview.estimatedCost.isKnown || overview.reportedCost.isKnown {
+            let estimated = overview.estimatedCost.isKnown
+            VStack(alignment: .leading, spacing: 5) {
+                Text(localization.text(estimated ? "dsh.overview.estimate" : "dsh.overview.reported-cost"))
+                    .font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+                Text(metricText(estimated ? overview.estimatedCost : overview.reportedCost, cost: true, localization: localization))
+                    .font(.system(size: 25, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                if estimated, let unpriced = metricValue(dsh.unpricedRequests), unpriced > 0,
+                   let priced = metricValue(dsh.pricedRequests) {
+                    Text(localization.format("dsh.overview.price-coverage", localization.number(priced), localization.number(unpriced)))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                if estimated && dsh.includesFlashReferencePrice {
+                    Text(localization.text("dsh.overview.flash-reference")).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        } else if overview.usageAvailable && (metricValue(overview.requestCount) ?? metricValue(overview.totalTokens) ?? 0) > 0 {
+            Text(localization.text("dsh.overview.no-estimate")).font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
 	private func consumptionSection(_ summary: CursorOverviewSummaryPresentation) -> some View {
 		SectionCard(title: "消耗概览") {
 			HStack(alignment: .top, spacing: 22) {
@@ -668,20 +694,17 @@ private struct OverviewContentView: View {
 		.accessibilityIdentifier("cursor.overview.range")
 	}
 
-	private func modelSection(
-		_ summary: CursorOverviewSummaryPresentation,
-		fillsProposedHeight: Bool
-	) -> some View {
+	private func modelSection(fillsProposedHeight: Bool) -> some View {
 		SectionCard(title: "模型用量", fillsProposedHeight: fillsProposedHeight) {
 			Text("\(localization.textValue(selectedRange.title)) · 按 Token 排序")
 				.font(.caption)
 				.foregroundStyle(.secondary)
-			if summary.models.isEmpty {
+			if overview.usageModels.isEmpty {
 				Text("当前范围没有模型用量。")
 					.foregroundStyle(.secondary)
 			} else {
-				let maximum = summary.models.compactMap { metricValue($0.tokens.total) }.max() ?? 0
-				ForEach(Array(summary.models.prefix(5).enumerated()), id: \.element.id) { index, item in
+				let maximum = overview.usageModels.compactMap { metricValue($0.tokens.total) }.max() ?? 0
+				ForEach(Array(overview.usageModels.prefix(5).enumerated()), id: \.element.id) { index, item in
 					VStack(alignment: .leading, spacing: 4) {
 						HStack {
 							Text("\(index + 1)").font(.caption.bold()).foregroundStyle(.secondary)
@@ -696,7 +719,7 @@ private struct OverviewContentView: View {
 								.foregroundStyle(.secondary)
 						}
 					}
-					if item.id != summary.models.prefix(5).last?.id { Divider() }
+					if item.id != overview.usageModels.prefix(5).last?.id { Divider() }
 				}
 			}
 		}
@@ -907,10 +930,10 @@ private struct OverviewContentView: View {
 }
 
 private extension OverviewContentView {
-    var codexHeader: some View {
+    var usageHeader: some View {
         HStack(alignment: .center, spacing: 20) {
             VStack(alignment: .leading, spacing: 4) {
-                Text("额度概览")
+                Text(localization.textValue(provider == .dsh ? "DSH 概览" : "额度概览"))
                     .font(.largeTitle.bold())
                 Text("看清消耗了多少，以及消耗去了哪里")
                     .foregroundStyle(.secondary)
@@ -1032,7 +1055,11 @@ private extension OverviewContentView {
     private var consumptionSection: some View {
         SectionCard(title: "消耗概览") {
             VStack(alignment: .leading, spacing: 10) {
-                if overview.provider == .codex {
+                if let dsh = overview.dshMetrics {
+                    if let note = dsh.coverageNote(localization: localization) {
+                        Label(note, systemImage: "circle.dotted").font(.caption).foregroundStyle(.orange)
+                    }
+                } else {
                     Text(localization.textValue("当前 Codex Home 已采集"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -1067,12 +1094,16 @@ private extension OverviewContentView {
         HStack(alignment: .top, spacing: 28) {
             VStack(alignment: .leading, spacing: 12) {
                 VStack(alignment: .leading, spacing: 5) {
-                    Text("Token 总量")
+                    Text(provider == .dsh ? localization.text("dsh.overview.recorded-tokens") : localization.textValue("Token 总量"))
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(.secondary)
-                    Text(metricText(overview.tokenBreakdown.total, localization: localization))
-                        .font(.system(size: 25, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
+                    if provider == .dsh && !overview.totalTokens.isKnown {
+                        Text(localization.text(overview.usageAvailable ? "dsh.overview.no-recorded-total" : "dsh.overview.usage-unavailable"))
+                    } else {
+                        Text(metricText(overview.tokenBreakdown.total, localization: localization))
+                            .font(.system(size: 25, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                    }
                 }
                 HStack(alignment: .top, spacing: 28) {
                     usageBreakdownMetric(
@@ -1094,16 +1125,20 @@ private extension OverviewContentView {
             Divider()
 
             VStack(alignment: .leading, spacing: 5) {
-                Text("API 等价成本")
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.secondary)
-                Text(metricText(
-                    overview.estimatedCost,
-                    cost: true,
-                    localization: localization
-                ))
-                    .font(.system(size: 25, weight: .semibold, design: .rounded))
-                    .monospacedDigit()
+                if let dsh = overview.dshMetrics {
+                    dshCost(dsh)
+                } else {
+                    Text("API 等价成本")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    Text(metricText(
+                        overview.estimatedCost,
+                        cost: true,
+                        localization: localization
+                    ))
+                        .font(.system(size: 25, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                }
             }
             .frame(minWidth: 180, idealWidth: 220, maxWidth: 260, alignment: .leading)
         }
@@ -1122,12 +1157,14 @@ private extension OverviewContentView {
             Text(metricText(value, localization: localization))
                 .font(.headline)
                 .monospacedDigit()
-            Text(
-                localization.textValue(detailTitle) + " "
-                    + metricText(detailValue, localization: localization)
-            )
+            if provider != .dsh || detailValue.isKnown {
+                Text(
+                    localization.textValue(detailTitle) + " "
+                        + metricText(detailValue, localization: localization)
+                )
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
+            }
         }
         .frame(minWidth: 128, alignment: .leading)
         .accessibilityElement(children: .combine)
@@ -1201,8 +1238,8 @@ private extension OverviewContentView {
 
     @ViewBuilder
     func sessionsCard(fillsProposedHeight: Bool) -> some View {
-        if provider == .codex {
-            highConsumptionSessions(fillsProposedHeight: fillsProposedHeight)
+        if provider == .codex || provider == .dsh {
+            rankedSessions(fillsProposedHeight: fillsProposedHeight)
         } else {
             recentSessionsSection(fillsProposedHeight: fillsProposedHeight)
         }
@@ -1218,14 +1255,14 @@ private extension OverviewContentView {
         .accessibilityIdentifier(provider == .codex ? "overview.activity-distribution" : "cursor.overview.activity-distribution")
     }
 
-    private func highConsumptionSessions(fillsProposedHeight: Bool) -> some View {
+    private func rankedSessions(fillsProposedHeight: Bool) -> some View {
         SectionCard(
-            title: "高消耗会话",
+            title: provider == .dsh ? "最近会话" : "高消耗会话",
             fillsProposedHeight: fillsProposedHeight
         ) {
-            Text(overview.provider == .codex
+            Text(provider == .codex
                 ? localization.textValue("当前 Codex Home 已采集")
-                : "当前范围 · 按 Token 总量排序")
+                : localization.format("%@ · 按最近活动排序", localization.textValue(selectedRange.title)))
                 .font(.caption)
                 .foregroundStyle(.secondary)
             if !overview.sessionsAvailable {
@@ -1246,8 +1283,8 @@ private extension OverviewContentView {
                                     .frame(width: 20)
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(session.title).lineLimit(1)
-                                    if let project = session.project {
-                                        Text(project)
+                                    if let subtitle = provider == .dsh ? sessionSecondaryText(session) : session.project {
+                                        Text(subtitle)
                                             .font(.caption)
                                             .foregroundStyle(.secondary)
                                             .lineLimit(1)

@@ -33,6 +33,8 @@ func TestDSHPriceDoesNotGuessHistoryRoutesOrCacheWrites(t *testing.T) {
 		at              int64
 	}{
 		{"third-party", "deepseek-flash", at}, {"deepseek-official", "other", at},
+		{"third-party", "deepseek-v4.1-flash", at}, {"opencode-go", "deepseek-v4.1-pro", at},
+		{"opencode-go", "deepseek-v4.1-flash", dshFlashEffective - 1},
 		{"deepseek-official", "deepseek-flash", dshFlashEffective - 1},
 		{"deepseek-account", "deepseek-flash", time.Date(2027, 1, 4, 2, 0, 0, 0, time.UTC).UnixMilli()},
 	} {
@@ -43,6 +45,24 @@ func TestDSHPriceDoesNotGuessHistoryRoutesOrCacheWrites(t *testing.T) {
 	rate, _ := DSHRateAt("deepseek-official", "deepseek-flash", at)
 	if _, ok := EstimateDSHCost(rate, 1, 1, 1, 1); ok {
 		t.Fatal("invented cache write price")
+	}
+}
+
+func TestDSHOpenCodeGoFlashReference(t *testing.T) {
+	for _, at := range []time.Time{
+		time.Date(2026, 12, 5, 14, 0, 0, 0, time.UTC),
+		time.Date(2026, 12, 7, 2, 0, 0, 0, time.UTC),
+	} {
+		official, ok := DSHRateAt("deepseek", "deepseek-flash", at.UnixMilli())
+		if !ok {
+			t.Fatal("missing DeepSeek base rate", at)
+		}
+		rate, ok := DSHRateAt("opencode-go", "deepseek-v4.1-flash", at.UnixMilli())
+		if !ok || rate.PricingVersion() != DSHPriceVersion+":reference-deepseek-flash:"+official.Period ||
+			rate.SourceURL != DSHPriceSource || rate.InputMicros != official.InputMicros ||
+			rate.CachedMicros != official.CachedMicros || rate.OutputMicros != official.OutputMicros {
+			t.Fatalf("unexpected reference at %v: %+v", at, rate)
+		}
 	}
 }
 

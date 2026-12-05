@@ -450,17 +450,18 @@ func mustUnknown(tb testing.TB, u basequery.NumericUnit, r basequery.UnknownReas
 func sampleUsageTotals(tb testing.TB, multiplier int64) usagecost.UsageTotals {
 	tb.Helper()
 	return usagecost.UsageTotals{
-		TurnCount:          mustKnown(tb, 10*multiplier, basequery.NumericCount),
-		InputTokens:        mustKnown(tb, 500_000*multiplier, basequery.NumericTokens),
-		CachedInputTokens:  mustKnown(tb, 400_000*multiplier, basequery.NumericTokens),
-		OutputTokens:       mustKnown(tb, 50_000*multiplier, basequery.NumericTokens),
-		ReasoningTokens:    mustUnknown(tb, basequery.NumericTokens, basequery.UnknownNotComputed),
-		TotalTokens:        mustKnown(tb, 550_000*multiplier, basequery.NumericTokens),
-		EstimatedUSDMicros: mustKnown(tb, 125_000*multiplier, basequery.NumericMicroUSD),
-		PricedTurnCount:    mustKnown(tb, 9*multiplier, basequery.NumericCount),
-		UnpricedTurnCount:  mustKnown(tb, 1*multiplier, basequery.NumericCount),
-		FirstActivityAtMS:  mustKnown(tb, 1_750_000_000_000, basequery.NumericMilliseconds),
-		LastActivityAtMS:   mustKnown(tb, 1_750_086_400_000, basequery.NumericMilliseconds),
+		MissingUsageRequestCount: new(int64(1)),
+		TurnCount:                mustKnown(tb, 10*multiplier, basequery.NumericCount),
+		InputTokens:              mustKnown(tb, 500_000*multiplier, basequery.NumericTokens),
+		CachedInputTokens:        mustKnown(tb, 400_000*multiplier, basequery.NumericTokens),
+		OutputTokens:             mustKnown(tb, 50_000*multiplier, basequery.NumericTokens),
+		ReasoningTokens:          mustUnknown(tb, basequery.NumericTokens, basequery.UnknownNotComputed),
+		TotalTokens:              mustKnown(tb, 550_000*multiplier, basequery.NumericTokens),
+		EstimatedUSDMicros:       mustKnown(tb, 125_000*multiplier, basequery.NumericMicroUSD),
+		PricedTurnCount:          mustKnown(tb, 9*multiplier, basequery.NumericCount),
+		UnpricedTurnCount:        mustKnown(tb, 1*multiplier, basequery.NumericCount),
+		FirstActivityAtMS:        mustKnown(tb, 1_750_000_000_000, basequery.NumericMilliseconds),
+		LastActivityAtMS:         mustKnown(tb, 1_750_086_400_000, basequery.NumericMilliseconds),
 	}
 }
 

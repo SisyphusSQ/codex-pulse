@@ -1504,6 +1504,17 @@ public nonisolated struct Codexpulse_Core_V1_UsageTotals: @unchecked Sendable {
   /// Clears the value of `lastActivityAtMs`. Subsequent reads from it will return its default value.
   public mutating func clearLastActivityAtMs() {_uniqueStorage()._lastActivityAtMs = nil}
 
+  /// Observed DSH requests with no usage or no confirmed token total in scope.
+  /// A positive count indicates incomplete coverage. Absent when undetermined.
+  public var missingUsageRequestCount: Int64 {
+    get {_storage._missingUsageRequestCount ?? 0}
+    set {_uniqueStorage()._missingUsageRequestCount = newValue}
+  }
+  /// Returns true if `missingUsageRequestCount` has been explicitly set.
+  public var hasMissingUsageRequestCount: Bool {_storage._missingUsageRequestCount != nil}
+  /// Clears the value of `missingUsageRequestCount`. Subsequent reads from it will return its default value.
+  public mutating func clearMissingUsageRequestCount() {_uniqueStorage()._missingUsageRequestCount = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -11133,7 +11144,7 @@ nonisolated extension Codexpulse_Core_V1_AttributionValue: SwiftProtobuf.Message
 
 nonisolated extension Codexpulse_Core_V1_UsageTotals: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".UsageTotals"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}turn_count\0\u{3}input_tokens\0\u{3}cached_input_tokens\0\u{3}output_tokens\0\u{3}reasoning_tokens\0\u{3}total_tokens\0\u{3}estimated_usd_micros\0\u{3}priced_turn_count\0\u{3}unpriced_turn_count\0\u{3}first_activity_at_ms\0\u{3}last_activity_at_ms\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}turn_count\0\u{3}input_tokens\0\u{3}cached_input_tokens\0\u{3}output_tokens\0\u{3}reasoning_tokens\0\u{3}total_tokens\0\u{3}estimated_usd_micros\0\u{3}priced_turn_count\0\u{3}unpriced_turn_count\0\u{3}first_activity_at_ms\0\u{3}last_activity_at_ms\0\u{3}missing_usage_request_count\0")
 
   fileprivate class _StorageClass {
     var _turnCount: Codexpulse_Core_V1_NumericValue? = nil
@@ -11147,6 +11158,7 @@ nonisolated extension Codexpulse_Core_V1_UsageTotals: SwiftProtobuf.Message, Swi
     var _unpricedTurnCount: Codexpulse_Core_V1_NumericValue? = nil
     var _firstActivityAtMs: Codexpulse_Core_V1_NumericValue? = nil
     var _lastActivityAtMs: Codexpulse_Core_V1_NumericValue? = nil
+    var _missingUsageRequestCount: Int64? = nil
 
       // This property is used as the initial default value for new instances of the type.
       // The type itself is protecting the reference to its storage via CoW semantics.
@@ -11168,6 +11180,7 @@ nonisolated extension Codexpulse_Core_V1_UsageTotals: SwiftProtobuf.Message, Swi
       _unpricedTurnCount = source._unpricedTurnCount
       _firstActivityAtMs = source._firstActivityAtMs
       _lastActivityAtMs = source._lastActivityAtMs
+      _missingUsageRequestCount = source._missingUsageRequestCount
     }
   }
 
@@ -11197,6 +11210,7 @@ nonisolated extension Codexpulse_Core_V1_UsageTotals: SwiftProtobuf.Message, Swi
         case 9: try { try decoder.decodeSingularMessageField(value: &_storage._unpricedTurnCount) }()
         case 10: try { try decoder.decodeSingularMessageField(value: &_storage._firstActivityAtMs) }()
         case 11: try { try decoder.decodeSingularMessageField(value: &_storage._lastActivityAtMs) }()
+        case 12: try { try decoder.decodeSingularInt64Field(value: &_storage._missingUsageRequestCount) }()
         default: break
         }
       }
@@ -11242,6 +11256,9 @@ nonisolated extension Codexpulse_Core_V1_UsageTotals: SwiftProtobuf.Message, Swi
       try { if let v = _storage._lastActivityAtMs {
         try visitor.visitSingularMessageField(value: v, fieldNumber: 11)
       } }()
+      try { if let v = _storage._missingUsageRequestCount {
+        try visitor.visitSingularInt64Field(value: v, fieldNumber: 12)
+      } }()
     }
     try unknownFields.traverse(visitor: &visitor)
   }
@@ -11262,6 +11279,7 @@ nonisolated extension Codexpulse_Core_V1_UsageTotals: SwiftProtobuf.Message, Swi
         if _storage._unpricedTurnCount != rhs_storage._unpricedTurnCount {return false}
         if _storage._firstActivityAtMs != rhs_storage._firstActivityAtMs {return false}
         if _storage._lastActivityAtMs != rhs_storage._lastActivityAtMs {return false}
+        if _storage._missingUsageRequestCount != rhs_storage._missingUsageRequestCount {return false}
         return true
       }
       if !storagesAreEqual {return false}
