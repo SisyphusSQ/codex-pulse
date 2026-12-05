@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -52,5 +53,29 @@ func TestDSHStorageHistoryReportingAndNullableFacts(t *testing.T) {
 	read, err := r.DSHSnapshot(ctx)
 	if err != nil || len(read.Sessions) != 1 || len(read.UsageEvents) != 1 {
 		t.Fatalf("history lost: %v", err)
+	}
+}
+
+func TestDSHMissingUsageBackfillsUnchangedSession(t *testing.T) {
+	r := openRuntimeRepository(t)
+	snap := dshTitleSnapshot()
+	snap.Sessions[0].CoverageState = "partial"
+	snap.Sessions[0].RequestCount += 2
+	// In v41 only the session-level request count survived indexing.
+	if err := r.ReplaceDSHSnapshot(t.Context(), snap); err != nil {
+		t.Fatal(err)
+	}
+	snap.Sessions[0].MissingUsageAtMS = []int64{1020, 1020}
+	for range 2 {
+		if err := r.ReplaceDSHSnapshot(t.Context(), snap); err != nil {
+			t.Fatal(err)
+		}
+		read, err := r.DSHSnapshot(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(read.Sessions) != 1 || !slices.Equal(read.Sessions[0].MissingUsageAtMS, snap.Sessions[0].MissingUsageAtMS) || len(read.UsageEvents) != 1 {
+			t.Fatal("duplicate timestamps or usage facts lost")
+		}
 	}
 }

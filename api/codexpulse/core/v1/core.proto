@@ -253,6 +253,9 @@ message UsageTotals {
   NumericValue unpriced_turn_count = 9;
   NumericValue first_activity_at_ms = 10;
   NumericValue last_activity_at_ms = 11;
+  // Observed DSH requests with no usage or no confirmed token total in scope.
+  // A positive count indicates incomplete coverage. Absent when undetermined.
+  optional int64 missing_usage_request_count = 12;
 }
 
 message ReasonCount {

@@ -35,49 +35,38 @@ func dshUsageFact(event store.DSHUsageEvent) providerquery.UsageFact {
 		pricingVersion = rate.PricingVersion()
 	}
 	return providerquery.UsageFact{
-		OccurredAtMS:        event.OccurredAtMS,
-		ExternalSessionID:   event.ExternalSessionID,
-		ModelKey:            modelKey,
-		InputTokens:         inputTotal,
-		CachedInputTokens:   event.CachedReadTokens,
-		OutputTokens:        event.OutputTokens,
-		ReasoningTokens:     event.ReasoningTokens,
-		TotalTokens:         totalTokens,
-		ActivityTokens:      activityTokens,
-		ActivityIncomplete:  !event.TotalKnown,
-		CacheKnown:          event.CacheReadKnown && event.CacheWriteKnown,
-		TotalKnown:          event.TotalKnown,
-		ReasoningKnown:      event.ReasoningKnown,
-		InputOutputKnown:    true,
-		ReportedCostMicros:  event.ReportedCostMicros,
-		EstimatedCostMicros: cost,
-		EstimatedOK:         ok,
-		PricingSource:       pricingSource,
-		PricingVersion:      pricingVersion,
+		OccurredAtMS:         event.OccurredAtMS,
+		ExternalSessionID:    event.ExternalSessionID,
+		ModelKey:             modelKey,
+		InputTokens:          inputTotal,
+		CachedInputTokens:    event.CachedReadTokens,
+		OutputTokens:         event.OutputTokens,
+		ReasoningTokens:      event.ReasoningTokens,
+		TotalTokens:          totalTokens,
+		ActivityTokens:       activityTokens,
+		ActivityIncomplete:   !event.TotalKnown,
+		CacheKnown:           event.CacheReadKnown && event.CacheWriteKnown,
+		TotalKnown:           event.TotalKnown,
+		OmitUnconfirmedTotal: true,
+		ReasoningKnown:       event.ReasoningKnown,
+		InputOutputKnown:     true,
+		ReportedCostMicros:   event.ReportedCostMicros,
+		EstimatedCostMicros:  cost,
+		EstimatedOK:          ok,
+		PricingSource:        pricingSource,
+		PricingVersion:       pricingVersion,
 	}
-}
-
-func sessionItem(session store.DSHSession, events []store.DSHUsageEvent) usagecost.SessionItem {
-	var totals usagecost.UsageTotals
-	if len(events) > 0 {
-		totals, _ = providerquery.TotalsForEvents(events, dshUsageFact)
-	}
-	return sessionItemWithTotals(session, len(events), totals)
 }
 
 func sessionItemWithTotals(session store.DSHSession, eventCount int, totals usagecost.UsageTotals) usagecost.SessionItem {
+	return sessionItemWithGaps(session, eventCount, totals, requestGaps{count: session.RequestCount - int64(eventCount)})
+}
+
+func sessionItemWithGaps(session store.DSHSession, eventCount int, totals usagecost.UsageTotals, gaps requestGaps) usagecost.SessionItem {
 	if eventCount == 0 {
 		totals = providerquery.UnavailableSessionUsageTotals(session.LastActivityAtMS)
 	}
-	if session.RequestCount > int64(eventCount) {
-		totals.InputTokens = providerquery.Unknown(basequery.NumericTokens, basequery.UnknownUnavailable)
-		totals.OutputTokens = providerquery.Unknown(basequery.NumericTokens, basequery.UnknownUnavailable)
-		totals.TotalTokens = providerquery.Unknown(basequery.NumericTokens, basequery.UnknownUnavailable)
-		totals.CachedInputTokens = providerquery.Unknown(basequery.NumericTokens, basequery.UnknownUnavailable)
-		totals.EstimatedUSDMicros = providerquery.Unknown(basequery.NumericMicroUSD, basequery.UnknownUnavailable)
-	}
-	markMissingUsage(&totals, []store.DSHSession{session})
-	totals.TurnCount = providerquery.Known(session.RequestCount, basequery.NumericCount)
+	applyRequestGaps(&totals, gaps, int64(eventCount))
 	cache := providerquery.CacheRate(totals)
 	tp := providerquery.SessionThroughput(session.Throughput)
 
@@ -124,9 +113,14 @@ func dshSessionFilterMeta(session store.DSHSession) providerquery.SessionFilterM
 	}
 }
 
-func filterSessions(sessions []store.DSHSession, rangeValue *basequery.UTCTimeRange) []store.DSHSession {
+// A session can have requests in the selected range and continue the next day.
+func projectSessionsInRange(sessions []store.DSHSession, events []store.DSHUsageEvent, gaps map[string]requestGaps, r basequery.UTCTimeRange) []store.DSHSession {
+	active := make(map[string]bool)
+	for _, event := range events {
+		active[event.ExternalSessionID] = true
+	}
 	return providerquery.FilterSlice(sessions, func(session store.DSHSession) bool {
-		return rangeValue == nil || (session.LastActivityAtMS >= rangeValue.StartAtMS && session.LastActivityAtMS < rangeValue.EndAtMS)
+		return active[session.ExternalSessionID] || gaps[session.ExternalSessionID].count > 0 || (session.LastActivityAtMS >= r.StartAtMS && session.LastActivityAtMS < r.EndAtMS)
 	})
 }
 
@@ -137,7 +131,7 @@ func projectGroups(sessions []store.DSHSession, events []store.DSHUsageEvent) []
 }
 
 func projectItemWithTotals(group dshProjectGroup, totals usagecost.UsageTotals) usagecost.ProjectItem {
-	markMissingUsage(&totals, group.Sessions)
+
 	return usagecost.ProjectItem{
 		DimensionKey: group.Key,
 		Project: usagecost.AttributionValue{
@@ -173,8 +167,6 @@ func tokenTotal(events []store.DSHUsageEvent) int64 {
 	for _, event := range events {
 		if event.TotalKnown {
 			total += event.TotalTokens
-		} else {
-			total += event.InputTokens + event.CachedReadTokens + event.CacheCreationTokens + event.OutputTokens
 		}
 	}
 	return total
@@ -202,17 +194,86 @@ func snapshotMeta(snapshot store.DSHSnapshot, page *basequery.PageInfo) basequer
 	return providerquery.CompleteMeta(page)
 }
 
-func markMissingUsage(totals *usagecost.UsageTotals, sessions []store.DSHSession) {
-	for _, session := range sessions {
-		if session.CoverageState != "exact" {
-			totals.InputTokens = providerquery.Unknown(basequery.NumericTokens, basequery.UnknownUnavailable)
-			totals.OutputTokens = providerquery.Unknown(basequery.NumericTokens, basequery.UnknownUnavailable)
-			totals.CachedInputTokens = providerquery.Unknown(basequery.NumericTokens, basequery.UnknownUnavailable)
-			totals.ReasoningTokens = providerquery.Unknown(basequery.NumericTokens, basequery.UnknownUnavailable)
-			totals.TotalTokens = providerquery.Unknown(basequery.NumericTokens, basequery.UnknownUnavailable)
-			totals.EstimatedUSDMicros = providerquery.Unknown(basequery.NumericMicroUSD, basequery.UnknownUnavailable)
-			return
+// A pre-v42 snapshot can prove a lifetime gap before its source file is
+// rescanned. A narrower range cannot date that gap without the new timestamps.
+type requestGaps struct {
+	count   int64
+	undated bool
+}
+
+func gapsInRange(snapshot store.DSHSnapshot, r basequery.UTCTimeRange) map[string]requestGaps {
+	result := make(map[string]requestGaps)
+	legacy := make(map[string]int64)
+	for _, s := range snapshot.Sessions {
+		if len(s.MissingUsageAtMS) == 0 {
+			if s.LastActivityAtMS < r.StartAtMS || s.CreatedAtMS >= r.EndAtMS {
+				continue
+			}
+			if s.CoverageState != "exact" && s.RequestCount > 0 {
+				legacy[s.ExternalSessionID] = s.RequestCount
+			}
+			continue
 		}
+		var n int64
+		for _, at := range s.MissingUsageAtMS {
+			if at >= r.StartAtMS && at < r.EndAtMS {
+				n++
+			}
+		}
+		if n > 0 {
+			result[s.ExternalSessionID] = requestGaps{count: n}
+		}
+	}
+	if len(legacy) == 0 {
+		return result
+	}
+	for _, event := range snapshot.UsageEvents {
+		if _, ok := legacy[event.ExternalSessionID]; ok {
+			legacy[event.ExternalSessionID]--
+		}
+	}
+	for _, s := range snapshot.Sessions {
+		if missing := legacy[s.ExternalSessionID]; missing > 0 {
+			if s.CreatedAtMS >= r.StartAtMS && s.LastActivityAtMS < r.EndAtMS {
+				result[s.ExternalSessionID] = requestGaps{count: missing}
+			} else {
+				result[s.ExternalSessionID] = requestGaps{undated: true}
+			}
+		}
+	}
+	return result
+}
+
+func summedGaps(sessions []store.DSHSession, byID map[string]requestGaps) requestGaps {
+	var sum requestGaps
+	for _, s := range sessions {
+		g := byID[s.ExternalSessionID]
+		sum.count += g.count
+		sum.undated = sum.undated || g.undated
+	}
+	return sum
+}
+
+func applyRequestGaps(t *usagecost.UsageTotals, gaps requestGaps, recorded int64) {
+	if gaps.undated {
+		t.MissingUsageRequestCount = nil
+		t.TurnCount = providerquery.Unknown(basequery.NumericCount, basequery.UnknownUnavailable)
+		t.UnpricedTurnCount = providerquery.Unknown(basequery.NumericCount, basequery.UnknownUnavailable)
+	} else {
+		missing := gaps.count
+		if t.MissingUsageRequestCount != nil {
+			missing += *t.MissingUsageRequestCount
+		}
+		t.MissingUsageRequestCount = new(missing)
+		t.TurnCount = providerquery.Known(recorded+gaps.count, basequery.NumericCount)
+		if gaps.count > 0 && t.UnpricedTurnCount.Value != nil {
+			t.UnpricedTurnCount = providerquery.Known(*t.UnpricedTurnCount.Value+gaps.count, basequery.NumericCount)
+		}
+	}
+	if recorded == 0 && (gaps.count > 0 || gaps.undated) {
+		unknown := providerquery.Unknown(basequery.NumericTokens, basequery.UnknownUnavailable)
+		t.InputTokens, t.OutputTokens, t.CachedInputTokens, t.ReasoningTokens, t.TotalTokens = unknown, unknown, unknown, unknown, unknown
+		t.EstimatedUSDMicros = providerquery.Unknown(basequery.NumericMicroUSD, basequery.UnknownUnavailable)
 	}
 }
 

@@ -23,9 +23,7 @@ func seedAGYPreV40(t *testing.T) (*storesqlite.Store, *Repository) {
 		t.Fatalf("seed v39 database error = %v", err)
 	}
 	repo := NewRepository(database)
-	if err := repo.ReplaceDSHSnapshot(t.Context(), dshTitleSnapshot()); err != nil {
-		t.Fatalf("seed DSH snapshot in v39 error = %v", err)
-	}
+	seedLegacyDSHFacts(t, database)
 	return database, repo
 }
 
@@ -77,24 +75,20 @@ func TestAGYMigrationV39ToV40PreservesExistingFactsAndChecksums(t *testing.T) {
 		t.Fatalf("v36 checksum drifted: %s", applicationSchemaChecksum(36))
 	}
 	database, repo := seedAGYPreV40(t)
-	dshBefore, err := repo.DSHSnapshot(t.Context())
-	if err != nil {
-		t.Fatalf("DSHSnapshot(before) error = %v", err)
-	}
+	dshBefore := readLegacyDSHFacts(t, database)
 
 	runner := agyUpgradeRunner(database)
 	report, err := runner.run(t.Context())
 	if err != nil {
 		t.Fatalf("v39->v40 run() error = %v", err)
 	}
-	if report.FromVersion != 39 || report.TargetVersion != applicationSchemaVersion || !equalInts(report.AppliedVersions, []int{40, 41}) {
-		t.Fatalf("report = %#v, want v39->v%d applying [40 41]", report, applicationSchemaVersion)
+	if report.FromVersion != 39 || report.TargetVersion != applicationSchemaVersion || !equalInts(report.AppliedVersions, []int{40, 41, 42}) {
+		t.Fatalf("report = %#v, want v39->v%d applying [40 41 42]", report, applicationSchemaVersion)
 	}
 	assertMigrationVersionAndHistory(t, database, applicationSchemaVersion, applicationSchemaVersion)
 
-	dshAfter, err := repo.DSHSnapshot(t.Context())
-	if err != nil || !reflect.DeepEqual(dshBefore, dshAfter) {
-		t.Fatalf("DSH facts changed across v40 migration: err=%v", err)
+	if !reflect.DeepEqual(dshBefore, readLegacyDSHFacts(t, database)) {
+		t.Fatal("DSH facts changed across v40 migration")
 	}
 	if err := repo.EnsureApplicationSchema(t.Context()); err != nil {
 		t.Fatalf("EnsureApplicationSchema(reopen) error = %v", err)
@@ -110,11 +104,8 @@ func TestAGYMigrationV39ToV40PreservesExistingFactsAndChecksums(t *testing.T) {
 }
 
 func TestAGYMigrationV40RollsBackAtomicallyOnFailure(t *testing.T) {
-	database, repo := seedAGYPreV40(t)
-	dshBefore, err := repo.DSHSnapshot(t.Context())
-	if err != nil {
-		t.Fatalf("DSHSnapshot(before) error = %v", err)
-	}
+	database, _ := seedAGYPreV40(t)
+	dshBefore := readLegacyDSHFacts(t, database)
 	runner := agyUpgradeRunner(database)
 	catalog := append([]migrationDefinition(nil), applicationMigrations...)
 	injected := errors.New("injected v40 failure")
@@ -130,9 +121,8 @@ func TestAGYMigrationV40RollsBackAtomicallyOnFailure(t *testing.T) {
 		t.Fatalf("expected injected error, got %v", err)
 	}
 	assertMigrationVersionAndHistory(t, database, 39, 39)
-	dshAfter, err := repo.DSHSnapshot(t.Context())
-	if err != nil || !reflect.DeepEqual(dshBefore, dshAfter) {
-		t.Fatalf("rollback lost DSH facts: err=%v", err)
+	if !reflect.DeepEqual(dshBefore, readLegacyDSHFacts(t, database)) {
+		t.Fatal("rollback lost DSH facts")
 	}
 	retry := agyUpgradeRunner(database)
 	if _, err := retry.run(t.Context()); err != nil {

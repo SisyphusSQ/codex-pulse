@@ -1,7 +1,14 @@
 ## Unreleased
 
+#### bugFix:
+1. [TOO-761] DSH 的部分请求缺少用量时，汇总仍显示已记录的 Token、模型和占比，并标注缺失请求数。
+
+#### optimization:
+1. [TOO-761] macOS 的 DSH 概览沿用 Codex 的图表顺序与分栏，保留最近会话与模型用量，移除技能和工具调用展示。OpenCode Go 的 deepseek-v4.1-flash 可按 DeepSeek Flash 公价估算，显示已定价请求的小计。
+
 #### note:
 1. [TOO-754] 本地 Helper 和中心 Server 的最低 Go 版本统一为 1.27.4，中心服务的 Docker 构建镜像也使用该版本。
+2. [TOO-761] 本地 SQLite 升至 v42，记录缺少用量的请求时间，支持按日期范围统计。
 
 ## v0.19.5 - 2026-12-04
 

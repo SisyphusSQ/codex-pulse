@@ -510,17 +510,18 @@ func directUsageTotals(t usagecost.UsageTotals) (*corev1.UsageTotals, error) {
 		return nil, err
 	}
 	return &corev1.UsageTotals{
-		TurnCount:          turnCount,
-		InputTokens:        inputTokens,
-		CachedInputTokens:  cachedInputTokens,
-		OutputTokens:       outputTokens,
-		ReasoningTokens:    reasoningTokens,
-		TotalTokens:        totalTokens,
-		EstimatedUsdMicros: estimatedUSD,
-		PricedTurnCount:    pricedTurns,
-		UnpricedTurnCount:  unpricedTurns,
-		FirstActivityAtMs:  firstActivity,
-		LastActivityAtMs:   lastActivity,
+		MissingUsageRequestCount: t.MissingUsageRequestCount,
+		TurnCount:                turnCount,
+		InputTokens:              inputTokens,
+		CachedInputTokens:        cachedInputTokens,
+		OutputTokens:             outputTokens,
+		ReasoningTokens:          reasoningTokens,
+		TotalTokens:              totalTokens,
+		EstimatedUsdMicros:       estimatedUSD,
+		PricedTurnCount:          pricedTurns,
+		UnpricedTurnCount:        unpricedTurns,
+		FirstActivityAtMs:        firstActivity,
+		LastActivityAtMs:         lastActivity,
 	}, nil
 }
 

@@ -26,6 +26,7 @@ func fixture(seeded bool) string {
 	}
 	add("request/header", 1001, map[string]any{"header": map[string]any{"config": map[string]any{"provider": "deepseek-account", "model": "deepseek-flash"}}})
 	if seeded {
+		add("assistant/attempt", 1001, map[string]int{"turn": 0, "step": 0})
 		add("assistant/message", 1002, map[string]any{"turn": 0, "step": 0, "usage": map[string]any{"inputTokens": 900, "outputTokens": 900, "totalTokens": 1800}})
 		add("session/end-seed", 1003, map[string]any{"inherited": true})
 	}
@@ -44,7 +45,7 @@ func TestDSHUsageAttemptsSeedsAndPrivacy(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(s.usage) != 2 || s.session.RequestCount != 2 || s.usage[1].InputTokens != 10 || s.usage[1].CachedReadTokens != 30 || !s.usage[1].CacheWriteKnown || s.tools[0].Outcome != "failed" {
+		if len(s.usage) != 2 || len(s.session.MissingUsageAtMS) != 0 || s.session.CoverageState != "exact" || s.session.RequestCount != 2 || s.usage[1].InputTokens != 10 || s.usage[1].CachedReadTokens != 30 || !s.usage[1].CacheWriteKnown || s.tools[0].Outcome != "failed" {
 			t.Fatalf("invalid projection: %+v", s)
 		}
 		if s.session.Throughput.Measures.IncludedTurns != 1 || *s.session.Throughput.Measures.OutputTokens != 23 {

@@ -2493,6 +2493,30 @@ private func testDashboardSummaryPresentationPreservesCoverageAndDisplayRange() 
     )
 }
 
+private func testDashboardDSHRecordedUsageCoverage() throws {
+    var slice = Codexpulse_Core_V1_DashboardSummaryProviderSlice()
+    slice.provider = "dsh"
+    slice.coverageState = "partial"
+    slice.totals.totalTokens.value = 75
+    slice.totals.totalTokens.unit = "tokens"
+    slice.totals.missingUsageRequestCount = 1
+    let localization = AppLocalization(preference: .chineseSimplified)
+    let total = DisplayMetric.known(100, unit: "tokens")
+    guard let card = DashboardSummaryPresentation.ProviderCard(slice) else {
+        throw TestFailure.mismatch("DSH provider card is missing")
+    }
+    try expect(card.tokenShare(of: total) == 0.75
+        && card.usageCoverageNote(localization: localization) == "1 次请求缺少用量",
+        "DSH must show its recorded share alongside the missing request count")
+    slice.totals.clearTotalTokens()
+    slice.totals.clearMissingUsageRequestCount()
+    guard let unknown = DashboardSummaryPresentation.ProviderCard(slice) else {
+        throw TestFailure.mismatch("DSH provider card is missing")
+    }
+    try expect(unknown.tokenShare(of: total) == nil && unknown.missingUsageRequestCount == nil,
+        "unknown usage must not produce a zero share or a fabricated missing count")
+}
+
 private func testDashboardSummarySeparatesPartialEstimateFromCursorReportedCost() throws {
     var response = Codexpulse_Core_V1_DashboardSummaryResponse()
     response.coverage.knownCostProviderCount = 3
@@ -8395,6 +8419,21 @@ private func testCursorProviderDoesNotExposeOrRequestInvocationStatistics() asyn
 	_ = await model.shutdown()
 }
 
+private func testDSHOverviewSkipsInvocationQueries() async throws {
+    let core = FakeCore(bootstrap: makeNormalBootstrap(), responses: makeResponses())
+    let runtime = AppRuntime(supervisor: FakeSupervisor(), clientFactory: { _ in core })
+    await runtime.start()
+    await runtime.selectProvider(.dsh)
+
+    let usage = await core.recordedUsageRequests()
+    let invocations = await core.recordedInvocationRequests()
+    try expect(usage.contains { $0.provider.provider == AgentProvider.dsh.rawValue },
+        "DSH overview must still request recorded usage")
+    try expect(!invocations.contains { $0.provider.provider == AgentProvider.dsh.rawValue },
+        "DSH overview must skip both selected-range and today invocation statistics")
+    _ = await runtime.shutdown()
+}
+
 private func testCursorStatusOverviewSkipsProjectAndInvocationQueries() async throws {
 	let base = makeResponses()
 	var quota = base.quota
@@ -12115,6 +12154,42 @@ private func testStatusBarQuotaPresentationUsesOnlyMatchingPeriodUsage() throws 
     )
 }
 
+private func testDSHOverviewRecordedUsageAndRecentSessions() throws {
+    let base = makeResponses()
+    let range = OverviewRequestSet.resolveRange(.sevenDays, quota: base.quota)
+    let requests = OverviewRequestSet.content(range: range, provider: .dsh)
+    try expect(requests.sessions.query.sort.first?.field == "lastActivityAt" &&
+        requests.sessions.query.sort.first?.direction == "desc", "DSH recent sessions must request the newest activity first")
+
+    var usage = base.usage
+    usage.meta.status = "partial"
+    usage.pricingVersions = ["deepseek-usd-2026-10-06:reference-deepseek-flash:off_peak"]
+    usage.totals.missingUsageRequestCount = 1
+    usage.totals.pricedTurnCount.value = 7
+    usage.totals.pricedTurnCount.unit = "count"
+    usage.totals.unpricedTurnCount.value = 2
+    usage.totals.unpricedTurnCount.unit = "count"
+
+    func metrics() throws -> DSHOverviewMetrics {
+        let overview = OverviewPresentation(OverviewResponses(provider: .dsh, usage: usage, quota: base.quota,
+            sessions: base.sessions, projects: base.projects, health: base.health, rangeResolution: range))
+        guard let metrics = overview.dshMetrics else { throw TestFailure.mismatch("missing DSH overview metrics") }
+        return metrics
+    }
+
+    let partial = try metrics()
+    try expect(partial.missingUsageRequests == 1
+        && partial.includesFlashReferencePrice && partial.pricedRequests == .known(7, unit: "count")
+        && partial.unpricedRequests == .known(2, unit: "count"),
+        "DSH overview must preserve missing usage and the estimated price coverage")
+    usage.totals.missingUsageRequestCount = 0
+    let noGap = try metrics()
+    try expect(noGap.coverageNote(localization: .englishUS) == nil, "known zero must omit the missing-usage notice")
+    usage.totals.clearMissingUsageRequestCount()
+    let unknown = try metrics()
+    try expect(unknown.coverageNote(localization: .englishUS) != nil, "unknown coverage must not claim zero missing requests")
+}
+
 private func testDSHStatusBarUsesRangeAndTokensWithoutQuota() throws {
     let base = makeResponses()
     var quota = base.quota
@@ -12131,9 +12206,7 @@ private func testDSHStatusBarUsesRangeAndTokensWithoutQuota() throws {
     try expect(summary.remainingPercent == nil && !summary.remainingText.contains("剩"),
         "DSH must not invent an official quota")
     try expect(summary.usageText.contains("100万"), "DSH must show observed token usage")
-    try expect(AgentProvider.dsh.defaultOverviewRange == .sevenDays
-        && AgentProvider.dsh.supportsInvocationStatistics,
-        "DSH must keep a calendar range and local tool statistics")
+    try expect(AgentProvider.dsh.defaultOverviewRange == .sevenDays, "DSH must keep a calendar range")
 }
 
 private func testCursorStatusBarQuotaPresentationUsesMonthlyQuotaAndTokens() throws {
@@ -13983,6 +14056,7 @@ struct CodexPulseAppTestMain {
         try testDashboardSummaryRequestUsesSharedLocalDayRange()
         try testDashboardSummaryTrendLayoutKeepsEndpointBarsInsidePlot()
         try testDashboardSummaryPresentationPreservesCoverageAndDisplayRange()
+        try testDashboardDSHRecordedUsageCoverage()
         try testDashboardSummarySeparatesPartialEstimateFromCursorReportedCost()
         try testAPISubscriptionsPageKeepsIndependentProductScope()
         try testAPISubscriptionBalanceTrendPresentationKeepsContinuousExactSamples()
@@ -14096,6 +14170,7 @@ struct CodexPulseAppTestMain {
         try testUsageModelTrendResolverUsesOnlyReconciledDailyFacts()
         try testStatusBarQuotaPresentationUsesOnlyMatchingPeriodUsage()
 		try testDSHStatusBarUsesRangeAndTokensWithoutQuota()
+        try testDSHOverviewRecordedUsageAndRecentSessions()
         try testCursorStatusBarQuotaPresentationUsesMonthlyQuotaAndTokens()
         try testStatusBarStyleSelectionAndLegacyFallback()
         try testQuotaLevelPreservesRemainingThresholds()
@@ -14136,6 +14211,7 @@ struct CodexPulseAppTestMain {
 		try await testRuntimeCursorSwitchRequestsMonthlyOverviewAndIndependentTodaySummary()
 		try await testGrokProviderDoesNotExposeOrRequestInvocationStatistics()
 		try await testCursorProviderDoesNotExposeOrRequestInvocationStatistics()
+        try await testDSHOverviewSkipsInvocationQueries()
 		try await testCursorStatusOverviewSkipsProjectAndInvocationQueries()
 		try await testGrokStatusOverviewLoadsMonthlyPeriodProjectRanking()
         try await testGrokStatusPeriodChangeLoadsNewOfficialRange()
@@ -14329,7 +14405,7 @@ private func testAGYProviderRoutingAndFiveWayFallback() throws {
         AgentProvider.agy.title == "Antigravity"
             && AgentProvider.agy.compactTitle == "AGY"
             && AgentProvider.agy.defaultOverviewRange == .sevenDays
-            && !AgentProvider.agy.supportsInvocationStatistics
+            && !AgentProvider.agy.showsOverviewInvocationStatistics
             && !AgentProvider.agy.supportsResetCredits
             && !AgentProvider.agy.usesOfficialPeriodRing,
         "AgentProvider.agy capabilities and metadata must match contract"

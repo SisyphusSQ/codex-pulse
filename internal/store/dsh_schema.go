@@ -66,3 +66,12 @@ var dshProviderSchemaObjects = []storeschema.Object{
 	{ObjectType: "index", Name: "idx_dsh_usage_time", Statement: `CREATE INDEX IF NOT EXISTS idx_dsh_usage_time ON dsh_usage_events(occurred_at_ms, event_id)`},
 	{ObjectType: "index", Name: "idx_dsh_tools_time", Statement: `CREATE INDEX IF NOT EXISTS idx_dsh_tools_time ON dsh_tool_events(occurred_at_ms, event_id)`},
 }
+
+var dshMissingUsageObjects = []storeschema.Object{
+	{ObjectType: "table", Name: "dsh_missing_usage_requests", Statement: `CREATE TABLE dsh_missing_usage_requests (
+        session_id INTEGER NOT NULL REFERENCES dsh_sessions(id) ON DELETE CASCADE,
+        request_index INTEGER NOT NULL CHECK (request_index >= 0),
+        occurred_at_ms INTEGER NOT NULL CHECK (occurred_at_ms >= 0),
+        PRIMARY KEY (session_id, request_index)
+    ) STRICT`},
+}

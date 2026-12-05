@@ -34,6 +34,14 @@ type dshSessionModel struct {
 
 func (dshSessionModel) TableName() string { return "dsh_sessions" }
 
+type dshMissingUsageModel struct {
+	SessionID    int64 `gorm:"column:session_id;primaryKey;autoIncrement:false"`
+	RequestIndex int   `gorm:"column:request_index;primaryKey;autoIncrement:false"`
+	OccurredAtMS int64 `gorm:"column:occurred_at_ms"`
+}
+
+func (dshMissingUsageModel) TableName() string { return "dsh_missing_usage_requests" }
+
 type dshLineageModel struct {
 	SessionID     int64  `gorm:"column:session_id;primaryKey"`
 	SourceKey     string `gorm:"column:source_key;primaryKey"`
@@ -101,6 +109,7 @@ func (repository *Repository) ReplaceDSHSnapshot(ctx context.Context, snapshot D
 			digests[lineage.ExternalSessionID] = lineage.ContentDigest
 		}
 		type dshExistingSessionCheck struct {
+			MissingCount      int    `gorm:"column:missing_count"`
 			ExternalSessionID string `gorm:"column:external_session_id"`
 			ContentDigest     string `gorm:"column:content_digest"`
 			LineageConflict   bool   `gorm:"column:lineage_conflict"`
@@ -119,7 +128,7 @@ func (repository *Repository) ReplaceDSHSnapshot(ctx context.Context, snapshot D
 			batchIDs := candidateIDs[start:min(start+providerDeleteBatchSize, len(candidateIDs))]
 			var existing []dshExistingSessionCheck
 			if err := database.Table("dsh_session_lineage AS l").
-				Select("s.external_session_id, l.content_digest, s.lineage_conflict, s.coverage_state, s.display_title, s.title_source").
+				Select("s.external_session_id, l.content_digest, s.lineage_conflict, s.coverage_state, s.display_title, s.title_source, (SELECT count(*) FROM dsh_missing_usage_requests AS m WHERE m.session_id = s.id) AS missing_count").
 				Joins("JOIN dsh_sessions AS s ON s.id = l.session_id").
 				Where("s.external_session_id IN ?", batchIDs).
 				Scan(&existing).Error; err != nil {
@@ -138,7 +147,7 @@ func (repository *Repository) ReplaceDSHSnapshot(ctx context.Context, snapshot D
 				for _, row := range existingBySession[session.ExternalSessionID] {
 					if row.ContentDigest == digest && row.LineageConflict == session.LineageConflict &&
 						row.CoverageState == session.CoverageState && row.DisplayTitle == session.DisplayTitle &&
-						row.TitleSource == session.TitleSource {
+						row.TitleSource == session.TitleSource && row.MissingCount == len(session.MissingUsageAtMS) {
 						matched = true
 						break
 					}
@@ -213,6 +222,20 @@ func (repository *Repository) ReplaceDSHSnapshot(ctx context.Context, snapshot D
 			}
 			for _, model := range sessionModels {
 				sessionIDs[model.ExternalSessionID] = model.ID
+			}
+		}
+		var missingModels []dshMissingUsageModel
+		for _, session := range snapshot.Sessions {
+			if unchanged[session.ExternalSessionID] {
+				continue
+			}
+			for i, at := range session.MissingUsageAtMS {
+				missingModels = append(missingModels, dshMissingUsageModel{SessionID: sessionIDs[session.ExternalSessionID], RequestIndex: i, OccurredAtMS: at})
+			}
+		}
+		if len(missingModels) > 0 {
+			if err := database.CreateInBatches(&missingModels, providerInsertBatchSize).Error; err != nil {
+				return err
 			}
 		}
 		lineageModels := make([]dshLineageModel, 0, len(snapshot.Lineage))
@@ -309,6 +332,14 @@ func (repository *Repository) DSHSnapshot(ctx context.Context) (DSHSnapshot, err
 		if err := database.WithContext(ctx).Order("last_activity_at_ms DESC, external_session_id DESC").Find(&sessions).Error; err != nil {
 			return err
 		}
+		var missingRows []dshMissingUsageModel
+		if err := database.WithContext(ctx).Order("session_id, request_index").Find(&missingRows).Error; err != nil {
+			return err
+		}
+		gaps := make(map[int64][]int64)
+		for _, row := range missingRows {
+			gaps[row.SessionID] = append(gaps[row.SessionID], row.OccurredAtMS)
+		}
 		ids := make(map[int64]string, len(sessions))
 		for _, session := range sessions {
 			ids[session.ID] = session.ExternalSessionID
@@ -318,7 +349,7 @@ func (repository *Repository) DSHSnapshot(ctx context.Context) (DSHSnapshot, err
 					return err
 				}
 			}
-			result.Sessions = append(result.Sessions, DSHSession{Throughput: capsule,
+			result.Sessions = append(result.Sessions, DSHSession{Throughput: capsule, MissingUsageAtMS: gaps[session.ID],
 				ExternalSessionID: session.ExternalSessionID, DisplayTitle: session.DisplayTitle,
 				TitleSource: session.TitleSource, ProjectKey: session.ProjectKey,
 				ProjectDisplayName: session.ProjectDisplayName, CreatedAtMS: session.CreatedAtMS,

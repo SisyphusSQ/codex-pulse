@@ -116,6 +116,37 @@ func TestDashboardSummaryKeepsKnownSubtotalWhenOneProviderUnavailable(t *testing
 	}
 }
 
+func TestDashboardSummaryIncludesPartiallyRecordedDSHUsage(t *testing.T) {
+	t.Parallel()
+
+	dsh := completeUsage("dsh", "deepseek-v4.1-flash", 70, 7, "2026-07-01")
+	dsh.Meta.Status = basequery.ResponsePartial
+	dsh.Totals.MissingUsageRequestCount = new(int64(1))
+	usage := &usageStub{responses: map[string]usagecost.UsageCostResponse{
+		agentprovider.DSH:   dsh,
+		agentprovider.Codex: completeUsage("codex", "gpt-5", 30, 3, "2026-07-01"),
+	}}
+	service := newSummaryService(t, usage, &quotaStub{})
+	service.BindStates(&summaryStates{enabled: []string{agentprovider.Codex, agentprovider.DSH}, gen: 1})
+	response, err := service.DashboardSummary(t.Context(), summaryRequest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.Coverage.TokenState != CoveragePartial || numericValue(response.Totals.TotalTokens) != 100 ||
+		numericValue(response.Totals.ActiveProviderCount) != 2 || numericValue(response.Totals.EstimatedUSDMicros) != 10 {
+		t.Fatalf("recorded DSH usage missing from combined totals: %+v", response.Totals)
+	}
+	card := response.Providers[1]
+	if card.Provider != agentprovider.DSH || card.Totals.MissingUsageRequestCount == nil ||
+		*card.Totals.MissingUsageRequestCount != 1 || numericValue(response.Distribution[1].TotalTokens) != 70 {
+		t.Fatalf("DSH contribution or missing request count was lost: %+v", card)
+	}
+	if len(response.Models) != 2 || response.Models[0].Provider != agentprovider.DSH ||
+		len(response.Trend) != 1 || numericValue(response.Trend[0].TotalTokens) != 100 {
+		t.Fatal("partially recorded DSH usage missing from model rankings or trend")
+	}
+}
+
 func TestDashboardSummaryKeepsCurrentSummaryWhenAnnualActivityIsPartial(t *testing.T) {
 	t.Parallel()
 

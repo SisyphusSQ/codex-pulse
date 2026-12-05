@@ -35,8 +35,8 @@ public enum AgentProvider: String, CaseIterable, Identifiable, Sendable {
         self == .codex
     }
 
-    public var supportsInvocationStatistics: Bool {
-        self == .codex || self == .dsh
+    public var showsOverviewInvocationStatistics: Bool {
+        self == .codex
     }
 
     public var defaultOverviewRange: DateRangePreset {

@@ -266,6 +266,12 @@
 "copy.count.client.other" = "%lld 个客户端";
 "copy.count.model.one" = "%lld 个模型";
 "copy.count.model.other" = "%lld 个模型";
+"dsh.pricing.reference-notice" = "按请求时间采用 DeepSeek 美元峰谷价或 OpenAI Standard 文本历史价。OpenCode Go 的 deepseek-v4.1-flash 参照 DeepSeek Flash 公价估算。实际扣费以服务商账单为准。";
+"dashboard.recorded_tokens" = "已记录 Token";
+"dashboard.recorded_share" = "各客户端占已记录 Token 总量的比例";
+"dashboard.recorded_model_share" = "各模型占已记录 Token 总量的比例";
+"dsh.missing_usage.one" = "%lld 次请求缺少用量";
+"dsh.missing_usage.other" = "%lld 次请求缺少用量";
 "dashboard.coverage.known" = "%@（%@ / %@）";
 "dashboard.coverage.clients" = "覆盖 %@ / %@";
 "dashboard.cost.partial_coverage" = "部分可估算 · %@";
@@ -503,3 +509,13 @@
 "Antigravity 参考价格" = "Antigravity 参考价格";
 "来自 Antigravity 公开 API 参考定价快照（按生效时间分段）。仅用于本地 API 等价估算，不代表 Google AI 订阅账单；未知模型保持未计价，不猜价。" = "来自 Antigravity 公开 API 参考定价快照（按生效时间分段）。仅用于本地 API 等价估算，不代表 Google AI 订阅账单；未知模型保持未计价，不猜价。";
 
+
+"dsh.overview.recorded-tokens" = "已记录 Token";
+"dsh.overview.missing.unknown" = "部分请求的用量记录不完整，缺失次数未知";
+"dsh.overview.estimate" = "已记录用量估价";
+"dsh.overview.reported-cost" = "来源上报费用";
+"dsh.overview.price-coverage" = "已估价 %@ 次，未估价 %@ 次";
+"dsh.overview.flash-reference" = "含按 DeepSeek Flash 公价折算的用量";
+"dsh.overview.no-estimate" = "缺少模型价格或请求计价信息";
+"dsh.overview.no-recorded-total" = "暂无可确认的 Token 数";
+"dsh.overview.usage-unavailable" = "用量暂时不可用";

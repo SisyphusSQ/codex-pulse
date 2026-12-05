@@ -65,36 +65,33 @@ func TestDSHTitleMigrationPreservesV36FactsAndChecksum(t *testing.T) {
 		t.Fatal("v36 checksum changed")
 	}
 	database, r := seedDSHTitleV36(t)
-	before, err := r.DSHSnapshot(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
+	before := readLegacyDSHFacts(t, database)
 	runner := dshTitleUpgradeRunner(database)
 	report, err := runner.run(t.Context())
-	if err != nil || !equalInts(report.AppliedVersions, []int{37, 38, 39, 40, 41}) {
+	if err != nil || !equalInts(report.AppliedVersions, []int{37, 38, 39, 40, 41, 42}) {
 		t.Fatal("title migration failed", report, err)
 	}
-	after, err := r.DSHSnapshot(t.Context())
-	if err != nil || !reflect.DeepEqual(before, after) {
-		t.Fatal("migration lost indexed facts", err)
+	if !reflect.DeepEqual(before, readLegacyDSHFacts(t, database)) {
+		t.Fatal("migration lost indexed facts")
 	}
 	if err := r.EnsureApplicationSchema(t.Context()); err != nil {
 		t.Fatal("migration not idempotent", err)
 	}
-	before.Sessions[0].DisplayTitle = strings.Repeat("名", 512)
-	before.Sessions[0].TitleSource = "dsh_title_event"
-	if err := r.ReplaceDSHSnapshot(t.Context(), before); err != nil {
+	after, err := r.DSHSnapshot(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	after.Sessions[0].DisplayTitle = strings.Repeat("名", 512)
+	after.Sessions[0].TitleSource = "dsh_title_event"
+	if err := r.ReplaceDSHSnapshot(t.Context(), after); err != nil {
 		t.Fatal("widened title contract unavailable", err)
 	}
 	assertMigrationVersionAndHistory(t, database, applicationSchemaVersion, applicationSchemaVersion)
 }
 
 func TestDSHTitleMigrationRollsBackLineageAndFacts(t *testing.T) {
-	database, r := seedDSHTitleV36(t)
-	before, err := r.DSHSnapshot(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
+	database, _ := seedDSHTitleV36(t)
+	before := readLegacyDSHFacts(t, database)
 	runner := dshTitleUpgradeRunner(database)
 	catalog := append([]migrationDefinition(nil), applicationMigrations...)
 	want := errors.New("injected title migration failure")
@@ -109,9 +106,8 @@ func TestDSHTitleMigrationRollsBackLineageAndFacts(t *testing.T) {
 	if _, err := runner.run(t.Context()); !errors.Is(err, want) {
 		t.Fatal("expected rollback", err)
 	}
-	after, err := r.DSHSnapshot(t.Context())
-	if err != nil || !reflect.DeepEqual(before, after) {
-		t.Fatal("rollback lost lineage or facts", err)
+	if !reflect.DeepEqual(before, readLegacyDSHFacts(t, database)) {
+		t.Fatal("rollback lost lineage or facts")
 	}
 	assertMigrationVersionAndHistory(t, database, 36, 36)
 	if _, err := dshTitleUpgradeRunner(database).run(t.Context()); err != nil {
@@ -129,9 +125,7 @@ func seedDSHTitleV36(t *testing.T) (*storesqlite.Store, *Repository) {
 		t.Fatal(err)
 	}
 	r := NewRepository(database)
-	if err := r.ReplaceDSHSnapshot(t.Context(), dshTitleSnapshot()); err != nil {
-		t.Fatal(err)
-	}
+	seedLegacyDSHFacts(t, database)
 	return database, r
 }
 
@@ -142,4 +136,45 @@ func dshTitleUpgradeRunner(database *storesqlite.Store) migrationRunner {
 		return "/tmp/dsh-title-test-backup.db", nil
 	}
 	return runner
+}
+
+// Seed and inspect the historical SQLite contract without using a repository
+// compiled for a newer schema.
+func seedLegacyDSHFacts(t *testing.T, db *storesqlite.Store) {
+	t.Helper()
+	err := db.Write(t.Context(), func(_ context.Context, tx *gorm.DB) error {
+		for _, sql := range []string{
+			`INSERT INTO agent_provider_snapshots VALUES ('dsh',1,2000)`,
+			`INSERT INTO dsh_sessions VALUES (1,'dsh','dsh-test',NULL,'未命名会话','fallback',hex(zeroblob(32)),'demo',1000,1500,NULL,1,1,0,'exact',2000)`,
+			`INSERT INTO dsh_session_lineage VALUES (1,'dsh.logs',hex(zeroblob(32)),hex(zeroblob(32)),2000)`,
+			`INSERT INTO dsh_usage_events VALUES ('usage','dsh-test',1500,NULL,'',0,0,0,1,NULL,NULL,10,20,0,0,0,30,NULL,'dsh_assistant_message',2000)`,
+			`INSERT INTO dsh_tool_events VALUES (hex(zeroblob(32)),'dsh-test',1500,'read_file','succeeded','dsh_updates',2000)`,
+		} {
+			if err := tx.Exec(sql).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+func readLegacyDSHFacts(t *testing.T, db *storesqlite.Store) map[string][]map[string]any {
+	t.Helper()
+	result := map[string][]map[string]any{}
+	err := db.ViewSnapshot(t.Context(), func(_ context.Context, tx *gorm.DB) error {
+		for _, table := range []string{"agent_provider_snapshots", "dsh_sessions", "dsh_session_lineage", "dsh_usage_events", "dsh_tool_events"} {
+			var rows []map[string]any
+			if err := tx.Table(table).Find(&rows).Error; err != nil {
+				return err
+			}
+			result[table] = rows
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return result
 }

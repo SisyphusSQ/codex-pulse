@@ -846,6 +846,12 @@
 "copy.count.client.other" = "%lld clients";
 "copy.count.model.one" = "%lld model";
 "copy.count.model.other" = "%lld models";
+"dsh.pricing.reference-notice" = "Estimates use the DeepSeek peak or off-peak rate, or the historical OpenAI Standard text rate, at request time. OpenCode Go’s deepseek-v4.1-flash uses DeepSeek Flash as its reference. Your provider determines the actual charge.";
+"dashboard.recorded_tokens" = "Recorded tokens";
+"dashboard.recorded_share" = "Share of recorded tokens by client";
+"dashboard.recorded_model_share" = "Share of recorded tokens by model";
+"dsh.missing_usage.one" = "%lld request missing usage";
+"dsh.missing_usage.other" = "%lld requests missing usage";
 "dashboard.coverage.known" = "%@ (%@ / %@)";
 "dashboard.coverage.clients" = "%@ / %@ covered";
 "dashboard.cost.partial_coverage" = "Partial estimate · %@";
@@ -1075,3 +1081,16 @@
 "Antigravity 参考价格" = "Antigravity Reference Pricing";
 "来自 Antigravity 公开 API 参考定价快照（按生效时间分段）。仅用于本地 API 等价估算，不代表 Google AI 订阅账单；未知模型保持未计价，不猜价。" = "From versioned Antigravity public API reference pricing (effective by time phase). Used only for local API-equivalent estimates, not Google AI billing; unknown models stay unpriced.";
 
+
+"dsh.overview.recorded-tokens" = "Recorded tokens";
+"dsh.overview.missing.unknown" = "Usage records are incomplete. The number of missing requests is unknown.";
+"dsh.overview.estimate" = "Estimated recorded usage cost";
+"dsh.overview.reported-cost" = "Reported cost";
+"dsh.overview.price-coverage" = "Priced %@ · Unpriced %@";
+"dsh.overview.flash-reference" = "Includes usage valued at DeepSeek Flash list prices";
+"dsh.overview.no-estimate" = "Missing a model price or request details needed for pricing";
+"dsh.overview.no-recorded-total" = "No confirmed token count";
+"dsh.overview.usage-unavailable" = "Usage unavailable";
+"DSH 概览" = "DSH overview";
+"最近会话" = "Recent sessions";
+"%@ · 按最近活动排序" = "%@ · Sorted by recent activity";

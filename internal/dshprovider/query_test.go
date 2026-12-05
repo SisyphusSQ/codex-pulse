@@ -29,9 +29,9 @@ func TestDSHUnknownFactsPropagateToActivityAndTotals(t *testing.T) {
 	event.TotalKnown, event.CacheReadKnown, event.CacheWriteKnown = true, true, true
 	event.TotalTokens = 30
 	totals, _ = totalsForUsageEvents([]store.DSHUsageEvent{event})
-	markMissingUsage(&totals, []store.DSHSession{{CoverageState: "partial"}})
-	if totals.TotalTokens.Value != nil || totals.OutputTokens.Value != nil {
-		t.Fatal("a request with no usage was omitted from the aggregate")
+	applyRequestGaps(&totals, requestGaps{count: 1}, 1)
+	if *totals.TotalTokens.Value != 30 || *totals.MissingUsageRequestCount != 1 || *totals.TurnCount.Value != 2 {
+		t.Fatal("recorded usage or missing request count was lost")
 	}
 }
 
@@ -156,11 +156,86 @@ func TestDSHCodexPricingMetadataMixedModelsAndUnknownRetry(t *testing.T) {
 	snap.Sessions[0].RequestCount = 3
 	service.cache.Seed(snap)
 	usage, err = service.UsageCost(t.Context(), request)
-	if err != nil || usage.Totals.EstimatedUSDMicros.Value != nil || len(usage.PricingVersions) != 2 || *usage.Totals.UnpricedTurnCount.Value != 1 {
-		t.Fatal("unknown retry fabricated a complete cost", usage, err)
+	if err != nil || len(usage.PricingVersions) != 2 || len(usage.Trend) != 1 {
+		t.Fatal("partial usage lost pricing evidence", usage, err)
+	}
+	for _, subtotal := range []usagecost.UsageTotals{usage.Totals, usage.Trend[0].Totals} {
+		if subtotal.EstimatedUSDMicros.Value == nil || *subtotal.EstimatedUSDMicros.Value != 2230+136 ||
+			*subtotal.PricedTurnCount.Value != 2 || *subtotal.UnpricedTurnCount.Value != 1 {
+			t.Fatal("partial estimate must include only priced events and preserve its coverage", subtotal)
+		}
+	}
+	snap.UsageEvents, snap.Sessions[0].RequestCount = []store.DSHUsageEvent{unknown}, 1
+	service.cache.Seed(snap)
+	usage, err = service.UsageCost(t.Context(), request)
+	if err != nil || usage.Totals.EstimatedUSDMicros.Value != nil || *usage.Totals.UnpricedTurnCount.Value != 1 {
+		t.Fatal("unpriced range presented a cost", usage, err)
 	}
 	codex.CacheWriteKnown = false
 	if _, _, ok := priceEvent(codex); ok {
 		t.Fatal("missing cache bucket invented")
+	}
+}
+
+func TestDSHRecordedUsageIncludesOnlyGapsInsideRange(t *testing.T) {
+	day := int64(24 * time.Hour / time.Millisecond)
+	service, err := NewDisabledQueryService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	service.disabled = false
+	service.cache.SetDisabled(false)
+	service.cache.SetRefreshing("local", true)
+	now := time.Date(2026, 10, 6, 0, 0, 0, 0, time.UTC).UnixMilli()
+	session := store.DSHSession{ExternalSessionID: "a", ProjectKey: "work", ProjectDisplayName: "work", CreatedAtMS: now, LastActivityAtMS: now + 2*day, RequestCount: 5, CoverageState: "partial", MissingUsageAtMS: []int64{now + 100, now + day, now + 2*day}}
+	first := store.DSHUsageEvent{ExternalSessionID: "a", OccurredAtMS: now, StartedAtMS: &now, TotalTokens: 30, InputTokens: 20, OutputTokens: 10, TotalKnown: true, CacheReadKnown: true, CacheWriteKnown: true, ModelProvider: "deepseek-account", ModelKey: new("deepseek-flash")}
+	partial := first
+	partial.TotalKnown = false
+	partial.OccurredAtMS++
+	snap := store.DSHSnapshot{Sessions: []store.DSHSession{session}, UsageEvents: []store.DSHUsageEvent{first, partial}}
+	query := func(start, end int64) usagecost.UsageCostResponse {
+		t.Helper()
+		service.cache.Seed(snap)
+		response, err := service.UsageCost(t.Context(), usagecost.UsageCostRequest{ExactRange: &basequery.UTCTimeRange{StartAtMS: start, EndAtMS: end, TimeZone: "UTC"}, Granularity: usagecost.TrendDay, IncludeActivityDistribution: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return response
+	}
+	got := query(now, now+day)
+	if got.Meta.Status != basequery.ResponsePartial || *got.Totals.TotalTokens.Value != 30 || *got.Totals.MissingUsageRequestCount != 2 || *got.Totals.TurnCount.Value != 3 || *got.Totals.PricedTurnCount.Value != 2 || *got.Totals.UnpricedTurnCount.Value != 1 {
+		t.Fatalf("mixed usage totals = %+v", got.Totals)
+	}
+	if len(got.Models) != 1 || len(got.Trend) != 1 || *got.Models[0].Totals.TotalTokens.Value != 30 || *got.Trend[0].Totals.TotalTokens.Value != 30 || *got.ActivityDistribution.Timeline[0].Metrics.TotalTokens.Value != 30 {
+		t.Fatal("observed subtotal lost from model or timeline")
+	}
+	dayOne := &basequery.UTCTimeRange{StartAtMS: now, EndAtMS: now + day, TimeZone: "UTC"}
+	projects, err := service.ListProjects(t.Context(), basequery.Request{ExactTimeRange: dayOne})
+	if err != nil || len(projects.Items) != 1 {
+		t.Fatalf("cross-day project missing: %+v %v", projects.Items, err)
+	}
+	detail, err := service.ProjectDetail(t.Context(), usagecost.ProjectDetailRequest{DimensionKey: "work", ExactRange: dayOne})
+	if err != nil || len(detail.Sessions) != 1 {
+		t.Fatalf("cross-day project details missing: %+v %v", detail.Sessions, err)
+	}
+	for _, totals := range []usagecost.UsageTotals{projects.Items[0].Totals, projects.PageTotals, projects.MatchedTotals, detail.Item.Totals, detail.Sessions[0].Totals} {
+		if *totals.TotalTokens.Value != 30 || *totals.MissingUsageRequestCount != 2 || *totals.TurnCount.Value != 3 {
+			t.Fatalf("project double-counted or omitted gaps: %+v", totals)
+		}
+	}
+	missingOnly := query(now+day, now+2*day).Totals
+	if *missingOnly.MissingUsageRequestCount != 1 || *missingOnly.TurnCount.Value != 1 || missingOnly.TotalTokens.Value != nil || missingOnly.EstimatedUSDMicros.Value != nil {
+		t.Fatalf("gap-only range = %+v", missingOnly)
+	}
+	snap.Sessions[0].MissingUsageAtMS = nil // Previously indexed without per-request timestamps.
+	if narrow := query(now, now+day).Totals; narrow.MissingUsageRequestCount != nil || narrow.TurnCount.Value != nil || *narrow.TotalTokens.Value != 30 {
+		t.Fatalf("undated historic gap attributed to a day: %+v", narrow)
+	}
+	if entire := query(now, now+3*day).Totals; *entire.MissingUsageRequestCount != 4 || *entire.TurnCount.Value != 5 {
+		t.Fatalf("historical full-session range = %+v", entire)
+	}
+	snap = store.DSHSnapshot{Sources: []store.CursorSourceStatus{{SourceKey: SourceUpdates, State: "unavailable", CoverageState: "unknown"}}}
+	if unreadable := query(now, now+day).Totals; unreadable.MissingUsageRequestCount != nil || unreadable.TotalTokens.Value != nil {
+		t.Fatal("unreadable source reported zero")
 	}
 }

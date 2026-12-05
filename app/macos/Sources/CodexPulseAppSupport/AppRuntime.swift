@@ -1727,7 +1727,7 @@ public actor AppRuntime {
                 }
             }()
             async let invocationUsageResult = captureOverviewSection {
-				guard provider.supportsInvocationStatistics else {
+				guard provider.showsOverviewInvocationStatistics else {
 					return unavailableInvocationUsage(
 						for: content.invocationUsage,
 						provider: provider
@@ -1743,19 +1743,10 @@ public actor AppRuntime {
 				return try await client.usageCost(
 					todayContent.usage, retryPolicy: .transportDefault)
 			}
-			async let todayInvocationResult = captureOverviewSection {
-				guard (provider == .cursor || provider == .dsh), provider.supportsInvocationStatistics else {
-					return unavailableInvocationUsage(
-						for: todayContent.invocationUsage, provider: provider)
-				}
-				return try await client.invocationUsage(
-					todayContent.invocationUsage, retryPolicy: .transportDefault)
-			}
             let sectionResults = await (
                 quotaPaceResult,
                 usageResult, sessionResult, projectResult, weeklyProjectResult,
                 weeklyUsageResult, healthResult, tokenActivityResult, invocationUsageResult)
-			let cursorTodayResults = await (todayUsageResult, todayInvocationResult)
 			let mandatoryNotices = [
 				provider == .codex ? quotaResult.notice : nil,
                 sectionResults.1.notice,
@@ -1824,20 +1815,11 @@ public actor AppRuntime {
                 )
             }
 			let todayUsageResponse: Codexpulse_Core_V1_UsageCostResponse
-			switch cursorTodayResults.0 {
+			switch await todayUsageResult {
 			case .value(let response): todayUsageResponse = response
 			case .failure:
 				todayUsageResponse = unavailableUsage(
 					for: todayContent.usage,
-					provider: provider
-				)
-			}
-			let todayInvocationResponse: Codexpulse_Core_V1_InvocationUsageResponse
-			switch cursorTodayResults.1 {
-			case .value(let response): todayInvocationResponse = response
-			case .failure:
-				todayInvocationResponse = unavailableInvocationUsage(
-					for: todayContent.invocationUsage,
 					provider: provider
 				)
 			}
@@ -1860,7 +1842,7 @@ public actor AppRuntime {
                 weeklyUsage: weeklyUsageResponse,
                 tokenActivityUsage: tokenActivityResponse,
                 invocationUsage: invocationUsageResponse,
-				todayInvocationUsage: todayInvocationResponse,
+				todayInvocationUsage: unavailableInvocationUsage(for: todayContent.invocationUsage, provider: provider),
                 weeklyProjects: weeklyProjectResponse,
                 weeklyProjectRange: weeklyProjectRange,
                 additionalNotices: notices

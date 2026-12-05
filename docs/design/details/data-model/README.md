@@ -453,13 +453,13 @@ eligible app_runtime_samples
 
 任何清理都不能删除 Codex 原始 JSONL，Tracker 本来也不拥有这些文件。完整 fixture、取消、rollback、close/reopen 与 Pure Go验证入口见 [`docs/test/store-integration.md`](../../../test/store-integration.md)。
 
-### DSH 本地事实（v36 / v37）
+### DSH 本地事实（v36 / v37 / v42）
 
 DSH 使用独立的 `dsh_sessions`、`dsh_session_lineage`、`dsh_usage_events`、`dsh_tool_events` STRICT 表，Provider registry 扩展到四个客户端，历史 migration checksum 不变。Session 身份由 header ID 派生 hash；项目只保留 hash 和 basename。Usage 保留未缓存输入、缓存读/写、输出及各可选计数的 presence，reasoning 为输出子集；请求起止时间可空。吞吐量只保存现有安全胶囊，日志正文、工具参数/结果和凭据均不落库。
 
 v37 保留 v36 checksum，在事务中保留会话 ID、lineage、usage 与工具事实并扩展标题约束：最多 512 个 Unicode 字符，来源新增 `dsh_title_event`，取最新官方 `session/title`（包括继承 seed 中的标题）。无标题仍使用 fallback。
 
-同一 canonical 文件摘要、标题和来源均不变时只更新来源健康；成功解析的会话事务替换，未读到或失败的文件不删除已索引历史。标题比对确保升级解析器后补齐已有日志的名称，而不会重复计量。来源失败与会话缺失 usage 保持 partial/unknown。详细格式、峰谷 USD 计算及范围见 [DSH](../providers/dsh.md)。
+v42 增加 `dsh_missing_usage_requests`，保存会话内缺少 usage 的请求在缺失记录中的序号与发生时间，用于按日期范围统计。相同源文件在下次成功扫描时可补齐旧索引；重复扫描复用相同事实。无法重新扫描的旧会话仅在整个会话落入范围时按会话请求数与用量记录数的差值计算，跨界时保留未知。会话事实与缺失记录在同一事务替换，未读到或解析失败的文件保留已索引历史。详见 [DSH](../providers/dsh.md)。
 
 ### Antigravity (AGY) 本地事实（v40）
 
