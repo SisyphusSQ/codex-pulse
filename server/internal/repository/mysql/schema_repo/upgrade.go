@@ -35,7 +35,8 @@ func (s *Schema) upgrade(ctx context.Context) error {
 	v8 := map[string]string{"mysql": "abee32ac651477051dd6354bfcae89075e8a091057965c4a70f6f460fdc61a8f", "sqlite": "f2ed58099b1ebca810f87244ece40540c9eb04895fa892863d8ec6f43a5f3bdd"}
 	v9 := map[string]string{"mysql": "05979cf59bcaf6c905e1d20b83e7b438163fa1b5d4b3696218477f374e377aab", "sqlite": "a79125d7ad241f8b4a09a73d65a5c897e50155c4f6f7f9ec9b7c484a14a59a4a"}
 	v10 := map[string]string{"mysql": "2c267679ea270287ed691a9315e6921e33d8011a2da8c14f2fff35c7257b464f", "sqlite": "ca49f8facf10578de111d673cce9149d3f95bfbbbed84b2846e69d22f9651148"}
-	prior := map[int64]map[string]string{1: legacy, 2: v2, 3: v3, 4: v4, 5: v5, 6: v6, 7: v7, 8: v8, 9: v9, 10: v10}
+	v11 := map[string]string{"mysql": "5463aa3ced4fee4ae72e1c495fcf40be3e6bbc8833dd1bc0722fca5780e1e152", "sqlite": "f7606bcfdac976c0a2b7bffee1e55cb81d91b672220119ee3c90e162a6638b3a"}
+	prior := map[int64]map[string]string{1: legacy, 2: v2, 3: v3, 4: v4, 5: v5, 6: v6, 7: v7, 8: v8, 9: v9, 10: v10, 11: v11}
 	driver := db.Dialector.Name()
 	expected := prior[marker.Version][driver]
 	knownV6CRLF := marker.Version == 6 && driver == "mysql" && marker.Checksum == "7f4c7f80de583a8e268c527cf5d3e6404b25edbe723345838607097bf17812d7"
@@ -47,34 +48,40 @@ func (s *Schema) upgrade(ctx context.Context) error {
 		return err
 	}
 	prepare := func(ctx context.Context) error {
-		for _, ddl := range statements {
-			if strings.HasPrefix(ddl, "CREATE INDEX idx_") {
-				continue
+		if driver == "mysql" {
+			if err := s.mysqlStructure(ctx, statements, marker.Version); err != nil {
+				return err
 			}
-			if strings.HasPrefix(ddl, "CREATE TABLE IF NOT EXISTS pulse_machine_usage_sources ") {
-				if err := s.engine.DB(ctx).Exec(ddl).Error; err != nil {
-					return fmt.Errorf("create machine usage sources: %w", err)
+		} else if marker.Version < 11 {
+			for _, ddl := range statements {
+				if strings.HasPrefix(ddl, "CREATE INDEX idx_") {
+					continue
 				}
-				continue
-			}
-			if strings.HasPrefix(ddl, "CREATE TABLE IF NOT EXISTS pulse_retired_versions ") || strings.HasPrefix(ddl, "CREATE INDEX IF NOT EXISTS idx_retired_versions_") {
-				if err := s.engine.DB(ctx).Exec(ddl).Error; err != nil {
-					return fmt.Errorf("create retired versions: %w", err)
+				if strings.HasPrefix(ddl, "CREATE TABLE IF NOT EXISTS pulse_machine_usage_sources ") {
+					if err := s.engine.DB(ctx).Exec(ddl).Error; err != nil {
+						return fmt.Errorf("create machine usage sources: %w", err)
+					}
+					continue
 				}
-				continue
-			}
-			if strings.HasPrefix(ddl, "ALTER TABLE ") {
-				if err := s.execAlter(ctx, ddl); err != nil {
-					return fmt.Errorf("alter center structure: %w", err)
+				if strings.HasPrefix(ddl, "CREATE TABLE IF NOT EXISTS pulse_retired_versions ") || strings.HasPrefix(ddl, "CREATE INDEX IF NOT EXISTS idx_retired_versions_") {
+					if err := s.engine.DB(ctx).Exec(ddl).Error; err != nil {
+						return fmt.Errorf("create retired versions: %w", err)
+					}
+					continue
 				}
-				continue
-			}
-			if marker.Version >= 8 {
-				continue
-			}
-			if strings.Contains(ddl, "pulse_paid_credits ") || strings.Contains(ddl, "idx_paid_credits_") || strings.Contains(ddl, "idx_publication_jobs_ready ") || strings.Contains(ddl, "idx_payload_parts_age ") || strings.Contains(ddl, "pulse_payload_owners ") || strings.Contains(ddl, "idx_payload_owners_key ") || strings.Contains(ddl, "idx_usage_versions_time ") || strings.Contains(ddl, "pulse_publication_jobs ") || strings.Contains(ddl, "pulse_session_publications ") || strings.Contains(ddl, "pulse_payload_parts ") || strings.Contains(ddl, "pulse_usage_versions ") || strings.HasPrefix(ddl, "CREATE TABLE IF NOT EXISTS pulse_account_token_") || strings.HasPrefix(ddl, "CREATE INDEX IF NOT EXISTS idx_account_tokens_") || strings.HasPrefix(ddl, "CREATE TABLE IF NOT EXISTS pulse_account_settings ") || strings.HasPrefix(ddl, "CREATE TABLE IF NOT EXISTS pulse_snapshot_chunks ") || strings.HasPrefix(ddl, "CREATE TABLE IF NOT EXISTS pulse_device_sync ") || strings.HasPrefix(ddl, "CREATE TABLE IF NOT EXISTS pulse_retired_observations ") || strings.HasPrefix(ddl, "CREATE TABLE IF NOT EXISTS pulse_session_capsules ") || strings.HasPrefix(ddl, "CREATE INDEX IF NOT EXISTS idx_capsules_session ") {
-				if err := s.engine.DB(ctx).Exec(ddl).Error; err != nil {
-					return fmt.Errorf("upgrade center structure: %w", err)
+				if strings.HasPrefix(ddl, "ALTER TABLE ") {
+					if err := s.execAlter(ctx, ddl); err != nil {
+						return fmt.Errorf("alter center structure: %w", err)
+					}
+					continue
+				}
+				if marker.Version >= 8 {
+					continue
+				}
+				if strings.Contains(ddl, "pulse_paid_credits ") || strings.Contains(ddl, "idx_paid_credits_") || strings.Contains(ddl, "idx_publication_jobs_ready ") || strings.Contains(ddl, "idx_payload_parts_age ") || strings.Contains(ddl, "pulse_payload_owners ") || strings.Contains(ddl, "idx_payload_owners_key ") || strings.Contains(ddl, "idx_usage_versions_time ") || strings.Contains(ddl, "pulse_publication_jobs ") || strings.Contains(ddl, "pulse_session_publications ") || strings.Contains(ddl, "pulse_payload_parts ") || strings.Contains(ddl, "pulse_usage_versions ") || strings.HasPrefix(ddl, "CREATE TABLE IF NOT EXISTS pulse_account_token_") || strings.HasPrefix(ddl, "CREATE INDEX IF NOT EXISTS idx_account_tokens_") || strings.HasPrefix(ddl, "CREATE TABLE IF NOT EXISTS pulse_account_settings ") || strings.HasPrefix(ddl, "CREATE TABLE IF NOT EXISTS pulse_snapshot_chunks ") || strings.HasPrefix(ddl, "CREATE TABLE IF NOT EXISTS pulse_device_sync ") || strings.HasPrefix(ddl, "CREATE TABLE IF NOT EXISTS pulse_retired_observations ") || strings.HasPrefix(ddl, "CREATE TABLE IF NOT EXISTS pulse_session_capsules ") || strings.HasPrefix(ddl, "CREATE INDEX IF NOT EXISTS idx_capsules_session ") {
+					if err := s.engine.DB(ctx).Exec(ddl).Error; err != nil {
+						return fmt.Errorf("upgrade center structure: %w", err)
+					}
 				}
 			}
 		}

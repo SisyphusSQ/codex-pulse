@@ -42,3 +42,14 @@ func TestDeploymentExamplesValidateWithoutConnecting(t *testing.T) {
 		}
 	}
 }
+
+func TestMySQLRejectsOtherConnectionCharsets(t *testing.T) {
+	cfg, err := Load("../deploy/https-mysql.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Database.Charset = "ascii"
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("MySQL connection accepted ascii")
+	}
+}

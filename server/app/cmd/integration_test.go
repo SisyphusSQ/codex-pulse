@@ -69,6 +69,26 @@ func TestIsolatedComponents(t *testing.T) {
 
 	if deps.DB != nil {
 		tested = true
+		if cfg.Database.Driver == "mysql" {
+			t.Run("connection collation", func(t *testing.T) {
+				pool, err := deps.DB.DB(ctx).DB()
+				if err != nil {
+					t.Fatal(err)
+				}
+				pool.SetMaxIdleConns(0)
+				defer pool.SetMaxIdleConns(cfg.Database.MaxIdleConns)
+				for range 2 {
+					var client, connection, results, collation string
+					err := pool.QueryRowContext(ctx, "SELECT @@character_set_client, @@character_set_connection, @@character_set_results, @@collation_connection").Scan(&client, &connection, &results, &collation)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if client != "utf8mb4" || connection != "utf8mb4" || results != "utf8mb4" || collation != "utf8mb4_unicode_ci" {
+						t.Fatalf("session character settings = %q, %q, %q, %q", client, connection, results, collation)
+					}
+				}
+			})
+		}
 		if err := deps.DB.DB(ctx).Exec("CREATE TABLE " + name + " (id BIGINT PRIMARY KEY)").Error; err != nil {
 			t.Fatal(err)
 		}

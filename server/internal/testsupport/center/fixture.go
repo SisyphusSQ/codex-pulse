@@ -3,6 +3,8 @@ package center
 
 import (
 	"context"
+	"errors"
+	"os"
 	"path/filepath"
 	"runtime"
 	"testing"
@@ -30,6 +32,15 @@ func Engine(t *testing.T) *gormv2.Engine {
 		t.Fatal(err)
 	}
 	cfg.Database.Path = filepath.Join(t.TempDir(), "private", "center.sqlite")
+	engine := configuredEngine(t, cfg)
+	if err := schema_repo.NewSchema(engine).Init(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	return engine
+}
+
+func configuredEngine(t *testing.T, cfg config.Config) *gormv2.Engine {
+	t.Helper()
 	var engine *gormv2.Engine
 	app := fx.New(fx.NopLogger, fx.Supply(cfg), fx.Provide(gormv2.New), fx.Populate(&engine))
 	if err := app.Start(t.Context()); err != nil {
@@ -40,10 +51,37 @@ func Engine(t *testing.T) *gormv2.Engine {
 			t.Error(err)
 		}
 	})
-	if err := schema_repo.NewSchema(engine).Init(t.Context()); err != nil {
+	return engine
+}
+
+// RollbackFixture 在临时 SQLite 或显式指定且已初始化的隔离库中验证，夹具随事务回滚。
+func RollbackFixture(t *testing.T, run func(context.Context, *gormv2.Engine)) {
+	t.Helper()
+	var engine *gormv2.Engine
+	if os.Getenv("APP_TEST_INTEGRATION") == "1" {
+		path := os.Getenv("APP_TEST_CONFIG")
+		if !filepath.IsAbs(path) {
+			t.Fatal("APP_TEST_CONFIG must be an absolute isolated config path")
+		}
+		cfg, err := config.Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		engine = configuredEngine(t, cfg)
+		if err := schema_repo.NewSchema(engine).Check(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		engine = Engine(t)
+	}
+	rollback := errors.New("rollback test fixture")
+	err := engine.Transaction(t.Context(), func(ctx context.Context) error {
+		run(ctx, engine)
+		return rollback
+	})
+	if !errors.Is(err, rollback) {
 		t.Fatal(err)
 	}
-	return engine
 }
 
 type Access interface {

@@ -51,9 +51,12 @@ func (s *Schema) Check(ctx context.Context) error {
 
 func (s *Schema) checkColumns(ctx context.Context) error {
 	db := s.engine.DB(ctx)
-	_, _, tables, err := schema.Definition(db.Dialector.Name())
+	statements, _, tables, err := schema.Definition(db.Dialector.Name())
 	if err != nil {
 		return err
+	}
+	if db.Dialector.Name() == "mysql" {
+		return s.mysqlStructure(ctx, statements, schema.Version)
 	}
 	for table, expected := range tables {
 		if err := ctx.Err(); err != nil {
@@ -98,23 +101,47 @@ func (s *Schema) init(ctx context.Context) error {
 			return err
 		}
 	}
-	statements, checksum, _, err := schema.Definition(db.Dialector.Name())
+	statements, checksum, tables, err := schema.Definition(db.Dialector.Name())
 	if err != nil {
 		return err
 	}
 	initialize := func(ctx context.Context) error {
-		for _, statement := range statements {
-			if strings.HasPrefix(statement, "CREATE INDEX idx_") {
+		// 建空库中断可能留下空表；已有事实而无标记时，无法确定应执行哪些历史回填。
+		db := s.engine.DB(ctx)
+		existing, err := db.Migrator().GetTables()
+		if err != nil {
+			return fmt.Errorf("inspect unmarked tables: %w", err)
+		}
+		for _, table := range existing {
+			if _, known := tables[table]; !known && table != "pulse_usage" {
 				continue
 			}
-			if strings.HasPrefix(statement, "ALTER TABLE ") {
-				if err := s.execAlter(ctx, statement); err != nil {
+			var populated bool
+			if err := db.Raw("SELECT EXISTS (SELECT 1 FROM " + table + ")").Row().Scan(&populated); err != nil {
+				return fmt.Errorf("inspect unmarked table %s: %w", table, err)
+			}
+			if populated {
+				return fmt.Errorf("%w: nonempty table %s without schema marker", ErrSchemaIncompatible, table)
+			}
+		}
+		if db.Dialector.Name() == "mysql" {
+			if err := s.mysqlStructure(ctx, statements, 0); err != nil {
+				return err
+			}
+		} else {
+			for _, statement := range statements {
+				if strings.HasPrefix(statement, "CREATE INDEX idx_") {
+					continue
+				}
+				if strings.HasPrefix(statement, "ALTER TABLE ") {
+					if err := s.execAlter(ctx, statement); err != nil {
+						return fmt.Errorf("initialize center structure: %w", err)
+					}
+					continue
+				}
+				if err := s.engine.DB(ctx).Exec(statement).Error; err != nil {
 					return fmt.Errorf("initialize center structure: %w", err)
 				}
-				continue
-			}
-			if err := s.engine.DB(ctx).Exec(statement).Error; err != nil {
-				return fmt.Errorf("initialize center structure: %w", err)
 			}
 		}
 		if err := s.queryIndexes(ctx, 0); err != nil {

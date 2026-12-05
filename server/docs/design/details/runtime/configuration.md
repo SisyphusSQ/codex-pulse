@@ -12,7 +12,8 @@ Viper 严格解码，未知字段拒绝启动。环境变量以 `APP_` 开头，
 | server.maxBodyBytes | 当前上报请求上限 8 MiB；配对/管理请求另限 4 KiB，超预算明确拒绝 |
 | server.quotaMaintenance | 默认 false；备份后开启，中心启动与每小时精简额度至四个已观测周期，保留最后有效值；不是请求触发接口 |
 | database.enabled | 中心 HTTP 与 db CLI 要求数据库开启 |
-| database.migrationTimeout | 启动自动迁移整体预算，默认 2 分钟，可用 APP_DATABASE_MIGRATIONTIMEOUT 覆盖；普通请求仍由 contextTimeout 控制 |
+| database.migrationTimeout | 启动迁移及 `db init`、`db upgrade` 的整体预算，默认 2 分钟，可用 APP_DATABASE_MIGRATIONTIMEOUT 覆盖 |
+| database.charset | MySQL 连接固定使用 utf8mb4。驱动在每条新连接上设置 utf8mb4_unicode_ci，标识列使用 DDL 声明的 utf8mb4_bin |
 | database.driver / path | sqlite 开发 dialect；父目录 0700、文件 0600，独立于本机库 |
 | database.host / username / password / database | mysql 配置；秘密通过受保护环境或配置提供，仓库样例为空 |
 | database.tls | mysql 明确 true 或 false；true 校验证书，false 只用于已确认私有数据库链路，不自动降级 |

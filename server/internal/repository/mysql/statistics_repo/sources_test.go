@@ -8,14 +8,68 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"uuid"
 
 	"gorm.io/gorm"
 
+	gormv2 "github.com/SisyphusSQ/codex-pulse/server/internal/lib/gorm"
 	reporting_do "github.com/SisyphusSQ/codex-pulse/server/internal/models/do/mysql/reporting_do"
 	statistics_dto "github.com/SisyphusSQ/codex-pulse/server/internal/models/dto/statistics_dto"
 	reporting_repo "github.com/SisyphusSQ/codex-pulse/server/internal/repository/mysql/reporting_repo"
 	centerfixture "github.com/SisyphusSQ/codex-pulse/server/internal/testsupport/center"
 )
+
+func TestSourceCollation(t *testing.T) {
+	centerfixture.RollbackFixture(t, func(ctx context.Context, engine *gormv2.Engine) {
+		reporting, stats := reporting_repo.NewReporting(engine), NewStatistics(engine)
+		session := uuid.New().String()
+		if err := engine.DB(ctx).Create(&reporting_do.Session{ID: session, Provider: "dsh"}).Error; err != nil {
+			t.Fatal(err)
+		}
+		inline := `{"complete":true,"deleted":false}`
+		multipart := `{"complete":true,"deleted":false,"title":"` + strings.Repeat("界", 100000) + `"}`
+		manifest, err := reporting.StagePayload(ctx, multipart, true, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		inlineID, multipartID := uuid.New().String(), uuid.New().String()
+		for id, payload := range map[string]string{inlineID: inline, multipartID: manifest} {
+			if err := reporting.SaveSource(ctx, reporting_do.SessionSource{ID: id, SessionKey: session, Payload: payload}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// 胶囊中的 false 要覆盖分片清单的 true；内联来源从 JSON 回退。
+		if err := engine.DB(ctx).Create(&reporting_do.SessionCapsule{Kind: "source", ID: multipartID, SessionKey: session, Deleted: true}).Error; err != nil {
+			t.Fatal(err)
+		}
+		q := statistics_dto.StatisticsQuery{SessionKey: session}
+		var seen int
+		err = stats.StreamSourceMetadata(ctx, q, func(row statistics_dto.SourceMetadata) error {
+			if row.Complete != (row.ID == inlineID) || row.Deleted != (row.ID == multipartID) {
+				t.Fatalf("unexpected capsule/JSON result: %+v", row)
+			}
+			seen++
+			return nil
+		})
+		if err != nil || seen != 2 {
+			t.Fatalf("source metadata rows=%d: %v", seen, err)
+		}
+		want := map[string]string{inlineID: inline, multipartID: multipart}
+		// 无设备、项目和会话过滤的来源流会使用宽范围 JOIN 提示。
+		err = stats.StreamSources(ctx, statistics_dto.StatisticsQuery{Provider: "dsh"}, func(row reporting_do.SessionSource) error {
+			if row.SessionKey == session {
+				if row.Payload != want[row.ID] {
+					t.Fatal("source payload did not round-trip")
+				}
+				delete(want, row.ID)
+			}
+			return nil
+		})
+		if err != nil || len(want) != 0 {
+			t.Fatalf("missing sources=%d: %v", len(want), err)
+		}
+	})
+}
 
 func TestSourceJoinPreservesMembershipAndClientFilters(t *testing.T) {
 	engine := centerfixture.Engine(t)

@@ -78,6 +78,7 @@ func New(lifecycle fx.Lifecycle, c config.Config) (*Engine, error) {
 				d.ClientFoundRows = true
 				d.Loc = location
 				d.Params = map[string]string{"charset": conf.Charset}
+				d.Collation = "utf8mb4_unicode_ci"
 				d.Timeout = c.ContextTimeout
 				// 请求仍由各自 context 限时；连接不能用普通请求预算截断启动 DDL/迁移锁等待。
 				d.ReadTimeout = max(c.ContextTimeout, c.Database.MigrationTimeout)

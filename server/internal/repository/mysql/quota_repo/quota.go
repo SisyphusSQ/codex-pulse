@@ -39,7 +39,8 @@ func (r *Quota) quotaWindowsQuery(ctx context.Context, q quota_dto.Query) *gorm.
 		return db
 	}
 	return db.Where("account_key IS NOT NULL").Where(`provider <> 'codex' OR (limit_id = 'codex' AND EXISTS (
- SELECT 1 FROM pulse_accounts a WHERE a.id = account_key AND a.provider = 'codex' AND (
+ SELECT 1 FROM pulse_accounts a WHERE a.id = account_key AND a.provider = 'codex'
+ AND LENGTH(a.plan) = LENGTH(RTRIM(a.plan)) AND (
  (LOWER(a.plan) IN ('pro','prolite','pro5x','pro20x') AND window_minutes = 10080) OR
  (LOWER(a.plan) = 'plus' AND window_minutes IN (300,10080)))))`)
 }

@@ -10,12 +10,16 @@ import (
 	access_do "github.com/SisyphusSQ/codex-pulse/server/internal/models/do/mysql/access_do"
 	reporting_do "github.com/SisyphusSQ/codex-pulse/server/internal/models/do/mysql/reporting_do"
 	quota_dto "github.com/SisyphusSQ/codex-pulse/server/internal/models/dto/quota_dto"
+	reporting_repo "github.com/SisyphusSQ/codex-pulse/server/internal/repository/mysql/reporting_repo"
 	"github.com/SisyphusSQ/codex-pulse/server/utils"
 )
 
 func (r *Quota) Windows(ctx context.Context, q quota_dto.Query) (out []quota_dto.WindowScope, err error) {
 	db := r.quotaWindowsQuery(ctx, q).Model(&reporting_do.QuotaObservation{})
-	err = db.Select("provider,account_key,CASE WHEN account_key IS NULL THEN client_id ELSE '' END AS client_id,CASE WHEN account_key IS NULL THEN local_scope ELSE '' END AS local_scope,limit_id,window_kind,window_minutes").Distinct().Limit(4097).Scan(&out).Error
+	// 已绑定窗口跨设备合并；未绑定窗口用长度保留作用域的尾空格。
+	err = db.Select(`provider,account_key,CASE WHEN account_key IS NULL THEN client_id ELSE '' END AS client_id,
+CASE WHEN account_key IS NULL THEN local_scope ELSE '' END AS local_scope,
+CASE WHEN account_key IS NULL THEN LENGTH(local_scope) ELSE 0 END AS scope_length,limit_id,window_kind,window_minutes`).Distinct().Limit(4097).Scan(&out).Error
 	if len(out) > 4096 {
 		return nil, utils.ErrRequestBudget
 	}
@@ -27,7 +31,7 @@ func (r *Quota) windowQuery(ctx context.Context, q quota_dto.Query, w quota_dto.
 	if w.AccountKey != nil {
 		db = db.Where("account_key = ?", *w.AccountKey)
 	} else {
-		db = db.Where("account_key IS NULL AND client_id = ? AND local_scope = ?", w.ClientID, w.LocalScope)
+		db = reporting_repo.WithLocalScope(db.Where("account_key IS NULL AND client_id = ?", w.ClientID), w.LocalScope)
 	}
 	if w.WindowMinutes != nil {
 		db = db.Where("window_minutes = ?", *w.WindowMinutes)
@@ -50,7 +54,7 @@ func (r *Quota) BatchHeaders(ctx context.Context, q quota_dto.Query, nowMS, cloc
 
 func (r *Quota) headersFrom(ctx context.Context, scopeQuery *gorm.DB, windowPrefix string, nowMS, clockSkewMS int64) (out []reporting_do.QuotaObservation, err error) {
 	// 不让未来时间或无效 reset 排挤最后有效值；零值与正用量的首末保留锚点转变。
-	partition := windowPrefix + "client_id,local_scope,source,history_origin,validity,resets_at_ms,CASE WHEN used_percent > 0 THEN 1 ELSE 0 END,CASE WHEN observed_at_ms <= ? AND resets_at_ms > observed_at_ms AND resets_at_ms-observed_at_ms <= window_minutes*60000+? THEN 1 ELSE 0 END"
+	partition := windowPrefix + "client_id,local_scope,LENGTH(local_scope),source,history_origin,validity,resets_at_ms,CASE WHEN used_percent > 0 THEN 1 ELSE 0 END,CASE WHEN observed_at_ms <= ? AND resets_at_ms > observed_at_ms AND resets_at_ms-observed_at_ms <= window_minutes*60000+? THEN 1 ELSE 0 END"
 	window := fmt.Sprintf("PARTITION BY %s ORDER BY observed_at_ms,id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING", partition)
 	selectSQL := fmt.Sprintf("id,ROW_NUMBER() OVER (%s) AS first_rank,COUNT(*) OVER (%s) AS group_count", window, window)
 	base := scopeQuery.Select(selectSQL, nowMS+clockSkewMS, clockSkewMS, nowMS+clockSkewMS, clockSkewMS)

@@ -224,6 +224,9 @@ func (c Config) Validate() error {
 				return fmt.Errorf("sqlite requires database.path")
 			}
 		case "mysql":
+			if c.Database.Charset != "" && !strings.EqualFold(c.Database.Charset, "utf8mb4") {
+				return fmt.Errorf("mysql database.charset must be utf8mb4")
+			}
 			if c.Database.Host == "" || c.Database.User == "" || c.Database.Database == "" || c.Database.Port <= 0 || c.Database.Port > 65535 {
 				return fmt.Errorf("mysql requires connection settings")
 			}

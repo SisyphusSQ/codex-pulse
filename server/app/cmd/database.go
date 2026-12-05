@@ -19,7 +19,14 @@ func databaseCommand() *cobra.Command {
 	command := &cobra.Command{Use: "db", Short: "显式初始化或检查中心结构"}
 	for _, action := range []string{"init", "check", "upgrade"} {
 		command.AddCommand(&cobra.Command{Use: action, RunE: func(cmd *cobra.Command, _ []string) error {
-			return withDatabase(cmd.Context(), func(ctx context.Context, engine *gormv2.Engine) error {
+			cfg, err := config.Load(configure)
+			if err != nil {
+				return err
+			}
+			if action == "init" || action == "upgrade" {
+				cfg.ContextTimeout = cfg.Database.MigrationTimeout
+			}
+			return withConfiguredDatabase(cmd.Context(), cfg, func(ctx context.Context, engine *gormv2.Engine) error {
 				s := schema_repo.NewSchema(engine)
 				var err error
 				if action == "init" {

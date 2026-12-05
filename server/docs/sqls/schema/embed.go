@@ -11,9 +11,9 @@ import (
 )
 
 // Version 只在已交付结构发生有意升级时递增。
-const Version int64 = 11
+const Version int64 = 12
 
-//go:embed center_mysql.sql center_sqlite.sql v3_mysql.sql v3_sqlite.sql v4_mysql.sql v4_sqlite.sql v5_mysql.sql v5_sqlite.sql v6_mysql.sql v6_sqlite.sql v7_mysql.sql v7_sqlite.sql v8_mysql.sql v8_sqlite.sql v10_mysql.sql v10_sqlite.sql v11_mysql.sql v11_sqlite.sql
+//go:embed *_mysql.sql *_sqlite.sql
 var files embed.FS
 
 //go:embed v9_usage_cutover.sql
@@ -30,57 +30,81 @@ func UsageCutoverStatements() []string {
 	return statements
 }
 
-// Definition 返回受控 dialect 的 SQL、摘要以及从 SQL 提取的表字段清单。
+// Definition 返回受控 dialect 的建库 SQL、摘要与字段清单。
 func Definition(driver string) ([]string, string, map[string][]string, error) {
-	if driver != "mysql" && driver != "sqlite" {
+	var content []byte
+	var err error
+	switch driver {
+	case "mysql":
+		content, err = files.ReadFile("v12_mysql.sql")
+	case "sqlite":
+		content, err = legacyContent(driver, 11)
+	default:
 		return nil, "", nil, fmt.Errorf("unsupported schema driver")
 	}
+	if err != nil {
+		return nil, "", nil, err
+	}
+	statements, columns := parseDefinition(content)
+	delete(columns, "pulse_usage")
+	statements = slices.DeleteFunc(statements, func(statement string) bool {
+		return strings.HasPrefix(statement, "CREATE TABLE IF NOT EXISTS pulse_usage (") ||
+			strings.HasPrefix(statement, "CREATE UNIQUE INDEX IF NOT EXISTS unq_usage_position ON pulse_usage ") ||
+			strings.HasPrefix(statement, "CREATE INDEX IF NOT EXISTS idx_usage_time ON pulse_usage ")
+	})
+	if driver == "mysql" {
+		retained, err := files.ReadFile("v12_retained_usage_mysql.sql")
+		if err != nil {
+			return nil, "", nil, err
+		}
+		content = append(content, retained...)
+	}
+	sum := sha256.Sum256(append(content, usageCutover...))
+	return statements, hex.EncodeToString(sum[:]), columns, nil
+}
+
+// PreviousMySQLColumns 返回已登记旧版本应存在的表、列；旧 SQL 仅用于识别，不在目标库执行。
+func PreviousMySQLColumns(version int64) (map[string][]string, error) {
+	content, err := legacyContent("mysql", version)
+	if err != nil {
+		return nil, err
+	}
+	_, columns := parseDefinition(content)
+	if version == 1 {
+		delete(columns, "pulse_account_settings")
+	}
+	return columns, nil
+}
+
+// RetainedMySQLUsage 返回仅在已有库中保留的旧用量表的目标定义。
+func RetainedMySQLUsage() (string, error) {
+	content, err := files.ReadFile("v12_retained_usage_mysql.sql")
+	if err != nil {
+		return "", err
+	}
+	statements, _ := parseDefinition(content)
+	return statements[0], nil
+}
+
+func legacyContent(driver string, version int64) ([]byte, error) {
 	content, err := files.ReadFile("center_" + driver + ".sql")
 	if err != nil {
-		return nil, "", nil, err
+		return nil, err
 	}
-	addition, err := files.ReadFile("v3_" + driver + ".sql")
-	if err != nil {
-		return nil, "", nil, err
+	for _, step := range []int64{3, 4, 5, 6, 7, 8, 10, 11} {
+		if step > version {
+			break
+		}
+		addition, err := files.ReadFile(fmt.Sprintf("v%d_%s.sql", step, driver))
+		if err != nil {
+			return nil, err
+		}
+		content = append(content, addition...)
 	}
-	content = append(content, addition...)
-	addition, err = files.ReadFile("v4_" + driver + ".sql")
-	if err != nil {
-		return nil, "", nil, err
-	}
-	content = append(content, addition...)
-	addition, err = files.ReadFile("v5_" + driver + ".sql")
-	if err != nil {
-		return nil, "", nil, err
-	}
-	content = append(content, addition...)
-	addition, err = files.ReadFile("v6_" + driver + ".sql")
-	if err != nil {
-		return nil, "", nil, err
-	}
-	content = append(content, addition...)
-	addition, err = files.ReadFile("v7_" + driver + ".sql")
-	if err != nil {
-		return nil, "", nil, err
-	}
-	content = append(content, addition...)
-	addition, err = files.ReadFile("v8_" + driver + ".sql")
-	if err != nil {
-		return nil, "", nil, err
-	}
-	content = append(content, addition...)
-	addition, err = files.ReadFile("v10_" + driver + ".sql")
-	if err != nil {
-		return nil, "", nil, err
-	}
-	content = append(content, addition...)
-	addition, err = files.ReadFile("v11_" + driver + ".sql")
-	if err != nil {
-		return nil, "", nil, err
-	}
-	content = append(content, addition...)
+	return content, nil
+}
 
-	sum := sha256.Sum256(append(content, usageCutover...))
+func parseDefinition(content []byte) ([]string, map[string][]string) {
 	var lines []string
 	columns := make(map[string][]string)
 	table := ""
@@ -110,18 +134,11 @@ func Definition(driver string) ([]string, string, map[string][]string, error) {
 		}
 	}
 	var statements []string
-	delete(columns, "pulse_usage")
 	for statement := range strings.SplitSeq(strings.Join(lines, "\n"), ";") {
 		statement = strings.TrimSpace(statement)
-		// 已发布的旧 SQL 字节保留。新库只初始化当前用量结构。
-		if strings.HasPrefix(statement, "CREATE TABLE IF NOT EXISTS pulse_usage (") ||
-			strings.HasPrefix(statement, "CREATE UNIQUE INDEX IF NOT EXISTS unq_usage_position ON pulse_usage ") ||
-			strings.HasPrefix(statement, "CREATE INDEX IF NOT EXISTS idx_usage_time ON pulse_usage ") {
-			continue
-		}
 		if statement != "" {
 			statements = append(statements, statement)
 		}
 	}
-	return statements, hex.EncodeToString(sum[:]), columns, nil
+	return statements, columns
 }

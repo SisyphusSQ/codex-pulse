@@ -16,6 +16,7 @@ import (
 	"github.com/SisyphusSQ/codex-pulse/server/config"
 	"github.com/SisyphusSQ/codex-pulse/server/docs/sqls/schema"
 	gormv2 "github.com/SisyphusSQ/codex-pulse/server/internal/lib/gorm"
+	"github.com/SisyphusSQ/codex-pulse/server/internal/models/do/mysql/schema_do"
 	"github.com/SisyphusSQ/codex-pulse/server/internal/models/dto/schema_dto"
 	"github.com/SisyphusSQ/codex-pulse/server/internal/repository/mysql/schema_repo"
 	"github.com/SisyphusSQ/codex-pulse/server/vars"
@@ -102,7 +103,7 @@ func restoreSQLite(ctx context.Context, cfg config.Config, directory string) err
 		return err
 	}
 	var manifest schema_dto.BackupManifest
-	if len(content) > 4096 || json.Unmarshal(content, &manifest) != nil || manifest.Format != 1 || manifest.Driver != "sqlite" || manifest.Schema != schema.Version {
+	if len(content) > 4096 || json.Unmarshal(content, &manifest) != nil || manifest.Format != 1 || manifest.Driver != "sqlite" || manifest.Schema < 11 || manifest.Schema > schema.Version {
 		return fmt.Errorf("incompatible backup manifest")
 	}
 	source := filepath.Join(directory, "center.sqlite")
@@ -151,6 +152,18 @@ func restoreSQLite(ctx context.Context, cfg config.Config, directory string) err
 	cfg.Database.Path = stagePath
 	if err = withConfiguredDatabase(ctx, cfg, func(ctx context.Context, e *gormv2.Engine) error {
 		s := schema_repo.NewSchema(e)
+		if manifest.Schema < schema.Version {
+			var marker schema_do.SchemaVersion
+			if err := e.DB(ctx).Take(&marker, 1).Error; err != nil {
+				return err
+			}
+			if marker.Version != manifest.Schema {
+				return fmt.Errorf("backup manifest and database schema versions differ")
+			}
+			if err := s.Upgrade(ctx); err != nil {
+				return err
+			}
+		}
 		if err := s.Integrity(ctx); err != nil {
 			return err
 		}

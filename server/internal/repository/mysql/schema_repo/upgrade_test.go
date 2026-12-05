@@ -369,3 +369,32 @@ func TestV10UpgradeAddsV11ColumnsIndexesRetiredTableAndBackfillsAllProviders(t *
 		t.Fatalf("machine usage backfill mismatch: %+v", rows)
 	}
 }
+
+func TestSQLiteV11UpgradesOnlyMarkerAndRejectsMissingStructure(t *testing.T) {
+	s, engine, _ := openTestDatabase(t, filepath.Join(t.TempDir(), "private", "center.sqlite"))
+	ctx := t.Context()
+	if err := s.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	db := engine.DB(ctx)
+	const oldSum = "f7606bcfdac976c0a2b7bffee1e55cb81d91b672220119ee3c90e162a6638b3a"
+	if err := db.Exec("UPDATE pulse_schema SET version=11,checksum=?", oldSum).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var marker schema_do.SchemaVersion
+	if err := db.Take(&marker).Error; err != nil || marker.Version != 12 || marker.Checksum != oldSum {
+		t.Fatal(marker, err)
+	}
+	if err := db.Exec("UPDATE pulse_schema SET version=11").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec("DROP TABLE pulse_retired_versions").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Migrate(ctx); !errors.Is(err, ErrSchemaIncompatible) {
+		t.Fatal("v11 drift accepted", err)
+	}
+}
