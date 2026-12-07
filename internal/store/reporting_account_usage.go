@@ -25,7 +25,7 @@ func (r *Repository) ReportingAccountRanges(ctx context.Context, start, now int6
 			WHERE s.source_type = 'app_server_rate_limits' AND s.scope_key = q.account_scope
 				AND c.state = 'completed' AND c.binding_generation > 0 AND q.account_scope <> 'default'
 				AND q.source = 'app_server' AND q.validity = 'accepted'
-				AND q.limit_id = 'codex' AND q.window_minutes = 10080
+				AND q.limit_id = 'codex' AND q.window_minutes > 0
 				AND q.first_observed_at_ms = q.last_observed_at_ms
 				AND q.first_observed_at_ms BETWEEN c.started_at_ms AND c.expires_at_ms
 				AND q.first_observed_at_ms BETWEEN ? AND ?

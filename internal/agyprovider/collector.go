@@ -28,6 +28,7 @@ import (
 )
 
 var errLineTooLong = errors.New("agy transcript line exceeds bound")
+var errUninitializedSummaryDB = errors.New("agy summary database is not initialized")
 
 const (
 	maxAnnotationBytes     = 1 << 20
@@ -370,7 +371,9 @@ func (c *Collector) collect(ctx context.Context, atMS int64) (store.AGYSnapshot,
 			liveSummaries[sumDBPath] = struct{}{}
 			summaryDBFound++
 			recs, parents, readErr := c.readSummaryDB(ctx, sumDBPath, product, sig)
-			if readErr != nil {
+			if errors.Is(readErr, errUninitializedSummaryDB) {
+				summaryDBFound--
+			} else if readErr != nil {
 				summaryDBFailed++
 				if cached, ok := c.summaryCache[sumDBPath]; ok {
 					recs, parents = cached.rows, cached.parents
@@ -954,6 +957,13 @@ func (c *Collector) readSummaryDB(
 
 	cols := platformfs.TableColumns(ctx, tx, "conversation_summaries")
 	if !cols["conversation_id"] {
+		var tables int
+		if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'").Scan(&tables); err != nil {
+			return nil, nil, err
+		}
+		if tables == 0 {
+			return nil, nil, errUninitializedSummaryDB
+		}
 		return nil, nil, ErrCollector
 	}
 
@@ -985,7 +995,7 @@ func (c *Collector) readSummaryDB(
 			ptrs[i] = &vals[i]
 		}
 		if err := rows.Scan(ptrs...); err != nil {
-			continue
+			return nil, nil, err
 		}
 		cid := strings.ToLower(strings.TrimSpace(asString(vals[0])))
 		if cid == "" {
@@ -1066,6 +1076,9 @@ func (c *Collector) readSummaryDB(
 		records[cid] = rec
 	}
 
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
 	parents := make(map[string]string)
 	if pCols := platformfs.TableColumns(ctx, tx, "conversation_parents"); pCols["conversation_id"] && pCols["parent_id"] {
 		if pRows, err := tx.QueryContext(ctx, "SELECT conversation_id, parent_id FROM conversation_parents"); err == nil {

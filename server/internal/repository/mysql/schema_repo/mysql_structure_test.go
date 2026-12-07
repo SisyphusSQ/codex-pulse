@@ -20,7 +20,7 @@ func TestV12MySQLBootstrapPreservesV11ColumnsAndUsesTwoCollations(t *testing.T) 
 		t.Fatal(err)
 	}
 	delete(prior, "pulse_usage")
-	if len(current) != len(prior) {
+	if len(current) != len(prior)+1 {
 		t.Fatalf("got %d tables, expected %d", len(current), len(prior))
 	}
 	counts := make(map[string]int)
@@ -29,6 +29,9 @@ func TestV12MySQLBootstrapPreservesV11ColumnsAndUsesTwoCollations(t *testing.T) 
 			continue
 		}
 		table := mysqlDefinition(ddl)
+		if table.name == "pulse_capacity_evidence" {
+			continue
+		}
 		if !slices.Equal(slices.Sorted(slices.Values(current[table.name])), slices.Sorted(slices.Values(prior[table.name]))) {
 			t.Fatalf("lost or added columns in %s", table.name)
 		}

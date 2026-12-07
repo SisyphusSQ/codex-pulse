@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -63,14 +64,8 @@ func TestZstdSnapshotLogicalOffsetsCloseAndIdentity(t *testing.T) {
 	}
 }
 
-func TestZstdSnapshotRejectsCorruptionBudgetsAndCancellation(t *testing.T) {
+func TestZstdSnapshotRejectsCorruptionAndCancellation(t *testing.T) {
 	physical, reader := compressedFixture(t, bytes.Repeat([]byte("x"), 4096))
-	if _, _, err := reader.openZstdSnapshot(t.Context(), physical, physical.Fingerprint.SizeBytes-1, 8192); !errors.Is(err, ErrInvalidCompressedSource) {
-		t.Fatal("compressed budget ignored", err)
-	}
-	if _, _, err := reader.openZstdSnapshot(t.Context(), physical, 8192, 1024); !errors.Is(err, ErrInvalidCompressedSource) {
-		t.Fatal("decoded budget ignored", err)
-	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	if _, _, err := reader.OpenZstdSnapshot(ctx, physical); !errors.Is(err, context.Canceled) {
@@ -93,5 +88,71 @@ func TestZstdSnapshotRejectsCorruptionBudgetsAndCancellation(t *testing.T) {
 	}
 	if _, _, err := reader.OpenZstdSnapshot(t.Context(), physical); !errors.Is(err, ErrInvalidCompressedSource) {
 		t.Fatal("truncated frame accepted", err)
+	}
+}
+
+func TestZstdSnapshotStreamsLargeArchiveWithBoundedReplay(t *testing.T) {
+	physical, reader := compressedFixture(t, nil)
+	file, err := os.Create(physical.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoder, err := zstd.NewWriter(file, zstd.WithEncoderConcurrency(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	chunk := bytes.Repeat([]byte("x"), 1<<20)
+	for range 257 {
+		if _, err := encoder.Write(chunk); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := encoder.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	discoverer, err := NewDiscoverer(reader.home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	physical, err = discoverer.Inspect(t.Context(), physical.Path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader.chunkBytes = 1 << 20
+	view, logical, err := reader.OpenZstdSnapshot(t.Context(), physical)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer view.Close()
+	if logical.Fingerprint.SizeBytes != 257<<20 {
+		t.Fatal("logical size", logical.Fingerprint.SizeBytes)
+	}
+	var offset int64
+	for offset < logical.Fingerprint.SizeBytes {
+		result, err := view.ReadLimited(t.Context(), logical, offset, 8<<20, func(b []byte, _ bool) error {
+			if !bytes.Equal(b, chunk[:len(b)]) {
+				return io.ErrUnexpectedEOF
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result.Offset <= offset {
+			t.Fatal("no progress")
+		}
+		offset = result.Offset
+		if offset < logical.Fingerprint.SizeBytes {
+			offset--
+		} // 未完行会回退，不能每批从归档开头重解码。
+		if len(view.decoded.data) > 9<<20 {
+			t.Fatal("retained more than current batch")
+		}
+	}
+	if view.decoded.input.bytes > 3*physical.Fingerprint.SizeBytes {
+		t.Fatal("sequential batches replayed entire archive")
 	}
 }

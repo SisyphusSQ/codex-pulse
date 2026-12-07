@@ -52,6 +52,15 @@ type LSUserStatus struct {
 	TierName           string
 	TierID             string
 	ClientModelConfigs []LSClientModelConfig
+	GroupedModels      map[string]LSGroupedModel
+}
+
+// LSGroupedModel 是来源明确列出的模型与 thinking 档位关系。
+type LSGroupedModel struct {
+	DisplayName             string `json:"displayName"`
+	SupportedThinkingLevels []struct {
+		ThinkingSuffix string `json:"thinkingSuffix"`
+	} `json:"supportedThinkingLevels"`
 }
 
 func (s LSUserStatus) AccountIdentity() string {
@@ -160,6 +169,9 @@ func (c *LSClient) FetchAccountAndQuota(ctx context.Context, forceRefresh bool) 
 	if len(status.ClientModelConfigs) == 0 {
 		status.ClientModelConfigs = before.ClientModelConfigs
 	}
+	if len(status.GroupedModels) == 0 {
+		status.GroupedModels = before.GroupedModels
+	}
 	return LSSandwichResult{
 		Status:       status,
 		QuotaSummary: summary,
@@ -192,7 +204,8 @@ func (c *LSClient) getUserStatus(ctx context.Context, forceDiscover bool) (LSUse
 				Name string `json:"name"`
 			} `json:"userTier"`
 			CascadeModelConfigData *struct {
-				ClientModelConfigs []LSClientModelConfig `json:"clientModelConfigs"`
+				ClientModelConfigs []LSClientModelConfig     `json:"clientModelConfigs"`
+				GroupedModels      map[string]LSGroupedModel `json:"groupedModels"`
 			} `json:"cascadeModelConfigData"`
 		} `json:"userStatus"`
 	}
@@ -209,8 +222,10 @@ func (c *LSClient) getUserStatus(ctx context.Context, forceDiscover bool) (LSUse
 		tierID = strings.TrimSpace(us.UserTier.ID)
 	}
 	var configs []LSClientModelConfig
+	var grouped map[string]LSGroupedModel
 	if us.CascadeModelConfigData != nil {
 		configs = us.CascadeModelConfigData.ClientModelConfigs
+		grouped = us.CascadeModelConfigData.GroupedModels
 	}
 	return LSUserStatus{
 		Email:              strings.TrimSpace(us.Email),
@@ -219,6 +234,7 @@ func (c *LSClient) getUserStatus(ctx context.Context, forceDiscover bool) (LSUse
 		TierName:           strings.TrimSpace(tierName),
 		TierID:             tierID,
 		ClientModelConfigs: configs,
+		GroupedModels:      grouped,
 	}, nil
 }
 

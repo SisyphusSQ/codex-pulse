@@ -7,136 +7,228 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 
 	"github.com/klauspost/compress/zstd"
 )
 
-const (
-	// MaxCompressedRolloutBytes 限制单个压缩输入，避免预载正文无界增长。
-	MaxCompressedRolloutBytes = 64 << 20
-	// MaxDecodedRolloutBytes 限制解压输出和 decoder 内存。
-	MaxDecodedRolloutBytes = 256 << 20
-)
+// MaxZstdWindowBytes 限制 decoder 工作窗口，不限制归档总长度。
+const MaxZstdWindowBytes = 256 << 20
 
-// ErrInvalidCompressedSource 表示损坏、截断或超过解压预算的来源。
-var ErrInvalidCompressedSource = errors.New("invalid or oversized compressed rollout")
+// ErrInvalidCompressedSource 表示损坏、截断或窗口超过内存预算的来源。
+var ErrInvalidCompressedSource = errors.New("invalid compressed rollout")
 
-// decodedSnapshot 仅在一次扫描调用内持有正文，Close 立即清除；物理指纹仍由原 reader 校验。
 type decodedSnapshot struct {
-	data              []byte
+	data              []byte // 仅保留上一批，供未完成 JSONL 行回退重读。
+	base              int64
 	physical, logical Snapshot
 	reader            *SnapshotReader
-	readBytes         int64
+	file              *os.File
+	decoder           *zstd.Decoder
+	input             *contextDecoder
+	closeFile         func()
+	accountedBytes    int64
 }
 
-// OpenZstdSnapshot 完整验证压缩流，提供逻辑 JSONL 字节视图，不创建磁盘副本。
-// 返回的 reader 必须 Close，且只能由当前扫描 owner 使用。
+// OpenZstdSnapshot 流式验证完整归档，再从头提供逻辑 JSONL 字节视图。
+// 两遍解码换取有界内存和发布前完整性，不创建磁盘正文副本；调用者必须 Close。
 func (reader *SnapshotReader) OpenZstdSnapshot(ctx context.Context, physical Snapshot) (*SnapshotReader, Snapshot, error) {
-	return reader.openZstdSnapshot(ctx, physical, MaxCompressedRolloutBytes, MaxDecodedRolloutBytes)
-}
-
-func (reader *SnapshotReader) openZstdSnapshot(ctx context.Context, physical Snapshot, encodedLimit, decodedLimit int64) (*SnapshotReader, Snapshot, error) {
-	if physical.Fingerprint.SizeBytes > encodedLimit {
-		return nil, Snapshot{}, ErrInvalidCompressedSource
+	if _, err := reader.Read(ctx, physical, physical.Fingerprint.SizeBytes, func([]byte, bool) error { return nil }); err != nil {
+		return nil, Snapshot{}, err
 	}
-	var encoded bytes.Buffer
-	defer func() { clear(encoded.Bytes()) }()
-	read, err := reader.read(ctx, physical, 0, nil, false, func(chunk []byte, _ bool) error {
-		_, err := encoded.Write(chunk)
-		return err
-	})
+	root, err := openConfirmedSnapshotRoot(reader.home)
 	if err != nil {
 		return nil, Snapshot{}, err
 	}
-	decoder, err := zstd.NewReader(bytes.NewReader(encoded.Bytes()), zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(uint64(decodedLimit)), zstd.WithDecoderLowmem(true))
+	if !samePersistentRootIdentity(root.Identity(), reader.rootIdentity) {
+		_ = root.Close()
+		return nil, Snapshot{}, ErrHomeChanged
+	}
+	relative, err := filepath.Rel(reader.home, physical.Path)
+	if err != nil {
+		_ = root.Close()
+		return nil, Snapshot{}, ErrUnsafeSource
+	}
+	file, closeFile, err := openSnapshotFile(root, relative)
+	if err != nil {
+		_ = root.Close()
+		return nil, Snapshot{}, classifySourceOpenError(err)
+	}
+	closeSource := func() { closeFile(); _ = root.Close() }
+	input := &contextDecoder{ctx: ctx, reader: io.NewSectionReader(file, 0, physical.Fingerprint.SizeBytes)}
+	decoder, err := zstd.NewReader(input, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(MaxZstdWindowBytes), zstd.WithDecoderLowmem(true))
+	if err != nil {
+		closeSource()
+		return nil, Snapshot{}, errors.Join(ErrInvalidCompressedSource, err)
+	}
+	v := &decodedSnapshot{physical: physical, reader: reader, file: file, decoder: decoder, input: input, closeFile: closeSource}
+	view := *reader
+	view.decoded = v
+	success := false
+	defer func() {
+		if !success {
+			view.Close()
+		}
+	}()
+	if _, err := view.verifyDecodedSource(ctx); err != nil {
+		return nil, Snapshot{}, err
+	}
+	prefix, err := io.ReadAll(io.LimitReader(decoder, PrefixLimitBytes))
+	defer clear(prefix)
 	if err != nil {
 		return nil, Snapshot{}, errors.Join(ErrInvalidCompressedSource, err)
 	}
-	defer decoder.Close()
-	data, err := io.ReadAll(io.LimitReader(contextDecoder{ctx, decoder}, decodedLimit+1))
-	if err != nil || int64(len(data)) > decodedLimit {
-		clear(data)
-		if ctx.Err() != nil {
-			return nil, Snapshot{}, ctx.Err()
-		}
+	size, err := io.Copy(io.Discard, decoder)
+	if err != nil {
 		return nil, Snapshot{}, errors.Join(ErrInvalidCompressedSource, err)
 	}
+	if _, err := view.verifyDecodedSource(ctx); err != nil {
+		return nil, Snapshot{}, err
+	}
 	logical := physical
-	n := min(len(data), int(PrefixLimitBytes))
-	sum := sha256.Sum256(data[:n])
-	logical.Fingerprint = buildFingerprint(physical.Fingerprint.DeviceID, physical.Fingerprint.Inode, int64(len(data)), physical.Fingerprint.MTimeNS, int64(n), hex.EncodeToString(sum[:]))
+	sum := sha256.Sum256(prefix)
+	logical.Fingerprint = buildFingerprint(physical.Fingerprint.DeviceID, physical.Fingerprint.Inode, size+int64(len(prefix)), physical.Fingerprint.MTimeNS, int64(len(prefix)), hex.EncodeToString(sum[:]))
 	logical.Comparison = nil
-	view := *reader
-	view.decoded = &decodedSnapshot{data: data, physical: physical, logical: logical, reader: reader, readBytes: read.BytesRead}
+	v.logical = logical
+	input.reader = io.NewSectionReader(file, 0, physical.Fingerprint.SizeBytes)
+	if err := decoder.Reset(input); err != nil {
+		return nil, Snapshot{}, errors.Join(ErrInvalidCompressedSource, err)
+	}
+	success = true
 	return &view, logical, nil
 }
 
 type contextDecoder struct {
 	ctx    context.Context
 	reader io.Reader
+	bytes  int64
 }
 
-func (reader contextDecoder) Read(p []byte) (int, error) {
+func (reader *contextDecoder) Read(p []byte) (int, error) {
 	if err := reader.ctx.Err(); err != nil {
 		return 0, err
 	}
-	return reader.reader.Read(p)
+	n, err := reader.reader.Read(p)
+	reader.bytes += int64(n)
+	return n, err
 }
 
-// Close 清除解压视图的临时正文；普通 reader 不持有文件或正文。
+// Close 关闭解压视图及其来源文件，清除上一批正文。
 func (reader *SnapshotReader) Close() {
-	if reader != nil && reader.decoded != nil {
-		clear(reader.decoded.data)
-		reader.decoded.data = nil
+	if reader != nil && reader.decoded != nil && reader.decoded.decoder != nil {
+		v := reader.decoded
+		v.decoder.Close()
+		v.decoder = nil
+		v.closeFile()
+		clear(v.data)
+		v.data = nil
 	}
 }
 
-// Decoded 表示该 reader 已完整验证过压缩流，须按有界完整快照发布。
+// Decoded 表示该 reader 已完整验证过压缩流，须按完整快照原子发布。
 func (reader *SnapshotReader) Decoded() bool { return reader != nil && reader.decoded != nil }
 
-func (reader *SnapshotReader) readDecoded(ctx context.Context, snapshot Snapshot, start int64, budget *int64, consume func([]byte, bool) error) (SnapshotReadResult, error) {
+func (reader *SnapshotReader) verifyDecodedSource(ctx context.Context) (int64, error) {
 	v := reader.decoded
-	result := SnapshotReadResult{Offset: start}
-	if snapshot.Path != v.logical.Path || snapshot.Fingerprint != v.logical.Fingerprint || start < 0 || start > int64(len(v.data)) || int64(len(v.data)) != snapshot.Fingerprint.SizeBytes {
+	proof, err := v.reader.read(ctx, v.physical, v.physical.Fingerprint.SizeBytes, nil, false, func([]byte, bool) error { return nil })
+	if err != nil {
+		return proof.BytesRead, err
+	}
+	stat, err := snapshotFileStat(v.file)
+	if err == nil && !snapshotMatchesStat(v.physical, stat) {
+		err = ErrChangedDuringScan
+	}
+	return proof.BytesRead, err
+}
+
+func (reader *SnapshotReader) readDecoded(ctx context.Context, snapshot Snapshot, start int64, budget *int64, consume func([]byte, bool) error) (result SnapshotReadResult, err error) {
+	v := reader.decoded
+	result.Offset = start
+	if v.decoder == nil || snapshot.Path != v.logical.Path || snapshot.Fingerprint != v.logical.Fingerprint || start < 0 || start > snapshot.Fingerprint.SizeBytes {
 		return result, ErrInvalidSnapshot
 	}
-	proof, err := v.reader.read(ctx, v.physical, v.physical.Fingerprint.SizeBytes, nil, false, func([]byte, bool) error { return nil })
-	result.BytesRead = proof.BytesRead + v.readBytes
-	v.readBytes = 0
+	result.BytesRead, err = reader.verifyDecodedSource(ctx)
 	if err != nil {
 		return result, err
 	}
-	end := int64(len(v.data))
-	if budget != nil {
-		end = min(end, start+*budget)
+	defer func() {
+		result.BytesRead += v.input.bytes - v.accountedBytes
+		v.accountedBytes = v.input.bytes
+	}()
+	if start < v.base || start > v.base+int64(len(v.data)) {
+		v.input.reader = io.NewSectionReader(v.file, 0, v.physical.Fingerprint.SizeBytes)
+		if err := v.decoder.Reset(v.input); err != nil {
+			return result, err
+		}
+		if _, err := io.CopyN(io.Discard, contextReader(ctx, v.decoder), start); err != nil {
+			return result, err
+		}
+		clear(v.data)
+		v.data = nil
+		v.base = start
+	} else {
+		tail := bytes.Clone(v.data[start-v.base:])
+		clear(v.data)
+		v.data, v.base = tail, start
 	}
-	var stopped error
-	for offset := start; offset < end; {
+	end := snapshot.Fingerprint.SizeBytes
+	if budget != nil {
+		end = start + min(*budget, end-start)
+	}
+	buffer := make([]byte, reader.chunkBytes)
+	defer clear(buffer)
+	for result.Offset < end {
 		if err := ctx.Err(); err != nil {
 			return result, err
 		}
-		next := min(end, offset+int64(reader.chunkBytes))
-		consumeErr := consume(v.data[offset:next], next == int64(len(v.data)))
-		result.Offset, result.ContentBytes = next, next-start
-		offset = next
-		if consumeErr != nil {
-			if !errors.Is(consumeErr, errSnapshotReadStopped) {
-				return result, consumeErr
+		next := min(end, result.Offset+int64(len(buffer)))
+		cachedEnd := v.base + int64(len(v.data))
+		if result.Offset >= cachedEnd {
+			chunk := buffer[:next-result.Offset]
+			if _, err := io.ReadFull(contextReader(ctx, v.decoder), chunk); err != nil {
+				return result, errors.Join(ErrInvalidCompressedSource, err)
 			}
-			stopped = consumeErr
+			v.data = append(v.data, chunk...)
+		} else {
+			next = min(next, cachedEnd)
+		}
+		chunk := v.data[result.Offset-v.base : next-v.base]
+		result.Offset, result.ContentBytes = next, next-start
+		if err = consume(chunk, next == snapshot.Fingerprint.SizeBytes); err != nil {
 			break
 		}
-	}
-	result.EOF = result.Offset == int64(len(v.data))
-	if start == int64(len(v.data)) {
-		if err := consume(nil, true); err != nil {
-			return result, err
+		// 与 JSONL 单行上限一致；普通顺序读取也不能保留整个解压正文。
+		replayBytes := int64(reader.chunkBytes)
+		if budget != nil {
+			replayBytes = min(*budget, (64<<20)+PrefixLimitBytes)
+		}
+		if int64(len(v.data)) > replayBytes {
+			drop := int64(len(v.data)) - replayBytes
+			copy(v.data, v.data[drop:])
+			clear(v.data[len(v.data)-int(drop):])
+			v.data = v.data[:len(v.data)-int(drop)]
+			v.base += drop
 		}
 	}
-	proof, err = v.reader.read(ctx, v.physical, v.physical.Fingerprint.SizeBytes, nil, false, func([]byte, bool) error { return nil })
-	result.BytesRead += proof.BytesRead
-	if err == nil && stopped != nil {
-		err = stopped
+	result.EOF = result.Offset == snapshot.Fingerprint.SizeBytes
+	if result.EOF && err == nil {
+		// 消费到逻辑末尾后仍须读取 frame 尾部，检查 checksum 和来源 EOF。
+		if n, tailErr := v.decoder.Read(buffer[:1]); n != 0 || !errors.Is(tailErr, io.EOF) {
+			return result, errors.Join(ErrInvalidCompressedSource, tailErr)
+		}
+		if start == result.Offset {
+			err = consume(nil, true)
+		}
+	}
+	proofBytes, proofErr := reader.verifyDecodedSource(ctx)
+	result.BytesRead += proofBytes
+	if proofErr != nil {
+		err = proofErr
 	}
 	return result, err
+}
+
+func contextReader(ctx context.Context, reader io.Reader) *contextDecoder {
+	return &contextDecoder{ctx: ctx, reader: reader}
 }

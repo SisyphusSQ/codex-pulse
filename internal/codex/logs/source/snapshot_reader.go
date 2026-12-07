@@ -84,7 +84,7 @@ func (reader *SnapshotReader) Read(
 }
 
 // ReadLimited 把prefix proof与正文读取都计入maxBytes；budget停止时不会发送伪EOF。
-// 解压视图已在 OpenZstdSnapshot 中完成有界物理读取；其 maxBytes 限制本次逻辑输出，
+// 解压视图已在 OpenZstdSnapshot 中流式验证完整归档；其 maxBytes 限制本次逻辑输出，
 // BytesRead 同时记录首次解码的物理开销，不能把压缩长度当作逻辑 EOF。
 func (reader *SnapshotReader) ReadLimited(
 	ctx context.Context,

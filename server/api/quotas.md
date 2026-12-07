@@ -1,5 +1,15 @@
 # 中心配额与周期 API
 
+## 剩余使用容量
+
+`GET /api/v1/quotas/capacity` 要求管理员会话，接受 `account_key`、`provider=codex|cursor|grok|agy`、`client_id`，不接受 `window_key`。没有 `account_key` 时须明确四平台之一，仅返回范围内的身份未确认候选；AGY 没有当前账号目录时为空，Cursor/Grok 为空。匿名/collector 沿用 401/403，非法参数 400，预算超限 413；查询不触发采集端刷新。
+
+响应 `data` 包含 `version`、`evaluated_at_ms`、`scope=center_observed_only`、`windows`、`constraints`。每个窗口绑定账号、池、真实起止、原始观测/评估时间、规则/价格版本、预算单位及完整样本证据，含默认 `recent` 和所有 `models` 情景。估算的 `tokens` / `api_micros` / `full_tokens` / `full_api_micros` 均为 `{value: 十进制字符串或null, reason}`，Token 与费用可以分别未知。`method` 为 `none|recent_calibration|official_rate|model_calibration|api_reference|confirmed_zero`。`constraints` 只在同一池、模型与费率条件的必要窗口间求连续可用最小值；必要窗口未知时不声称完整容量。
+
+账号、证明、原始观测、稳定事实和发布贡献共用只读快照。最多 1024 个有效范围证明、200000 条被检查事实、每窗口 100000 条观测、2048 个模型；超限拒绝，不截断训练。中心只接纳已完成发布且数量、ID 集合摘要完全一致的范围，未知分量不能以可计价小计替代。Cursor/Grok 保持空模型；AGY 仅保留当前目录中的模型及未知原因；API 目录不证明当前账号可使用。订阅百分比与独立购买 Credits 分开。
+
+Web `/quota` 在选中账号详情的最后，以默认折叠容器展示容量和购买 Credits 情景。各行互斥，不求和；API 等价费用不是余额或账单。完整性校验同时包含指定设备/Home 的已发布消费集合、账号归属和证明摘要；部分发布、迟到未齐、来源代次交叠或当前规则不匹配时保留未知。同一请求按池复用证据读取，原始观测超预算时返回 413，不截断后训练。见 [算法与来源](../../docs/design/details/quota/README.md#剩余使用容量too-769)、[验证](../../docs/test/quota-capacity.md)。
+
 `GET /api/v1/quotas` 只允许已授权管理浏览器。可选 `provider=codex|cursor|grok|dsh|agy`、`account_key=<中心账号键>`、`client_id=<采集客户端UUID>`；未知、重复或非法参数返回 400。collector Bearer 返回 403，匿名返回 401。
 
 响应为标准 envelope 的 `data`：`evaluated_at_ms`、规则版本、账号资料、`windows`、`credits` 和 `coverage=observed_only`。没有数据时数组为空，不造 0 或完整历史。
@@ -30,7 +40,7 @@
 
 ## 当前周期模型用量
 
-`GET /api/v1/quotas/model-usage` 要求管理员会话、`account_key` 和对应的活跃窗口 `window_key`，可带 `provider` 与 `client_id`。Codex 保持仅支持 `limit_id=codex` 的 7 天窗口；AGY 及其他具备已确认账号绑定的 Provider 支持其当前有效额度窗口（含 5h 与周窗口）。账号、设备筛选和窗口起止沿用摘要；找不到对应窗口返回 404。展开明细时查询，受同一账号周期 200,000 条事实预算约束。
+`GET /api/v1/quotas/model-usage` 要求管理员会话、`account_key` 和对应的活跃窗口 `window_key`，可带 `provider` 与 `client_id`。Codex 支持 `limit_id=codex` 的实际活跃窗口，短窗须有协商后的 v2 周期能力；AGY 及其他具备已确认账号绑定的 Provider 支持其当前有效额度窗口（含 5h 与周窗口）。账号、设备筛选和窗口起止沿用摘要；找不到对应窗口返回 404。展开明细时查询，受同一账号周期 200,000 条事实预算约束。
 
 同一只读快照返回 `evaluated_at_ms`、实际周期 `window_start_at_ms` / `resets_at_ms`、`recorded_tokens` 与 `models`。无有效周期或尚未上报账号用量时，总量为 NULL、明细为空。已有周期记录且没有事实时，总量为 `"0"`、明细为空；周期能力按 `(provider, account_key, window_duration)` 严格隔离，避免 5h 与周窗口互相误触发。
 
@@ -64,3 +74,13 @@ Pace 接受 window_key，当前与历史每周期最多 512 个真实显示点�
 
 - 账号身份仅使用 64 位 SHA-256 `account_scope` 摘要与非敏感标准化 `plan`（不含邮箱原文）；多机同账号观测按 `(provider, account_key, limit_id, window_kind, window_minutes)` 聚合仲裁，不相加设备百分比，同时保留各设备 `client_id` 证据供 `client_id` 筛选。
 - 复用共享 `ComputeQuotaWindow` 与 `ComputePaceWindow`，支持 `/api/v1/quotas`、`view=summary`/`evidence`、`/api/v1/quotas/accounts` 与 `/api/v1/quotas/pace`。
+
+### TOO-769 中心容量口径 v3
+
+`GET /api/v1/quotas/capacity?provider=codex&account_key=...` 仍要求管理员会话，并遵守 `client_id`、账号和 Home 来源边界。算法版本为 `quota-capacity-v3`，只返回 Codex 的 GPT-6 Astra 起目标型号及 AGY 当前账号模型；Cursor/Grok 无预测模型。历史计价目录不等于预测目录。
+
+`windows[].models[]` 的 `estimate.full_tokens` / `full_api_micros` 为主口径，`tokens` / `api_micros` 为当前剩余。`method=model_calibration` 为直接单模型实测，`api_reference` 为已校准同池预算的参考估算。新增 `samples`（有效纯模型区间数）、`rate_pp_per_usd`（百分点/美元，十进制字符串或 null）、`multiplier`（相对同池同窗口实测基准，十进制字符串或 null），`windows[].baseline_model` 标识基准。没有基准不输出假定1×。缺值保留指标原因，不将未知视为零；额度耗尽时保留已知整窗容量。独立 Credits 只显示当前余额容量。
+
+AGY 优先使用来源明确声明的共享组，`pool=agy.group:<key>`，并返回 `pool_name`、`window_minutes`；旧元数据仍为 `agy.model:<id>`。组成员、模型档位、5h/周窗必须有来源声明，不按名称或相同比例猜测。已声明窗口但未提供reset时仍保留 `reset_ms=0,start_ms=0`，可给带假设的参考容量，不伪造周期起点。
+
+`estimate.basis` 为可选依据，包含 `source`、`version`、`token_basis`、`full_api_micros`，以及可选 `input_micros_per_million`（十进制字符串）。`source=small_sample_ratio` 表示完整消费区间的小样本费用比；`pool_calibration` 表示同池实测预算的价格换算；`example_budget` / `method=reference_budget` 表示纯未缓存输入的示例预算假设，不能标作实测。假设为5h $150、周 $600，非官方额度、不按套餐倍数放大。窗口可返回 `state=reference`；确认耗尽时剩余为0且保留整窗参考值。当前账号缺少目录时仍为空，不给未知账号发放默认容量。入口保持账号详情最后的默认折叠区。

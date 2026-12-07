@@ -1,11 +1,25 @@
 import {afterEach,describe,expect,it,vi} from 'vitest';
-import {cleanup,render,screen,waitFor} from '@testing-library/react';
+import {cleanup,render,screen,waitFor,fireEvent} from '@testing-library/react';
 import {App,ConfigProvider} from 'antd';
 import {ReviewApp} from './ReviewApp';
 
 vi.mock('../components/Chart',()=>({default:({label}:{label:string})=><div role="img" aria-label={label}/> }));
 afterEach(cleanup);
 describe('current production pages in Storybook',()=>{
+ it('keeps the collapsible forecast at the end of the full selected account',async()=>{
+  render(<ConfigProvider><App><ReviewApp initialPath="/quota?provider=codex"/></App></ConfigProvider>);
+  const toggle=await screen.findByRole('button',{name:'模型额度容量预估'});
+  expect(toggle).toHaveAttribute('aria-expanded','false');
+  const detail=document.querySelector('.quota-detail .ant-card-body')!;
+  expect(detail.lastElementChild).toHaveClass('quota-capacity');
+  expect(screen.queryByText('GPT-6 Astra')).not.toBeInTheDocument();
+  fireEvent.click(toggle);
+  expect(await screen.findByText('GPT-6 Astra')).toBeInTheDocument();
+  expect(toggle).toHaveAttribute('aria-expanded','true');
+  fireEvent.click(toggle);
+  expect(toggle).toHaveAttribute('aria-expanded','false');
+  expect(document.body.textContent).not.toContain('中心数据读取失败');
+ });
  it.each([
   ['/','用量概览','年度用量汇总'],
   ['/usage/models','模型分析','用量模型'],

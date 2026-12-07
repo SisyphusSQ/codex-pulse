@@ -495,6 +495,28 @@ func (r *Runtime) cycle(ctx context.Context, cfg credentialSettings) (again bool
 			record("agy", err)
 		}
 	}
+	if capsErr == nil && caps.AccountUsageWindowsV2 {
+		if usage, ok := r.source.(interface {
+			ExportCodexWindowUsage(context.Context, string, int64) (bool, error)
+		}); ok {
+			more, err := usage.ExportCodexWindowUsage(ctx, cfg.partition(), cfg.HistoryStartAtMS)
+			again = again || more
+			if !errors.Is(err, store.ErrReportingSource) {
+				record("codex", err)
+			}
+		}
+	}
+	if capsErr == nil && caps.CapacityEvidence {
+		if exporter, ok := r.source.(interface {
+			ExportCapacityEvidence(context.Context, string, string, int64) error
+		}); ok {
+			for _, provider := range []string{"codex", "agy"} {
+				if err := exporter.ExportCapacityEvidence(ctx, cfg.partition(), provider, cfg.HistoryStartAtMS); !errors.Is(err, store.ErrReportingSource) {
+					record(provider, err)
+				}
+			}
+		}
+	}
 	for _, provider := range providers {
 		more, unavailable, err := r.exportFacts(ctx, cfg, provider, now)
 		again = again || more

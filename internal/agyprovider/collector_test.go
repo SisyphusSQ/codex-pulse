@@ -425,3 +425,41 @@ func TestTrajectoryCountsSharedGenerationOnce(t *testing.T) {
 		t.Fatalf("single-step fallback lost usage or timing: %+v", single)
 	}
 }
+
+func TestCollectorUninitializedSummaryDoesNotHideConsumption(t *testing.T) {
+	base := t.TempDir()
+	mainDB := openTestDB(t, filepath.Join(base, "antigravity", "conversation_summaries.db"))
+	if _, err := mainDB.Exec("CREATE TABLE conversation_summaries(conversation_id TEXT)"); err != nil {
+		t.Fatal(err)
+	}
+	emptyDB := openTestDB(t, filepath.Join(base, "antigravity-ide", "conversation_summaries.db"))
+	if _, err := emptyDB.Exec("PRAGMA user_version=1"); err != nil {
+		t.Fatal(err)
+	}
+	c, err := NewCollector(openPulseRepo(t), Config{BaseRoot: base})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(want string) {
+		t.Helper()
+		snap, _, _, err := c.collect(t.Context(), time.Now().UnixMilli())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range snap.Sources {
+			if s.SourceKey == SourceSummaries {
+				if s.State != want {
+					t.Fatalf("state %s want %s", s.State, want)
+				}
+				return
+			}
+		}
+		t.Fatal("missing summary status")
+	}
+	check("available")
+	// 未识别的已有表不属于空库，仍阻止把缺失消费当成完整覆盖。
+	if _, err := emptyDB.Exec("CREATE TABLE unknown_schema(id TEXT)"); err != nil {
+		t.Fatal(err)
+	}
+	check("partial")
+}

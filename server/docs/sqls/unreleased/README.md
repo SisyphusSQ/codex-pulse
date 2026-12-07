@@ -1,5 +1,7 @@
 # 未发布结构
 
+TOO-769 的 schema v13 仅追加容量完整范围证明表与索引，唯一 DDL 为 [MySQL](../schema/v13_mysql.sql) / [SQLite](../schema/v13_sqlite.sql)，不复制第二份 SQL。升级、先中心后 Helper 的顺序、失败重入及回退见 [schema](../schema/README.md#v13-容量完整性证明too-769)。没有执行真实环境迁移或部署。
+
 TOO-763 将 MySQL 协议中心升级至 schema v12。先保存一致备份并停止同库旧中心写入，再由启动迁移器核对实际字段与键、预检目标规则下的冲突并逐表升级。MySQL DDL 分步生效，发生错误时保留旧标记，处理错误后用同一版本续行。空库及已登记旧库共用[目标定义](../schema/v12_mysql.sql)，旧库中已有的 `pulse_usage` 使用[留存表定义](../schema/v12_retained_usage_mysql.sql)。SQLite 结构沿用 v11。字段取舍、实际执行结果与回退条件见[隔离验收](../../test/too-763-seekdb-collations.md)。
 
 TOO-752 的中心结构 v11 已归入 [v0.19.5 发布档案](../releases/v0.19.5/README.md)。
@@ -41,3 +43,5 @@ TOO-697 schema v7 查询索引已归档至 [v0.17.3](../releases/v0.17.3/README.
 TOO-702：未发布结构 v8 的唯一 DDL 为 [MySQL](../schema/v8_mysql.sql) / [SQLite](../schema/v8_sqlite.sql)，不复制第二份 SQL。仅追加官方计费余额事实及索引，SQLite 升级/重入/历史保留和本机真实上报已验证；MySQL、生产和正式版本归档未执行。验收见[Credits](../../../../docs/test/paid-credits.md)。
 
 TOO-702 已纳入目标版本 [v0.18.0](../releases/v0.18.0/README.md) 的 v8 SQL 档案；此前基于旧 main 的 v7 草案不覆盖已发布 v7。
+
+TOO-763 / TOO-769 的结构 v12、v13 已纳入 [v0.20.0 交付档案](../releases/v0.20.0/README.md)，SQL 字节和摘要不变；归档不代表生产执行或验收通过。

@@ -197,6 +197,7 @@ func exportReportingCodex(db *gorm.DB, source ReportingSource, after string, pag
 		}
 		s.Contributions = reportingRange(s.Contributions, source.StartAtMS)
 		if source.StartAtMS > 0 {
+			s.HistoryStartAtMS = source.StartAtMS
 			s.CacheUsage.InputTokens, s.CacheUsage.CachedInputTokens, s.CacheUsage.Reason = nil, nil, "history_filtered"
 		}
 		if len(s.Contributions) > reportingv1.MaxSnapshotFacts {

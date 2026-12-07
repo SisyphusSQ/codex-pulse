@@ -178,6 +178,9 @@ func (s *Reporting) Accept(ctx context.Context, p access_dto.Principal, batch re
 		if err := s.acceptAccountTokens(ctx, p, batch, now); err != nil {
 			return err
 		}
+		if err := s.acceptCapacityEvidence(ctx, p, batch, now); err != nil {
+			return err
+		}
 		for _, status := range batch.Status {
 			if status.SyncCheckedAtMS != nil {
 				if err := s.repository.SaveSync(ctx, reporting_do.DeviceSync{ClientID: p.ID, Provider: status.Provider, SyncState: status.SyncState, SyncCheckedAtMS: *status.SyncCheckedAtMS, FullSyncState: status.FullSyncState}); err != nil {
@@ -218,7 +221,7 @@ func (s *Reporting) Sync(ctx context.Context, p access_dto.Principal) (reporting
 	if client.RevokedAtMS != nil {
 		return reporting_vo.SyncView{}, utils.ErrUnauthorized
 	}
-	return reporting_vo.SyncView{ProtocolVersion: reportingv1.Version, LastReceivedAtMS: client.LastReceivedAtMS, Batches: batches, PaidCredits: true, MultiProviderAccountUsage: true}, nil
+	return reporting_vo.SyncView{ProtocolVersion: reportingv1.Version, LastReceivedAtMS: client.LastReceivedAtMS, Batches: batches, PaidCredits: true, MultiProviderAccountUsage: true, AccountUsageWindowsV2: true, CapacityEvidence: true}, nil
 }
 func (s *Reporting) acceptSession(ctx context.Context, p access_dto.Principal, snapshot reportingv1.SessionSnapshot) error {
 	sessionKey := reportingv1.Key(snapshot.Provider, snapshot.SessionID)
@@ -302,7 +305,7 @@ func (s *Reporting) acceptSession(ctx context.Context, p access_dto.Principal, s
 
 func isSingleSessionOnlyBatch(b reportingv1.Batch) bool {
 	return len(b.Sessions) == 1 &&
-		len(b.Accounts)+len(b.Bindings)+len(b.Quotas)+len(b.Credits)+len(b.Status)+len(b.AccountUsage)+len(b.PaidCredits) == 0
+		len(b.Accounts)+len(b.Bindings)+len(b.Quotas)+len(b.Credits)+len(b.Status)+len(b.AccountUsage)+len(b.PaidCredits)+len(b.CapacityEvidence) == 0
 }
 
 type sessionCommit struct {

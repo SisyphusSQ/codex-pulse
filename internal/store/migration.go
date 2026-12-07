@@ -61,7 +61,8 @@ const (
 	applicationSchemaV40Version = 40
 	applicationSchemaV41Version = 41
 	applicationSchemaV42Version = 42
-	applicationSchemaVersion    = applicationSchemaV42Version
+	applicationSchemaV43Version = 43
+	applicationSchemaVersion    = applicationSchemaV43Version
 )
 
 // ApplicationSchemaVersion 返回当前二进制支持的 schema，不访问数据库。
@@ -365,6 +366,9 @@ var applicationMigrations = []migrationDefinition{
 	{version: applicationSchemaV41Version, name: "light-token-index-and-append-stage", apply: migrateLightIndexForV41},
 	{version: applicationSchemaV42Version, name: "dsh-missing-usage-requests", apply: func(ctx context.Context, tx *gorm.DB) error {
 		return storeschema.EnsureObjects(ctx, tx, dshMissingUsageObjects)
+	}},
+	{version: applicationSchemaV43Version, name: "agy-capacity-catalog", apply: func(ctx context.Context, tx *gorm.DB) error {
+		return storeschema.EnsureObjects(ctx, tx, agyCapacityObjects)
 	}},
 }
 
@@ -909,7 +913,7 @@ func verifyApplicationSchema(ctx context.Context, transaction *gorm.DB) error {
 		metricsSchemaObjects, quotaPerformanceSchemaObjects,
 		storelight.CurrentSchemaObjects(),
 		currentAGYProviderSchemaObjects(),
-		dshMissingUsageObjects,
+		dshMissingUsageObjects, agyCapacityObjects,
 		cursorDashboardSchemaObjects,
 		cursorDashboardQuotaSchemaObjects,
 		apiSubscriptionSchemaObjects,
@@ -1333,6 +1337,8 @@ func applicationSchemaChecksumSpec(version int) (schemaChecksumSpec, bool) {
 			version: applicationSchemaV40Version, name: "agy-local-facts",
 			objectGroups: [][]storeschema.Object{agyRegistryObjects(), agyProviderSchemaObjects},
 		}, true
+	case applicationSchemaV43Version:
+		return schemaChecksumSpec{version: applicationSchemaV43Version, name: "agy-capacity-catalog", objectGroups: [][]storeschema.Object{agyCapacityObjects}}, true
 	case applicationSchemaV42Version:
 		return schemaChecksumSpec{version: applicationSchemaV42Version, name: "dsh-missing-usage-requests", objectGroups: [][]storeschema.Object{dshMissingUsageObjects}}, true
 	case applicationSchemaV41Version:

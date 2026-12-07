@@ -35,7 +35,7 @@ func (s *Quota) AccountModelUsage(ctx context.Context, principal access_dto.Prin
 			if scopeKey(scope) != q.WindowKey || scope.WindowMinutes == nil || *scope.WindowMinutes <= 0 {
 				continue
 			}
-			if scope.Provider == "codex" && (scope.LimitID != "codex" || *scope.WindowMinutes != 10080) {
+			if scope.Provider == "codex" && scope.LimitID != "codex" {
 				continue
 			}
 			headers, err := s.repository.Headers(ctx, q, scope, now, store.DefaultQuotaArbitrationRule().MaxClockSkewMS)
