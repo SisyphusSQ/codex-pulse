@@ -1,13 +1,21 @@
 # 中心数据库结构
 
-结构版本为 12，SQL 为唯一事实源，运行时直接嵌入这些文件。
+结构版本为 13，SQL 为唯一事实源，运行时直接嵌入这些文件。
+
+## v13 容量完整性证明（TOO-769）
+
+证明表的可选 `models_json` 保存 AGY 当前模型及模型自身额度观测，不含原始响应或凭据；旧证明可为 NULL。
+
+唯一新增 DDL 为 [MySQL v13](v13_mysql.sql) / [SQLite v13](v13_sqlite.sql)：`pulse_capacity_evidence` 记录经鉴权账号绑定的池、规则、脱敏 Home、来源代次、完整范围、采集/接收时间及事实 ID 集合摘要，不保存预测、正文或凭据。Home 和来源代次参与证明身份及读取隔离，不将不同来源拼成完整范围。历史 SQL 字节与已登记 v1..v12 摘要保持不变；运行时组合现有基线与新增表/索引，读回结构后才写 v13 标记。
+
+升级前停止同库旧中心写入并保存一致备份，再由启动迁移器执行；随后更新 Helper，经 sync 能力协商发送新字段。MySQL DDL 可能持元数据锁，失败保留旧标记、修复后重入；SQLite 事务执行。回退需匹配旧二进制的一致备份，不能只回切程序。SQLite v12→v13、重入、历史保留及索引漂移已有自动化覆盖；实际 MySQL/SeekDB 升级与生产部署尚未执行。见 [验证](../../../../docs/test/quota-capacity.md)。
 
 - [MySQL / seekdb 当前结构](v12_mysql.sql)：全部字符字段使用 utf8mb4，逐列显式指定 utf8mb4_bin 或 utf8mb4_unicode_ci。[旧用量表](v12_retained_usage_mysql.sql)只在已有实例保留使用。
 - [SQLite 开发结构](center_sqlite.sql)：与 MySQL 相同业务字段和唯一性契约，独立于本机 App 的 SQLite。
 
 时间使用 UTC 整数毫秒以保留既有观测语义；金额用整数微美元，配额比例用 MySQL DECIMAL，未知保留 NULL。凭证只存摘要，快照 payload 仅包含 typed 白名单业务事实，不含原始事件或内容。
 
-HTTP 启动在监听前初始化空库，或将已登记 v1–v11 升级到 v12，再校验版本、摘要与字段。当前版本重复启动只做结构检查。`db init`、`db upgrade` 和 `db check` 保留为运维工具。MySQL 在同一连接持有库级迁移锁，先完成所需 DDL 与读回，再用事务提交派生数据与版本标记。迁移结束后从持锁连接显式释放命名锁，释放操作有独立的 15 秒预算。SQLite 初始化与升级保留事务。[MySQL 锁语义](https://dev.mysql.com/doc/refman/8.4/en/locking-functions.html)
+HTTP 启动在监听前初始化空库，或将已登记 v1–v12 升级到 v13，再校验版本、摘要与字段。当前版本重复启动只做结构检查。`db init`、`db upgrade` 和 `db check` 保留为运维工具。MySQL 在同一连接持有库级迁移锁，先完成所需 DDL 与读回，再用事务提交派生数据与版本标记。迁移结束后从持锁连接显式释放命名锁，释放操作有独立的 15 秒预算。SQLite 初始化与升级保留事务。[MySQL 锁语义](https://dev.mysql.com/doc/refman/8.4/en/locking-functions.html)
 
 ## v12 字段排序与迁移读回
 

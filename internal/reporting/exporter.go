@@ -126,3 +126,8 @@ func (e *Exporter) Status(ctx context.Context, provider string, start int64) (re
 	}
 	return status, nil
 }
+
+// Exporter 必须在所有客户端平台提供实际窗口导出能力。
+var _ interface {
+	ExportCodexWindowUsage(context.Context, string, int64) (bool, error)
+} = (*Exporter)(nil)

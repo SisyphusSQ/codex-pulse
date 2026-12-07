@@ -1,10 +1,23 @@
 import {afterEach,describe,expect,it,vi} from 'vitest';
 import {ApiClient,ApiError} from '../api/client';
 import {installReviewApi} from './reviewApi';
+import type {CapacityResponse} from '../api/quotas';
 
 let restore:(()=>void)|undefined;
 afterEach(()=>{restore?.();restore=undefined;vi.unstubAllGlobals();});
 describe('Storybook synthetic API boundary',()=>{
+ it('serves capacity inside the actual account module without crossing accounts or devices',async()=>{
+  const network=vi.fn<typeof fetch>();vi.stubGlobal('fetch',network);
+  restore=installReviewApi('current');const client=new ApiClient();
+  const value=await client.get<CapacityResponse>('/api/v1/quotas/capacity',{provider:'codex',account_key:'account-one'});
+  expect(value.windows.find(w=>w.budget_unit==='subscription_percent')?.recent.tokens.value).toBe('15000000');
+  expect(value.windows.find(w=>w.window==='credits:codex')?.recent.method).toBe('official_rate');
+  expect(value.windows.every(w=>w.account==='account-one')).toBe(true);
+  for(const filter of [{provider:'codex',account_key:'account-two'},{provider:'agy',account_key:'account-one'},{provider:'codex',account_key:'account-one',client_id:'another-device'}]){
+   expect((await client.get<CapacityResponse>('/api/v1/quotas/capacity',filter)).windows).toEqual([]);
+  }
+  expect(network).not.toHaveBeenCalled();
+ });
  it('supports current session renewal and prevents unknown APIs reaching a real server',async()=>{
   const network=vi.fn<typeof fetch>();vi.stubGlobal('fetch',network);
   restore=installReviewApi('current');const client=new ApiClient();

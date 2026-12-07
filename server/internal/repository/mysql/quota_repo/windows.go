@@ -76,10 +76,14 @@ func (r *Quota) WindowObservations(ctx context.Context, q quota_dto.Query, w quo
 		recent := r.windowQuery(ctx, q, w).Select("id").Order("observed_at_ms DESC,id DESC").Limit(100)
 		recent = r.engine.DB(ctx).Table("(?) AS recent", recent).Select("id")
 		db = db.Where("resets_at_ms IN ? OR id IN (?)", resets, recent)
+		db = db.Limit(quota_dto.MaximumObservations + 1)
 	} else {
 		db = db.Order("observed_at_ms DESC,id DESC").Limit(100)
 	}
 	err = db.Order("observed_at_ms,id").Find(&out).Error
+	if len(out) > quota_dto.MaximumObservations {
+		return nil, utils.ErrRequestBudget
+	}
 	return
 }
 

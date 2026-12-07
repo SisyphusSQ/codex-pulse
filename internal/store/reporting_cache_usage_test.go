@@ -44,4 +44,13 @@ func TestReportingCacheUsageSameNativeCountersAndHistoryPrivacy(t *testing.T) {
 	if c.InputTokens != nil || c.CachedInputTokens != nil || c.Reason != "history_filtered" {
 		t.Fatal("pre-history counters leaked")
 	}
+	filtered := page.Sessions[0]
+	filtered.Revision = 1
+	if filtered.HistoryStartAtMS != source.StartAtMS {
+		t.Fatal("missing filtered history boundary")
+	}
+	if err := (reportingv1.Batch{Version: 1, ID: "00000000-0000-0000-0000-000000000001", Sessions: []reportingv1.SessionSnapshot{filtered}}).Validate(); err != nil {
+		t.Fatal("filtered real-world snapshot is not reportable", err)
+	}
+
 }

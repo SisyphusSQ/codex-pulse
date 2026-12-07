@@ -464,3 +464,7 @@ v42 增加 `dsh_missing_usage_requests`，保存会话内缺少 usage 的请求�
 ### Antigravity (AGY) 本地事实（v40）
 
 v40（`agy-local-facts`）在保留 v1–v39 全部历史 migration checksum 与既有表数据的前提下，将 `agent_provider_snapshots` / `agent_provider_sources` 的 `provider` 白名单扩展至五个客户端（新增 `'agy'`），并新增五张独立 STRICT 事实表：`agy_sessions`、`agy_session_lineage`、`agy_usage_events`、`agy_quota_snapshots`、`agy_quota_observations` 及其四条查询索引。不建 `agy_tool_events`，不在 `agy_sessions` 建 `tool_call_count`，且 `agy_quota_snapshots.account_scope` 仅保存 64 位 hex 摘要、不存邮箱原文。详细边界见 [Antigravity](../providers/agy.md)。
+
+### AGY 当前模型额度事实（v43，TOO-769）
+
+`agy_capacity_catalogs` 追加保存账号摘要、采集时刻、套餐和脱敏模型 JSON，每个账号最多256个目录快照。模型仅含 canonical ID、名称以及自身额度百分点/reset，不含原始LS响应、邮箱、路径或凭据；目录来自夹读确认的当前 `clientModelConfigs`。该表不保存预测结果，不改变既有配额快照或节奏表。中心schema v13的 `pulse_capacity_evidence.models_json` 对应当前模型与有界观测，训练仍依赖完整消费集合校验。

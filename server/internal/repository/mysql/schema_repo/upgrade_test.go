@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	reportingv1 "github.com/SisyphusSQ/codex-pulse/api/codexpulse/reporting/v1"
+	"github.com/SisyphusSQ/codex-pulse/server/docs/sqls/schema"
 	reporting_do "github.com/SisyphusSQ/codex-pulse/server/internal/models/do/mysql/reporting_do"
 	schema_do "github.com/SisyphusSQ/codex-pulse/server/internal/models/do/mysql/schema_do"
 	"github.com/SisyphusSQ/codex-pulse/server/internal/repository/mysql/reporting_repo"
@@ -370,7 +371,7 @@ func TestV10UpgradeAddsV11ColumnsIndexesRetiredTableAndBackfillsAllProviders(t *
 	}
 }
 
-func TestSQLiteV11UpgradesOnlyMarkerAndRejectsMissingStructure(t *testing.T) {
+func TestSQLiteV11UpgradesAndRejectsMissingStructure(t *testing.T) {
 	s, engine, _ := openTestDatabase(t, filepath.Join(t.TempDir(), "private", "center.sqlite"))
 	ctx := t.Context()
 	if err := s.Migrate(ctx); err != nil {
@@ -385,10 +386,10 @@ func TestSQLiteV11UpgradesOnlyMarkerAndRejectsMissingStructure(t *testing.T) {
 		t.Fatal(err)
 	}
 	var marker schema_do.SchemaVersion
-	if err := db.Take(&marker).Error; err != nil || marker.Version != 12 || marker.Checksum != oldSum {
+	if err := db.Take(&marker).Error; err != nil || marker.Version != schema.Version || marker.Checksum == oldSum {
 		t.Fatal(marker, err)
 	}
-	if err := db.Exec("UPDATE pulse_schema SET version=11").Error; err != nil {
+	if err := db.Exec("UPDATE pulse_schema SET version=11,checksum=?", oldSum).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Exec("DROP TABLE pulse_retired_versions").Error; err != nil {
@@ -396,5 +397,42 @@ func TestSQLiteV11UpgradesOnlyMarkerAndRejectsMissingStructure(t *testing.T) {
 	}
 	if err := s.Migrate(ctx); !errors.Is(err, ErrSchemaIncompatible) {
 		t.Fatal("v11 drift accepted", err)
+	}
+}
+
+func TestSQLiteV12AddsCapacityEvidencePreservesHistoryAndChecksIndex(t *testing.T) {
+	s, engine, _ := openTestDatabase(t, filepath.Join(t.TempDir(), "private", "center.sqlite"))
+	ctx := t.Context()
+	if err := s.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	db := engine.DB(ctx)
+	kept := reporting_do.Session{ID: "kept", Provider: "codex", SessionID: "kept", Title: "kept", ProjectID: "p", SourceKind: "light_index", SessionKind: "session", CanonicalSourceID: "src"}
+	if err := db.Create(&kept).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec("DROP TABLE pulse_capacity_evidence").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec("UPDATE pulse_schema SET version=12,checksum=?", "f7606bcfdac976c0a2b7bffee1e55cb81d91b672220119ee3c90e162a6638b3a").Error; err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := s.Migrate(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var count int64
+	if err := db.Model(&reporting_do.Session{}).Where("id=?", "kept").Count(&count).Error; err != nil || count != 1 {
+		t.Fatal("history changed", count, err)
+	}
+	if !db.Migrator().HasIndex("pulse_capacity_evidence", "idx_capacity_account") {
+		t.Fatal("capacity index missing")
+	}
+	if err := db.Exec("DROP INDEX idx_capacity_account").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Check(ctx); !errors.Is(err, ErrSchemaIncompatible) {
+		t.Fatal("index drift accepted", err)
 	}
 }

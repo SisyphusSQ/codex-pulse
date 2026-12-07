@@ -1,0 +1,216 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strconv"
+
+	"gorm.io/gorm"
+
+	"github.com/SisyphusSQ/codex-pulse/internal/attribution"
+	"github.com/SisyphusSQ/codex-pulse/internal/quotaevidence"
+)
+
+// CapacityEvidence 读取原始观测与活动索引；不使用节奏曲线压缩点或历史邮箱猜归属。
+func (r *Repository) CapacityEvidence(ctx context.Context, provider, account string, source ReportingSource, at int64) (quotaevidence.SourceEvidence, error) {
+	out := quotaevidence.SourceEvidence{Facts: []quotaevidence.Fact{}, Coverage: []quotaevidence.Coverage{}, Observations: map[string][]quotaevidence.Observation{}}
+	if account == "" {
+		out.Reason = "identity_unknown"
+		return out, nil
+	}
+	// AGY 的 quota group 尚无明确 model ID 成员；不能沿用按名称/相同比例归池。
+	if provider == "agy" {
+		out.Reason = "pool_unknown"
+		return out, nil
+	}
+	// Cursor/Grok 现有来源只持有安装级用量，没有可夹读确认的账号身份。
+	if provider != "codex" {
+		out.Reason = "identity_unknown"
+		return out, nil
+	}
+	err := r.database.ViewSnapshot(ctx, func(ctx context.Context, db *gorm.DB) error {
+		binding, err := loadStoredCodexAccountBinding(ctx, db)
+		if err != nil {
+			return err
+		}
+		if binding.State != CodexAccountBindingConfirmed || binding.AccountScope == nil || *binding.AccountScope != account {
+			out.Reason = "identity_unknown"
+			return nil
+		}
+		var state struct {
+			HomePath, HomeDeviceID, TokenScanState string
+			HomeInode                              int64
+			TokenScanFinishedAtMS                  *int64
+		}
+		if err := db.Table("light_index_state").Where("state_id = 1").Take(&state).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				out.Reason = "data_incomplete"
+				return nil
+			}
+			return err
+		}
+		if state.HomePath != source.Path || state.HomeDeviceID != source.DeviceID || state.HomeInode != source.Inode {
+			out.Reason = "identity_unknown"
+			return nil
+		}
+		var ranges []ReportingAccountRange
+		if err := db.Raw(`SELECT q.account_scope, c.binding_generation, MIN(q.first_observed_at_ms) AS from_ms, MAX(q.first_observed_at_ms) AS through_ms
+FROM quota_observations q JOIN source_refresh_claims c ON c.claim_id=q.request_id
+JOIN source_refresh_schedules s ON s.source_instance_id=c.source_instance_id
+WHERE s.source_type='app_server_rate_limits' AND s.scope_key=q.account_scope
+AND c.state='completed' AND c.binding_generation>0 AND q.account_scope<>'default'
+AND q.source='app_server' AND q.validity='accepted' AND q.limit_id='codex'
+AND q.first_observed_at_ms=q.last_observed_at_ms
+AND q.first_observed_at_ms BETWEEN c.started_at_ms AND c.expires_at_ms
+AND q.first_observed_at_ms BETWEEN ? AND ? GROUP BY q.account_scope,c.binding_generation ORDER BY from_ms,through_ms`, source.StartAtMS, at).Scan(&ranges).Error; err != nil {
+			return err
+		}
+		for i, v := range ranges {
+			if v.AccountScope != account {
+				continue
+			}
+			overlap := false
+			for j, other := range ranges {
+				if i != j && v.FromMS <= other.ThroughMS && other.FromMS <= v.ThroughMS {
+					overlap = true
+					break
+				}
+			}
+			if overlap {
+				continue
+			}
+			through := v.ThroughMS
+			if state.TokenScanFinishedAtMS != nil {
+				through = min(through, *state.TokenScanFinishedAtMS)
+			} else {
+				through = 0
+			}
+			out.Coverage = append(out.Coverage, quotaevidence.Coverage{FromMS: max(v.FromMS, source.HomeConfirmedAtMS), ThroughMS: through, AvailableAtMS: at, Epoch: strconv.FormatInt(v.BindingGeneration, 10), Complete: state.TokenScanState == "complete" && through >= v.FromMS})
+		}
+		after := ""
+		complete := true
+		gaps := map[string][]int64{}
+		for {
+			page := ReportingPage{}
+			if err := exportReportingCodex(db, source, after, &page); err != nil {
+				if errors.Is(err, ErrReportingSource) {
+					complete = false
+					break
+				}
+				return err
+			}
+			complete = complete && page.Authority
+			for _, s := range page.Sessions {
+				complete = complete && s.Complete
+				previous := int64(-1)
+				for _, c := range s.Contributions {
+					if c.ObservedAtMS == nil {
+						if c.TotalTokens != nil && *c.TotalTokens > 0 {
+							complete = false
+						}
+						continue
+					}
+					time := *c.ObservedAtMS
+					for _, cr := range out.Coverage {
+						if time < cr.FromMS || time > cr.ThroughMS {
+							continue
+						}
+						knownStart := previous >= cr.FromMS && previous <= time || s.CreatedAtMS != nil && *s.CreatedAtMS >= cr.FromMS && *s.CreatedAtMS <= time
+						if knownStart {
+							model := ""
+							if c.Model != nil {
+								model = attribution.NormalizeModel(*c.Model).Key
+							}
+							out.Facts = append(out.Facts, quotaevidence.Fact{ID: c.ID, Model: model, Pool: "codex", Epoch: cr.Epoch, AtMS: time, AvailableAtMS: s.CollectedAtMS, Usage: quotaevidence.Usage{Input: c.InputTokens, CacheRead: c.CachedTokens, CacheWrite: c.CacheWriteTokens, Output: c.OutputTokens, Reasoning: c.ReasoningTokens, Total: c.TotalTokens}})
+						} else if c.TotalTokens != nil && *c.TotalTokens > 0 || c.CachedTokens != nil && *c.CachedTokens > 0 {
+							// 跨身份的增量只切断其所在时刻，不能抹去之前已确认的区间。
+							gaps[cr.Epoch] = append(gaps[cr.Epoch], time)
+						}
+					}
+					previous = time
+					if len(out.Facts) > quotaevidence.MaxFacts {
+						return quotaevidence.ErrBudget
+					}
+				}
+			}
+			if page.Next == "" || page.Next == after {
+				break
+			}
+			after = page.Next
+		}
+		coverage := []quotaevidence.Coverage{}
+		for _, c := range out.Coverage {
+			times := gaps[c.Epoch]
+			slices.Sort(times)
+			for _, at := range slices.Compact(times) {
+				if at > c.FromMS+1 {
+					before := c
+					before.ThroughMS = at - 1
+					coverage = append(coverage, before)
+				}
+				c.FromMS = at
+			}
+			coverage = append(coverage, c)
+		}
+		out.Coverage = coverage
+		kept := out.Facts[:0]
+		for _, f := range out.Facts {
+			for _, c := range out.Coverage {
+				if f.Epoch == c.Epoch && f.AtMS > c.FromMS && f.AtMS <= c.ThroughMS {
+					kept = append(kept, f)
+					break
+				}
+			}
+		}
+		out.Facts = kept
+		if !complete {
+			for i := range out.Coverage {
+				out.Coverage[i].Complete = false
+			}
+			out.Reason = "data_incomplete"
+		}
+		var observations []quotaObservationModel
+		if err := db.Where("account_scope = ? AND first_observed_at_ms >= ? AND first_observed_at_ms <= ? AND source = 'app_server'", account, source.StartAtMS, at).Order("first_observed_at_ms,observation_id").Limit(quotaevidence.MaxObservations + 1).Find(&observations).Error; err != nil {
+			return err
+		}
+		if len(observations) > quotaevidence.MaxObservations {
+			return quotaevidence.ErrBudget
+		}
+		var decisions []quotaArbitrationEvidenceModel
+		ids := db.Model(&quotaObservationModel{}).Select("observation_id").Where("account_scope = ? AND first_observed_at_ms >= ? AND first_observed_at_ms <= ? AND source = 'app_server'", account, source.StartAtMS, at)
+		if err := db.Where("account_scope = ? AND observation_id IN (?)", account, ids).Limit(quotaevidence.MaxObservations + 1).Find(&decisions).Error; err != nil {
+			return err
+		}
+		allowed := make(map[string]bool, len(decisions))
+		resets := make(map[string]int64, len(decisions))
+		for _, decision := range decisions {
+			allowed[decision.ObservationID] = decision.Disposition == string(QuotaEvidenceSelected) || decision.Disposition == string(QuotaEvidenceEligible) || decision.Disposition == string(QuotaEvidenceSuperseded)
+			resets[decision.ObservationID] = decision.WindowGeneration
+		}
+		for _, o := range observations {
+			if o.LimitID == nil {
+				continue
+			}
+			epoch := ""
+			for _, c := range out.Coverage {
+				if c.FromMS <= o.FirstObservedAtMS && o.FirstObservedAtMS <= c.ThroughMS {
+					epoch = c.Epoch
+					break
+				}
+			}
+			key := o.WindowKind + ":" + *o.LimitID
+			rule := "unknown"
+			if o.PlanType != nil {
+				rule = *o.PlanType
+			}
+			reset := o.ResetsAtMS
+			if allowed[o.ObservationID] && resets[o.ObservationID] > 0 {
+				reset = resets[o.ObservationID]
+			}
+			out.Observations[key] = append(out.Observations[key], quotaevidence.Observation{AtMS: o.FirstObservedAtMS, StartMS: reset - o.WindowMinutes*60_000, ResetMS: reset, UsedPercent: o.UsedPercent, Epoch: epoch, Rule: rule, Trusted: allowed[o.ObservationID] && o.Validity == "accepted" && o.FirstObservedAtMS == o.LastObservedAtMS && epoch != "" && rule != "unknown"})
+		}
+		return nil
+	})
+	return out, err
+}

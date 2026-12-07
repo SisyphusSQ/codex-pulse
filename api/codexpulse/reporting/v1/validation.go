@@ -53,11 +53,16 @@ func (b Batch) validate(factBudget int) error {
 	if b.Version != Version {
 		return ErrVersion
 	}
-	if !identifier(b.ID, 36) || len(b.ID) != 36 || len(b.Sessions) > 32 || len(b.Accounts) > 32 || len(b.Bindings) > 32 || len(b.Quotas) > 1000 || len(b.Credits) > 100 || len(b.Status) > len(Providers) || len(b.AccountUsage) > 32 {
+	if !identifier(b.ID, 36) || len(b.ID) != 36 || len(b.Sessions) > 32 || len(b.Accounts) > 32 || len(b.Bindings) > 32 || len(b.Quotas) > 1000 || len(b.Credits) > 100 || len(b.Status) > len(Providers) || len(b.AccountUsage) > 32 || len(b.CapacityEvidence) > 32 {
 		return ErrInvalid
 	}
-	if len(b.Sessions)+len(b.Accounts)+len(b.Bindings)+len(b.Quotas)+len(b.Credits)+len(b.Status)+len(b.AccountUsage)+len(b.PaidCredits) == 0 {
+	if len(b.Sessions)+len(b.Accounts)+len(b.Bindings)+len(b.Quotas)+len(b.Credits)+len(b.Status)+len(b.AccountUsage)+len(b.PaidCredits)+len(b.CapacityEvidence) == 0 {
 		return ErrInvalid
+	}
+	for _, e := range b.CapacityEvidence {
+		if !e.Valid() {
+			return ErrInvalid
+		}
 	}
 	usageFacts := 0
 	for _, u := range b.AccountUsage {

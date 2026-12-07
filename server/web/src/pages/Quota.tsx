@@ -11,6 +11,7 @@ import {ObservationFilters} from '../components/ObservationFilters';
 import {AccountIdentity, CreditsCard, duration, PacePanel, percent} from '../components/QuotaViews';
 import {PaidCreditsCard} from '../components/PaidCreditsCard';
 import {AccountModelUsage} from '../components/AccountModelUsage';
+import {QuotaCapacity} from '../components/QuotaCapacity';
 import { EmptyState, ErrorState, LoadingState } from '../components/QueryState';
 import { dateTime, providerLabel, quotaLimitLabel, quotaPoolRank, quotaWindowShortLabel, sourceKindLabel, tokens } from '../format';
 
@@ -122,7 +123,7 @@ export function QuotaAccounts(){
  const pools=isAgy&&group?agyPools(group.windows):[];
  const activePool=isAgy?pools.find(p=>p.windows.some(w=>w.key===selected?.key))??pools[0]:undefined;
  function change(value:QuotaFilter){setFilter(value);setSelectedAccount('');setSelectedKey('');}
- function refresh(){void query.refetch();if(selected)void pace.refetch();void catalog.refetch();void devices.refetch();void queryClient.invalidateQueries({queryKey:accountModelUsageQueryKey});}
+ function refresh(){void query.refetch();if(selected)void pace.refetch();void catalog.refetch();void devices.refetch();void queryClient.invalidateQueries({queryKey:accountModelUsageQueryKey});void queryClient.invalidateQueries({queryKey:['quota-capacity']});}
  function switchAgyPool(limitId:string){
   const nextPool=pools.find(p=>p.limitId===limitId);
   if(!nextPool)return;
@@ -136,7 +137,7 @@ export function QuotaAccounts(){
  {query.isPending?<LoadingState />:query.error&&!data?<ErrorState error={query.error} retry={refresh} />:data&&<>
 
  <div className="quota-snapshot-note"><span>中心读取 {dateTime(data.evaluated_at_ms)}</span><EvidenceIcon label="中心快照说明"><p>每60秒读取中心摘要；历史按选中窗口加载，最多保留四个周期。额度、节奏和 Credits 显示最后一次有效更新及其时间，收到新观测后更新；App关闭期间保留这份数据。当前收到 {data.windows.length} 个窗口。</p></EvidenceIcon></div>
- {!groups.length?<EmptyState description="尚无已收到的额度或 Credits。请启用设备上报；未确认账号不根据邮箱推断归属。" />:<div className="quota-workspace">
+ {!groups.length?<><EmptyState description="尚无已收到的额度或 Credits。请启用设备上报；未确认账号不根据邮箱推断归属。" /></>:<div className="quota-workspace">
  <Card title="账号" className="quota-selection">{groups.map(a=>{const agyAccount=a.provider==='agy';const agyPoolCount=agyAccount?agyPools(a.windows).length:0;return <button type="button" className={`account-item ${a.key===group?.key?'selected':''}`} key={a.key} aria-pressed={a.key===group?.key} onClick={()=>{setSelectedAccount(a.key);setSelectedKey('');}} aria-label={a.accountKey===null?'查看待关联观测':`查看账号 ${providerLabel(a.provider)} ${agyAccount?(a.account?.plan??'Antigravity 账号'):(a.account?.email??'邮箱未提供')} ${a.account?.raw_id??a.accountKey}`}><span className="account-provider">{a.accountKey===null?'待关联观测':providerLabel(a.provider)}</span><strong>{agyAccount?(a.account?.plan??'Antigravity 账号'):(a.account?.email??(a.accountKey===null?'尚未确认账号':'账号信息未取得'))}</strong><span>{agyAccount?`${agyPoolCount} 个配额池 · ${a.windows.length} 个窗口`:`${a.account?.plan??'套餐未知'} · ${a.windows.length} 个额度窗口`}</span><small>{a.account?.raw_id??a.accountKey??'尚未确认账号 ID'}</small></button>;})}</Card>
  {group&&<Card key={group.key} className="quota-detail">
   <AccountIdentity account={group.account} provider={group.provider} showDetails={false} />
@@ -181,6 +182,7 @@ export function QuotaAccounts(){
    </>}
   </>}
   {!isAgy&&(query.data?.paid_credits??[]).filter(value=>value.account_key===group.accountKey).map(value=><PaidCreditsCard key={`${value.account_key}:${value.credit.limitId}`} value={value}/>)}
+  {group.accountKey&&<QuotaCapacity filter={{...filter,provider:group.provider,account_key:group.accountKey}}/>}
  </Card>}
  </div>}
  </>}

@@ -51,6 +51,8 @@ func (e *Exporter) PaidCreditFacts(ctx context.Context, start int64) ([]FactsGro
 }
 
 type syncCapabilities struct {
+	CapacityEvidence          bool `json:"capacity_evidence_v1"`
+	AccountUsageWindowsV2     bool `json:"account_usage_windows_v2"`
 	PaidCredits               bool `json:"paid_credits"`
 	MultiProviderAccountUsage bool `json:"multi_provider_account_usage"`
 }

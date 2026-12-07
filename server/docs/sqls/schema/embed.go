@@ -11,7 +11,7 @@ import (
 )
 
 // Version 只在已交付结构发生有意升级时递增。
-const Version int64 = 12
+const Version int64 = 13
 
 //go:embed *_mysql.sql *_sqlite.sql
 var files embed.FS
@@ -45,6 +45,11 @@ func Definition(driver string) ([]string, string, map[string][]string, error) {
 	if err != nil {
 		return nil, "", nil, err
 	}
+	addition, err := files.ReadFile("v13_" + driver + ".sql")
+	if err != nil {
+		return nil, "", nil, err
+	}
+	content = append(content, addition...)
 	statements, columns := parseDefinition(content)
 	delete(columns, "pulse_usage")
 	statements = slices.DeleteFunc(statements, func(statement string) bool {
@@ -66,6 +71,9 @@ func Definition(driver string) ([]string, string, map[string][]string, error) {
 // PreviousMySQLColumns 返回已登记旧版本应存在的表、列；旧 SQL 仅用于识别，不在目标库执行。
 func PreviousMySQLColumns(version int64) (map[string][]string, error) {
 	content, err := legacyContent("mysql", version)
+	if version == 12 {
+		content, err = files.ReadFile("v12_mysql.sql")
+	}
 	if err != nil {
 		return nil, err
 	}

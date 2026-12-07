@@ -14,7 +14,7 @@ func activeAccountTokenWindow(window *quota_vo.Window, now int64) bool {
 		return false
 	}
 	if window.Provider == "codex" {
-		return window.LimitID == "codex" && *window.WindowMinutes == 10080
+		return window.LimitID == "codex"
 	}
 	return true
 }

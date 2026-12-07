@@ -2,6 +2,7 @@ import type {StatsFilter} from '../api/statistics';
 import type {SubscriptionUpdate} from '../api/subscriptions';
 import type {AccountModelUsageResponse,QuotaWindow} from '../api/quotas';
 import {initialFilter} from '../components/StatsFilters';
+import {reviewCapacity} from './reviewCapacity';
 import {isActiveModelUsageWindow,reviewCatalog,reviewClients,reviewDevices,reviewModelUsage,reviewNow,reviewPace,reviewProjects,reviewQuota,reviewSessions,reviewSubscription,reviewSummary,reviewSourceUsage,reviewUsage,type ReviewScenario} from './reviewFixtures';
 
 export type ReviewModelUsage=Pick<AccountModelUsageResponse,'recorded_tokens'|'models'>;
@@ -63,6 +64,7 @@ export function installReviewApi(scenario:ReviewScenario,modelUsage?:ReviewModel
    if(path==='/api/v1/statistics/usage'){const v=usage();if(scenario==='empty'){v.models=[];v.model_days=[];v.trend=[];v.providers=[];v.totals={...v.totals,total_tokens:null,cost_micro_usd:null,cost_status:'unknown'};}return response(v);}
    if(path==='/api/v1/devices/status')return response(scenario==='empty'?[]:reviewDevices);
    if(path==='/api/v1/clients')return response({clients:scenario==='empty'?[]:clients});
+   if(path==='/api/v1/quotas/capacity')return response(scenario==='empty'?{version:'quota-capacity-v1',scope:'center_observed_only',evaluated_at_ms:reviewNow,windows:[],constraints:[]}:reviewCapacity(scenario,url.searchParams));
    if(path==='/api/v1/quotas/model-usage'){
     const q=reviewQuota(scenario);
     const provider=url.searchParams.get('provider');

@@ -1,5 +1,13 @@
 # 中心上报协议 v1
 
+## TOO-769 实际窗口与容量完整性证明
+
+鉴权 `GET /api/v1/sync` 的 `account_usage_windows_v2` 允许发送 `AccountTokenUsage.version=2` 的 Codex 实际窗口（不限于旧周窗）；缺失/false 时不发送该扩展，旧周窗版本、稳定 ID、游标与不可变待传正文保持兼容。
+
+`capacity_evidence_v1` 允许可选 `Batch.capacity_evidence`，每批最多 32 条。字段为 `provider`（仅 codex/cursor/grok/agy）、已确认 `account_id`、非 default 的 `local_scope`、明确 `pool_id`、已知 `rule`、脱敏 `home_id`、不透明 `source_epoch`、`from_ms` / `through_ms` / `collected_at_ms`、`fact_count`（不超过单快照事实预算）和 `facts_digest`（排序去重后的稳定事实 ID 集合 SHA-256 键）。`source_epoch` 由 Home 分区、Home generation 和 binding generation 的键生成，不上传原始 generation。满足 `from <= through <= collected`；消费集合采用 `(from, through]`，起点只作配对锚点。账号/设备由鉴权 collector 与同批/既有 binding 验证，接收时间由中心写入。
+
+证明只声明客户端已完整导出的可信消费范围，不包含预测、原始正文、路径、凭据或原始本地 generation。中心分别核对该设备/Home 的已发布消费集合与账号事实的数量、ID 摘要、分量和完整发布状态；证明先到、部分发布或新增迟到消费尚未完成账号归属和新证明时不训练。不同设备、Home、binding 代次和规则不得拼接观测端点；无法唯一确定来源的交叠范围保持未知。当前套餐规则不由旧证明覆盖。订阅、购买 Credits 与实际扣费不混合；报价和预测不写回账目。当前只有 Codex 来源能提供这些证明，Cursor/Grok 身份及 AGY 明确模型成员映射不足时不伪造上报能力。见 [账号周期](../../../../docs/design/details/account-cycle-tokens.md) 与 [验证](../../../../docs/test/quota-capacity.md)。
+
 这是独立的 HTTPS/私网 HTTP 白名单 contract。身份来自 Pulse 配对凭证，payload 不声明客户端 ID、角色或执行设备。CoreService 仍仅用于本机 Swift/Helper UDS，新增本机同步 RPC 后精确握手版本为 `core-rpc-v9`；中心上报保持独立协议 v1。
 
 `POST /api/v1/pair` 以一次性采集码换取凭证，`POST /api/v1/batches` 发送持久批次；响应使用 Server 的 `code/data/request_id` envelope。Receipt 的版本、batch_id 和接收时间必须全部有效，本机才推进确认进度。设备凭证只在 Authorization Header 使用。
@@ -120,3 +128,11 @@ Provider 白名单新增 `agy`，Session SourceKind 为 `agy_local`，配额来�
 - AGY 配额按 `agy.gemini`、`agy.argon`、`agy.carbon`、`agy.claude_gpt`（未知池 `agy.pool.<slug>`）× `primary` / `secondary` 上报多配额池观测；账号使用 64 位 SHA-256 `account_scope` 摘要与标准化非敏感 `plan`，严禁携带邮箱原文、CSRF Token、完整路径或任何对话正文/思考过程。多机观测按账号/设备/窗口保留，不在中心相加百分比。
 - 鉴权 `GET /api/v1/sync` 返回 `multi_provider_account_usage: true` 表示中心支持多 Provider（含 `agy`）与多窗口时长的 `Batch.account_usage`。缺失/false 时 Helper 不发送非 Codex 账号周期用量，避免升级 Helper 破坏旧中心。`AccountTokenFact.reasoning_tokens` 可空，与 AGY `Contribution.reasoning_tokens` 保持一致以复现相同 `ContributionID`；AGY 口径校验 `total_tokens = input_tokens + output_tokens`。
 - AGY 被用户显式禁用（`provider_disabled`）时仅上报 `status="disabled"`，不将设备多机同步状态降级为 `partial` 错误。Server 应先于 App 升级；旧中心拒绝 AGY 时保留不可变队列，不能误当确认。
+
+消费范围允许在同一 `source_epoch` 下拆成多个不连续区间。跨身份边界的首笔增量在其消费时刻留下缺口，不属于任一完整事实集合；不能合并跨缺口的配对区间。每段继续独立核对完整事实数量和 digest，沿用现有能力与版本。
+
+TOO-769 调整：容量算法和结果仅在中心，Core 不增加预测 RPC。`capacity_evidence_v1` 的可选 `models` 仅适用于 `provider=agy,pool_id=agy.account`，最多64个当前模型，每个包含 `id`、`name` 以及最多256个 `observations`（`at_ms`、可空 `used_percent`、`reset_ms`）。可选 `aliases` 最多16项，仅用于来源明确提供的别名到当前model ID映射；不同型号不能重复占用同一别名。可选 `pool_id` / `pool_name` / `pool_basis=official_group_description`、`pool_members`（最多128项）和 `windows`（最多2项）仅用于官方成员声明及档位映射。共享组ID以 `agy.group:` 开头，不同池不能声明同一成员；窗口只接受 primary/300 和 secondary/10080，每个最多256个观测，缺少reset保留0。重复窗口、猜测分组依据及冲突成员拒绝。
+
+这些是夹读确认后的结构化事实，不含原始响应或凭据；来源没有明确声明时不推断共享关系。中心只在已核对的账号/Home/规则完整范围内使用观测训练；示例预算假设在中心定义，不作为来源额度事实、已消费金额或实测样本上传。未提供明确时长时不得推断 5h/周窗。旧证明可省略 models；旧能力协商与 outbox 继续兼容。
+
+真实数据复查补充：`account_usage_windows_v2` 同步最多28天、每个逻辑窗口最近4个仲裁后实际周期的消费事实（包括已结束周期），保留原稳定事实ID及账号绑定范围；旧周窗队列不重写。容量完整范围与这些保留周期对齐，规则变化仍切断范围。AGY可以单独上报 `(t,t]` / 0 facts 的当前目录；它不提供消费训练覆盖，中心按独立目录读取并排除其训练预算。目录和实际消费必须来自同设备/Home/规则。

@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	reportingv1 "github.com/SisyphusSQ/codex-pulse/api/codexpulse/reporting/v1"
 	"github.com/SisyphusSQ/codex-pulse/internal/providercontrol"
 	"github.com/SisyphusSQ/codex-pulse/internal/store"
 )
@@ -190,6 +191,14 @@ func (c *QuotaCollector) RefreshIfDue(ctx context.Context, force bool) OnlineRef
 	}
 
 	if err := providercontrol.WriteWithCommit(ctx, func() error {
+		if catalog, ok := c.store.(interface {
+			RecordAGYCapacityCatalog(context.Context, string, string, int64, []reportingv1.CapacityModel) error
+		}); ok {
+			models := capacityModels(result, atMS)
+			if err := catalog.RecordAGYCapacityCatalog(ctx, accountScope, result.PlanType, atMS, models); err != nil {
+				return err
+			}
+		}
 		if len(snapshots) > 0 {
 			if err := c.store.ReplaceAGYQuotaSnapshots(ctx, accountScope, snapshots); err != nil {
 				return err

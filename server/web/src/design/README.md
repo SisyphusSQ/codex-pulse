@@ -13,6 +13,17 @@
 
 启动`npm --prefix server/web run storybook`，打开`http://127.0.0.1:6007/`。设计决定、公开参考与范围见[设计说明](../../../../docs/design/details/multi-machine-reporting/storybook-design.md)。
 
+## TOO-769 完整账号模块
+
+在「功能场景 → 账号容量预测」查看实际 `QuotaAccounts` 页面，预测位于选中账号详情的最后，使用默认收起的容器；购买余额预测也归入该末尾容器。
+
+- [完整账号页与 Credits](http://127.0.0.1:6007/?path=/story/too-769-capacity-accounts--account-page)
+- [账号待确认](http://127.0.0.1:6007/?path=/story/too-769-capacity-accounts--unknown)
+- [AGY 多池与未知映射](http://127.0.0.1:6007/?path=/story/too-769-capacity-accounts--antigravity)
+- [390px 账号页](http://127.0.0.1:6007/?path=/story/too-769-capacity-accounts--mobile)
+
+`reviewApi` 已拦截容量接口并按账号、Provider、设备返回合成响应；这些故事不连接真实 Server。独立预测卡片故事已移除，以完整账号模块为准。
+
 ## TOO-523 追加预览
 
 - `Subscriptions.stories`：6条价目与订阅样稿，保留“模型价格 / 订阅与额度”两个主标签；订阅内按 Codex/Cursor/Grok 与个人/团队分类，参考官方购买页的套餐卡片和档位选择。模型标签直接复用正式 Pricing 页面，默认相关模型，一行一个模型，保留发布时间排序、近30天用量与历史版本。尚未替换正式订阅页。
@@ -31,3 +42,7 @@
 - Antigravity (AGY) 多配额池窗口：[AGY 按模型展开](http://127.0.0.1:6007/?path=/story/too-724-account-model-usage--agy-complete)、[AGY 切换周窗口](http://127.0.0.1:6007/?path=/story/too-724-account-model-usage--agy-weekly-switch)、[AGY 部分明细未知](http://127.0.0.1:6007/?path=/story/too-724-account-model-usage--agy-partial)、[AGY 390px 窄屏](http://127.0.0.1:6007/?path=/story/too-724-account-model-usage--agy-mobile)
 
 预览直接复用正式 `QuotaAccounts` 与 `AccountModelUsage` 组件，模拟接口按窗口 `provider`、`window_key` 和活跃状态返回对应的 `recorded_tokens` 与按模型 Token 明细。
+
+## TOO-769 中心账号容量预估
+
+完整账号模块入口：[账号页](http://127.0.0.1:6007/?path=/story/too-769-capacity-accounts--account-page)、[AGY](http://127.0.0.1:6007/?path=/story/too-769-capacity-accounts--antigravity)、[390px](http://127.0.0.1:6007/?path=/story/too-769-capacity-accounts--mobile)。预测位于选中账号最后，默认收起，按需请求；展开后主数字为整窗容量，当前剩余容量列在下方。购买 Credits 情景也归入该末尾容器，不插入原余额卡。Storybook 为合成接口与合成容量，不能作为真实预测准确率证据。

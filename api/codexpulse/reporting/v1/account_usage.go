@@ -5,6 +5,7 @@ import "math"
 // AccountTokenUsage 只记录当前已确认账号周期内新观察到的消耗，不承接 Home 历史。
 // 空 Facts 表示客户端已开始记录该周期，区别于旧客户端尚未提供能力。
 type AccountTokenUsage struct {
+	Version         int                `json:"version,omitempty"`
 	Provider        string             `json:"provider"`
 	AccountID       string             `json:"account_id"`
 	LocalScope      string             `json:"local_scope"`
@@ -50,7 +51,10 @@ func (u AccountTokenUsage) Valid() bool {
 	if span%60000 != 0 || span/60000 > 5256000 {
 		return false
 	}
-	if u.Provider == "codex" && span != 10080*60000 {
+	if u.Version != 0 && u.Version != 2 {
+		return false
+	}
+	if u.Provider == "codex" && u.Version != 2 && span != 10080*60000 {
 		return false
 	}
 	seen := map[string]bool{}

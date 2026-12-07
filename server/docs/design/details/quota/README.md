@@ -1,5 +1,7 @@
 # 中心配额与节奏
 
+TOO-769（算法 quota-capacity-v3）仅由中心 `server/internal/quotacapacity` 计算，通过 `/api/v1/quotas/capacity` 返回整窗与剩余容量、实测/参考估算、有效区间数和同池倍率。选中账号详情末尾的折叠区是唯一预测入口。schema v13 追加消费完整性证明与可选 AGY 当前模型元数据；只读查询核对同账号/设备/Home/池/规则事实集合和发布状态。详见 [API](../../../../api/quotas.md) 和 [算法与范围](../../../../../docs/design/details/quota/README.md)。
+
 目标是汇总多机观测并保留身份、周期和可信边界，而非叠加三台机器的额度百分比。网络白名单事实由 reporting 域持久化，quota 域只读并重建周期/当前投影；没有额外的周期真相表或自动 schema 写入。
 
 `quota_repo` 参数化查询，所有表读共享 Engine.ReadSnapshot；`quota_srv` 负责已验证管理员权限、身份分组、来源仲裁和 VO；`quota_controller` 负责严格参数解析和统一响应。DTO/VO 各自进入 quota 业务子包，没有新 DO，因为查询复用既有 reporting 表。
@@ -23,3 +25,7 @@
 TOO-524：普通 Windows/Headers/Observations 在SQL层排除 account_key=NULL，并按Codex账号套餐限定 codex/10080 或 Plus codex/300+10080；Credits在排名前排除NULL账号。RawHistory只供内部四周期维护扫描，不通过HTTP解析设置。摘要、节奏和后台诊断投影共用同一过滤规则，历史事实不删除。Web移除来源证据入口，保留节奏与历史；已知套餐缺失窗口显示未取得。
 
 TOO-701：Credits 的 DENSE_RANK 仅投影 ID，按原有效性分区选取两档时间及全部并列记录，再在同一 SQL 主键回读完整库存与到期明细。没有把两档排名替换为两条物理记录。账号周期 Token 在一条 SQL 内检查能力可用性并按整数商/余数汇总；未知返回不可用，已记录空范围返回零，200000 事实预算与机器来源筛选不变。真实结果与计划见 [TOO-701](../../../test/too-701-server-sql.md)。
+
+AGY 共享组和窗口取自来源的明确成员声明、档位映射和 bucket.window；未知关系保留旧模型自有窗口。参考估算先使用同池预算/完整区间小样本费用比，最后才使用明确展示的示例预算假设（5h $150、周 $600，纯未缓存输入，非官方额度）。`estimate.basis` 必须区分这些依据，窗口 `state=reference` 不能当作实测或实际账单。
+
+AGY滚动保留区间改变起点时，只核验当前目录同设备/Home/规则的最新消费声明，不拼接重叠旧代次。最新声明未完成digest、数量和发布完整性核对时，仍不能用于实测或小样本估算。

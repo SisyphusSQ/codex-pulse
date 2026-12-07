@@ -74,3 +74,22 @@ export async function getAccountModelUsage(accountKey:string,windowKey:string,cl
  if(!value||!Array.isArray(value.models))throw new ApiError(502);
  return value;
 }
+
+export interface CapacityMetric { value:string|null; reason:string }
+export interface CapacityEstimateBasis {source:string;version:string;token_basis:string;full_api_micros:string;input_micros_per_million?:string}
+export interface CapacityEstimate { tokens:CapacityMetric; api_micros:CapacityMetric; full_tokens:CapacityMetric; full_api_micros:CapacityMetric; method:string;basis?:CapacityEstimateBasis }
+export interface CapacityScenario { id:string; name:string; pool:string; variant:string; support:string; access:string; estimate:CapacityEstimate; samples?:number; rate_pp_per_usd?:string|null; multiplier?:string|null }
+export interface CapacityWindow {
+
+ pool_name?:string;window_minutes?:number;
+ provider:string; account:string; pool:string; window:string; scope:string; rule:string; price_version:string;
+ evaluated_at_ms:number; snapshot_at_ms:number; start_ms:number; reset_ms:number; state:string; reason:string; budget_unit:string;
+ baseline_model?:string; recent:CapacityEstimate; models:CapacityScenario[];
+ evidence:{intervals:number;span_ms:number;consumed_pp:number;from_ms:number;through_ms:number;components:string[];models:string[]};
+}
+export interface CapacityResponse {version:string;evaluated_at_ms:number;scope:string;windows:CapacityWindow[];constraints:{pool:string;model:string;variant:string;tokens:CapacityMetric;limiting_window:string}[]}
+export async function getCapacity(filter:QuotaFilter,signal?:AbortSignal):Promise<CapacityResponse>{
+ const value=await api.get<CapacityResponse>('/api/v1/quotas/capacity',params(filter),signal);
+ if(!value||!Array.isArray(value.windows)||!Array.isArray(value.constraints))throw new ApiError(502);
+ return value;
+}

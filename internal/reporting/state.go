@@ -522,7 +522,7 @@ func newFactBatchBuilder() *factBatchBuilder {
 }
 
 func (b *factBatchBuilder) empty() bool {
-	return len(b.batch.Accounts)+len(b.batch.Bindings)+len(b.batch.Quotas)+len(b.batch.Credits)+len(b.batch.Status)+len(b.batch.AccountUsage)+len(b.batch.PaidCredits) == 0
+	return len(b.batch.Accounts)+len(b.batch.Bindings)+len(b.batch.Quotas)+len(b.batch.Credits)+len(b.batch.Status)+len(b.batch.AccountUsage)+len(b.batch.PaidCredits)+len(b.batch.CapacityEvidence) == 0
 }
 
 func (b *factBatchBuilder) canMergeStructural(g reportingv1.Batch) bool {
@@ -530,7 +530,7 @@ func (b *factBatchBuilder) canMergeStructural(g reportingv1.Batch) bool {
 		len(b.batch.Credits)+len(g.Credits) > 100 ||
 		len(b.batch.PaidCredits)+len(g.PaidCredits) > 100 ||
 		len(b.batch.Status)+len(g.Status) > len(reportingv1.Providers) ||
-		len(b.batch.AccountUsage)+len(g.AccountUsage) > 32 {
+		len(b.batch.AccountUsage)+len(g.AccountUsage) > 32 || len(b.batch.CapacityEvidence)+len(g.CapacityEvidence) > 32 {
 		return false
 	}
 	newUsageFacts := 0
@@ -628,6 +628,7 @@ func (b *factBatchBuilder) add(g preparedFactGroup) {
 		b.usageFacts += len(u.Facts)
 	}
 	b.batch.AccountUsage = append(b.batch.AccountUsage, g.batch.AccountUsage...)
+	b.batch.CapacityEvidence = append(b.batch.CapacityEvidence, g.batch.CapacityEvidence...)
 	b.approxBytes += g.approxBytes
 }
 
@@ -784,6 +785,8 @@ func batchProvider(batch reportingv1.Batch) string {
 		return batch.Credits[0].Provider
 	case len(batch.PaidCredits) > 0:
 		return batch.PaidCredits[0].Provider
+	case len(batch.CapacityEvidence) > 0:
+		return batch.CapacityEvidence[0].Provider
 	case len(batch.AccountUsage) > 0:
 		return batch.AccountUsage[0].Provider
 	case len(batch.Accounts) > 0:

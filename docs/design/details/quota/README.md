@@ -1,5 +1,37 @@
 # Quota Trust Model
 
+## 中心额度容量预测（TOO-769）
+
+容量预测仅在中心 Server 计算和展示。`server/internal/quotacapacity` 是中心纯 Go 算法包；Helper 只采集、保存和上报结构化事实，macOS、Windows 不再提供预测 UI 或 Core RPC。原有额度、节奏、历史和 Credits 展示继续沿用。
+
+账号页 `/quota` 将“模型额度容量预估”放在选中账号详情的最后，位于模型用量、Reset Credits、节奏/历史、购买 Credits 之后，默认收起。展开后按模型显示各实际窗口的 **100% 整窗 API 等价值与 Token 容量**，当前剩余容量为次要信息。完整账号 Storybook 复用同一页面和折叠组件，不使用独立预测卡作为验收入口。
+
+模型范围与历史计价目录分开：Codex 仅预测 GPT-6 Astra 起的 6 / 6.1 / 6.2 系列（Astra、Sol、Luna、Terra 的已登记型号）；旧模型仅用于完整消费计价，不重新加入预测行。AGY 仅使用账号夹读确认后 `clientModelConfigs` 返回的当前模型目录；Cursor、Grok 保持空列表。
+
+默认样本为最近 7 天与可信账号、池、实际周期的交集，半衰期 3 天；单模型历史最多回看 28 天、4 个实际周期。至少 3 个非重叠区间、累计 30 分钟、额度变化达到 `max(5pp, 5×来源精度)`。reset、回补、换号、规则变化及来源冲突切断配对。稳定事实 ID 去重；不完整消费不能删除后继续训练。
+
+以百分点表示额度变化时，`k = Σ(w×消耗百分点) / Σ(w×API美元)`；整窗金额 `100/k`，当前剩余金额 `remaining_pp/k`。单模型实测直接使用该模型纯消费区间的 `Σ(w×Token)/Σ(w×额度比例)` 和费用比例，不再按混合模型结构二次折算。5h 与周窗独立校准。API 费用按同版本参考价格计算，缺价不隐藏已知 Token；整数使用十进制字符串，未知不等于零。耗尽时剩余为零，但已有整窗校准仍保留。
+
+“实测”优先；新模型样本不足时，在 **同账号、同池、同规则、同窗口已有可信预算和近期使用结构** 的前提下按参考价格折算并标注“参考估算”，不据此声称账号模型权限。API 价格本身不能推导订阅预算。倍率只相对同池、同窗口首个实测目标模型；没有实测基准不显示 1×。模型行互斥，不能相加。
+
+AGY 保存脱敏当前模型目录、自有 `quotaInfo`，以及来源明确声明的共享组和窗口。本机 schema v43 的 JSON 事实继续承载这些字段，不新增迁移。只有 `RetrieveUserQuotaSummary.groups[].description` 的明确成员声明，并结合 `GetUserStatus.groupedModels` 的 thinking 档位映射，才能归入共享池；相同百分比、reset 或名称家族不构成归池证据。5h/周窗取自明确的 bucket.window，未提供 reset 时保留0，不伪造活跃周期。旧元数据仍用模型自有额度。
+
+AGY 的参考估算分三层，5h与周窗分别处理：
+
+1. 满足完整样本门槛时，模型实测优先，其他当前型号使用同池已校准预算及参考价格；菜单中隐藏的 thinking 档位按既有完整价格目录精确计价。
+2. 已有至少1个完整区间、5个非零用量点、额度变化达到 `max(3pp, 3×精度)`、费用至少$0.15时，可按同池完整区间费用比先给小样本参考估算，标明来源 `small_sample_ratio`。没有将它当作正式实测门槛达标。
+3. 完全没有可用实测预算时，采用需求参考图的显式示例假设：5h $150、周 $600，不按套餐倍数放大。这些数不是官方配额、套餐保证或来自其他账号/额度池的预算。Token 按纯未缓存输入及当前型号参考输入价换算；剩余用本账号、本池、本窗口的最新比例。响应为 `reference_budget`，必须展示 `basis.source=example_budget`、预算、价格和情景。实测或小样本预算可用后自动替换。身份未确认、无明确池/窗口、来源冲突、陈旧剩余观测仍不伪造数值。
+
+整窗与剩余计算全部在中心执行，前端只格式化。算法口径为 `quota-capacity-v3`；示例假设单独版本为 `agy-example-budget-v1`。设计参考 [antigravity-usage-monitor 的分层费率估算](https://github.com/yuhuan-dev/antigravity-usage-monitor/blob/fbb452e383250f6fb1a8b9c3ffcd45e743b94518/sidecars/panel/backend/quota/reservation-estimates.mjs)：借鉴小样本费用比、实测/初步状态与成本密度思路，独立实现；该项目本身不会以$150/$600作为固定额度。未引入其预占、外部消耗归因或凭据/登录逻辑。
+
+Codex 独立缓存更新先在完整区间内按模型合并，合并后按四个互斥分量计价：未缓存输入、缓存读取、缓存写入、计费输出。Codex 推理计入输出，AGY 推理不重复增加。独立购买 Credits 在 `credits:<limit_id>` 结果中按适用官方 Standard 费率计算，属于当前余额容量，没有“100% 订阅整窗”；不与订阅预算混用，不生成实际扣费流水。
+
+Reporting 经 `account_usage_windows_v2` / `capacity_evidence_v1` 协商上报实际窗口事实、完整范围证明，以及 AGY 当前模型目录和自有额度数字。中心同时核对账号事实集合、同设备/Home 的全部已发布消费、完整状态和 digest；未发布或晚到消费使旧证明失效。设备、Home、账号绑定和规则代次不可拼接；模型权限只能由截止时刻已知证据确认。网络契约见 [Reporting](../../../../api/codexpulse/reporting/v1/README.md)，验证及实际环境边界见 [容量验证](../../../test/quota-capacity.md)。
+
+Codex每个窗口的训练证明和历史额度点均沿用当前额度所选设备；显式设备筛选优先，设备不同的副本不参与该窗口配对，缓存也按设备隔离。
+
+长会话首次增量跨账号确认边界时，以该消费时刻切断完整范围，保留此前、此后分别已确认的区间；不能跨缺口配对，也不能因一笔无法归属的晚到首笔增量删除之前的可信历史。AGY 未初始化且无业务表的备用摘要库视为尚未配置，不阻断其他已配置来源；损坏库、未知结构及读取失败继续阻断完整性证明。完整来源不等于样本充足，缺少实际模型额度变化时按上述分层给出明确标注的参考情景，不能将假设记作实测证据。
+
 Windows 复用下述账户、窗口、Reset Credits 和 LKG 合同，通过原生 App/CLI 的 stdio App Server 获取。Windows 的程序发现、confirmed Home 文件 ID 绑定、Job Object 与无 Shell npm 入口见 [Windows 原生客户端](../native-windows-client/README.md)，开发证据和真实验收区别见 [Windows 验收](../../../test/windows-client.md)。公开 RPC 语义以 [OpenAI App Server 文档](https://learn.chatgpt.com/docs/app-server) 为参照，实际安装仍须通过能力与身份检查；不因上游提供登录或 reset 消费接口而新增这些操作。
 
 ## 问题
@@ -330,3 +362,7 @@ Go Helper 是唯一业务事实源：`internal/creditbalance` 校验有界精确
 消耗合同当前为 `consumption_state=source_unavailable`，今日/7天/30天显示未知。2026-11-11 核对 Codex CLI 0.167.1：公开 schema 中 `account/usage/read` 的 `estimatedUsageCreditsMicros` 仍明确为估算；没有可验证的账号实际扣费流水。未来接入实际流水须保留扣费/充值/退款/调整的类型、单位、发生时间及稳定事件 ID，以幂等事件聚合周期消耗；不能使用余额差分、请求接收时间或 Token 价格冒充它。此后才能开放对应消耗数值。
 
 验证入口与已执行范围见[Credits 验收](../../../test/paid-credits.md)。
+
+### 真实数据验证补充（2026-12-07）
+
+实际消费导出为跨平台文件 `internal/reporting/account_window_usage.go`，经能力协商补传最近28天、每窗口最多4个仲裁后周期，包含已结束周期；完整范围证明采用相同周期下界，仍切断换号与规则变化，避免reset后历史事实丢失。AGY当前目录独立于消费完整性，通过真实空范围 `(t,t]` 传输；零跨度记录既不形成覆盖，也不占训练证明预算。中心将该目录约束在同设备、Home及规则内使用。来源不完整时不生成容量；可信额度为0时仅剩余为0，整窗仍需校准。实际数据条件与未通过项见[真实账号结果](../../../test/too-769-real-accounts.md)。
