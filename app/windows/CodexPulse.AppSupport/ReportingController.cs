@@ -138,6 +138,7 @@ public static class ReportingCopy
         "processing"=>l.Text("中心正在处理，保留待确认批次","Center processing; batches remain unconfirmed"),
         "publication_failed"=>l.Text("中心处理失败，其他同步继续","Center publication failed; other sync continues"),
         "disabled"=>l.Text("已关闭","Disabled"),"ready"=>l.Text("已准备，等待增量同步","Ready; awaiting incremental sync"),
+        "opencode_center_unsupported"=>l.Text("中心暂不支持 OpenCode 2，已保留待同步用量","The center does not support OpenCode 2 yet. Pending usage is retained."),
         "partial"=>l.Text("部分来源可用","Some sources available"),"offline"=>l.Text("连接失败，等待有界重试","Offline; awaiting bounded retry"),
         "reconnect_required"=>l.Text("凭证已失效，请重新配对","Credential invalid; pair again"),"protocol_rejected"=>l.Text("协议校验失败，修复或更新后可立即同步重试","Protocol validation failed; sync now after fixing or updating"),
         "queue_full"=>l.Text("队列已满，保留待发送数据","Queue full; pending data retained"),"source_budget_exceeded"=>l.Text("来源快照超过总预算","Source snapshot exceeds budget"),

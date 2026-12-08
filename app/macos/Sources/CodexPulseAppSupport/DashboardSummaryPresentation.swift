@@ -212,6 +212,9 @@ public struct DashboardSummaryPresentation: Equatable, Sendable {
         }
 
         public func usageCoverageNote(localization: AppLocalization) -> String? {
+            if provider == .opencode {
+                return localization.textValue(coverage == .partial ? "OpenCodePartialUnpriced" : "OpenCodeUnpriced")
+            }
             guard provider == .dsh else { return nil }
             if let missingUsageRequestCount, missingUsageRequestCount > 0 {
                 return localization.quantity("dsh.missing_usage", count: missingUsageRequestCount)
@@ -226,7 +229,9 @@ public struct DashboardSummaryPresentation: Equatable, Sendable {
         }
 
         public func costDetails(localization: AppLocalization) -> CostDetails {
-            var estimatedText = Self.costText(estimatedCost, localization: localization)
+            var estimatedText = provider == .opencode
+                ? localization.textValue("OpenCodeUnpricedLabel")
+                : Self.costText(estimatedCost, localization: localization)
             if costState == .partial, estimatedCost.isKnown {
                 estimatedText = localization.format(
                     "dashboard.cost.partial_estimate",

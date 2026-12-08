@@ -15,13 +15,14 @@ public sealed class Workspace
         "grok" => "Grok",
         "dsh" => "DSH",
         "agy" => "Antigravity",
+        "opencode" => "OpenCode 2",
         _ => provider
     };
     public static string ProviderCompactName(string provider) => provider == "agy" ? "AGY" : ProviderDisplayName(provider);
     public static bool SupportsInvocationUsage(string? provider) => provider is "codex" or "dsh";
     public static bool SupportsThroughput(string? provider) => provider is "codex" or "agy";
     public static bool SupportsAccountSnapshot(string? provider) => provider is "codex" or "cursor" or "grok" or "agy";
-    public static bool SupportsQuota(string? provider) => provider is not (null or "" or "dsh");
+    public static bool SupportsQuota(string? provider) => provider is "codex" or "cursor" or "grok" or "agy";
     public Feature Feature { get; private set; } = Feature.Summary;
     public string? Provider { get; private set; }
     public string? TrayProvider { get; private set; }

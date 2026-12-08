@@ -2316,9 +2316,9 @@ private func testDashboardSummaryIsIndependentOfProviderSelector() async throws 
     )
     try expect(
         newUser.selectedFeature == .dashboardSummary
-            && AgentProvider.allCases.map(\.rawValue) == ["codex", "cursor", "grok", "dsh", "agy"]
+            && AgentProvider.allCases.map(\.rawValue) == ["codex", "cursor", "grok", "dsh", "agy", "opencode"]
             && !AgentProvider.allCases.map(\.rawValue).contains("all"),
-        "new users must land on the summary page and all five providers must remain scoped"
+        "new users must land on the summary page and all six providers must remain scoped"
     )
     newUser.navigate(to: .projects)
     try expect(
@@ -8010,7 +8010,7 @@ private func testAgentProviderScopesAndIndependentPersistence() async throws {
     )
 	let grokUsage = FeatureRequestFactory.usage(range: .today, provider: .grok)
 	try expect(
-		AgentProvider.allCases.map(\.rawValue) == ["codex", "cursor", "grok", "dsh", "agy"]
+		AgentProvider.allCases.map(\.rawValue) == ["codex", "cursor", "grok", "dsh", "agy", "opencode"]
 			&& AgentProvider.grok.title == "Grok"
 			&& AgentProvider.agy.title == "Antigravity"
 			&& grokUsage.provider.provider == AgentProvider.grok.rawValue,
@@ -14398,8 +14398,8 @@ private func makeAGYQuotaWindow(
 
 private func testAGYProviderRoutingAndFiveWayFallback() throws {
     try expect(
-        AgentProvider.allCases.map(\.rawValue) == ["codex", "cursor", "grok", "dsh", "agy"],
-        "AgentProvider must preserve 5-way order codex -> cursor -> grok -> dsh -> agy"
+        AgentProvider.allCases.map(\.rawValue) == ["codex", "cursor", "grok", "dsh", "agy", "opencode"],
+        "AgentProvider must preserve the existing order with OpenCode appended"
     )
     try expect(
         AgentProvider.agy.title == "Antigravity"

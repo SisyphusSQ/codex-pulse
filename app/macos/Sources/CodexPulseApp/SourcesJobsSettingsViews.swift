@@ -514,6 +514,9 @@ struct SettingsView: View {
                     providerSection(.grok, response: response)
                     providerSection(.dsh, response: response)
                     providerSection(.agy, response: response)
+                    if editable(AgentProvider.opencode.settingsIntentFieldKey, response) {
+                        providerSection(.opencode, response: response)
+                    }
                     refreshSection(response)
                     updatesSection(response)
                     uiSection(response)
@@ -646,7 +649,7 @@ struct SettingsView: View {
         let state = ProviderCatalog(response).state(for: provider)
         let subSwitchesEnabled = state?.effective == .enabled
         return Section(provider.title) {
-            if provider == .agy {
+            if provider == .agy || provider == .opencode {
                 Picker("启用模式", selection: providerIntentBinding(provider)) {
                     Text("自动发现").tag(Codexpulse_Core_V1_ProviderIntent.auto)
                     Text("始终启用").tag(Codexpulse_Core_V1_ProviderIntent.enabled)
@@ -654,7 +657,7 @@ struct SettingsView: View {
                 }
                 .pickerStyle(.segmented)
                 .disabled(!editable(provider.settingsIntentFieldKey, response) || settingsAreBusy)
-                .accessibilityIdentifier("settings.provider.agy.intent")
+                .accessibilityIdentifier("settings.provider.\(provider.rawValue).intent")
             } else {
                 Toggle(providerMasterTitle(provider), isOn: providerMasterBinding(provider))
                     .disabled(!editable(provider.settingsIntentFieldKey, response) || settingsAreBusy)
@@ -716,6 +719,16 @@ struct SettingsView: View {
                 Text("通过本机回环 Language Server 读取账号与多池配额；关闭后停止所有本机 LS RPC 请求，不影响本地轨迹统计。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+            case .opencode:
+                TextField(
+                    model.localization.textValue("OpenCodeDatabasePathLabel"),
+                    text: draftBinding(\.openCodePaths),
+                    axis: .vertical
+                )
+                .disabled(settingsAreBusy)
+                Text(model.localization.textValue("OpenCodeDatabasePathHint"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             case .grok:
                 Toggle("启用 Grok 额度采集", isOn: draftBinding(\.grokQuotaEnabled))
                     .disabled(
@@ -741,6 +754,7 @@ struct SettingsView: View {
         case .grok: "启用 Grok"
         case .dsh: "启用 DSH"
         case .agy: "启用 Antigravity"
+        case .opencode: "OpenCode 2"
         }
     }
 

@@ -58,7 +58,7 @@ internal sealed class DashboardPage : FeaturePage
         var picker=new ComboBox { MinWidth=160, HorizontalAlignment=HorizontalAlignment.Right };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(picker,L.Text("年度活动客户端","Annual activity client"));
         picker.Items.Add(new ComboBoxItem { Tag="",Content=L.Text("全部客户端","All clients") });
-        foreach(var provider in Host.Workspace.EnabledProviders) picker.Items.Add(new ComboBoxItem{Tag=provider,Content=MainWindow.ProviderName(provider)});
+        foreach(var provider in response.ActivityProviderCoverage.Select(item => item.Provider)) picker.Items.Add(new ComboBoxItem{Tag=provider,Content=MainWindow.ProviderName(provider)});
         picker.SelectedItem=picker.Items.Cast<ComboBoxItem>().FirstOrDefault(item=>(string)item.Tag==activityProvider)??picker.Items[0];
         picker.SelectionChanged+=(_,_)=>{ if(picker.SelectedItem is ComboBoxItem {Tag:string provider}) {activityProvider=provider;RenderActivity();} };
         activityCard.Children.Add(PresentationControls.SectionHeader(L.Text("年度活动","Annual activity"),picker));
@@ -80,7 +80,7 @@ internal sealed class DashboardPage : FeaturePage
         details.Children.Add(PresentationControls.Heading(L.Text("客户端明细","Client details")));
         details.Children.Add(PresentationControls.Caption(L.Text("API 等价估算与官方金额分别展示","API estimates and reported amounts are shown separately")));
         details.Children.Add(PresentationControls.Table([L.Text("客户端","Client"),"Token",L.Text("API 等价估算","API estimate"),L.Text("官方金额","Reported amount"),L.Text("覆盖","Coverage")],
-            response.Providers.Select(provider=>new[]{MainWindow.ProviderName(provider.Provider),L.Tokens(provider.Totals?.TotalTokens),L.Money(provider.Totals?.EstimatedUsdMicros),L.Money(provider.ReportedUsdMicros),Coverage(provider.CoverageState)+" / "+Coverage(provider.CostState)})));
+            response.Providers.Select(provider=>new[]{MainWindow.ProviderName(provider.Provider),L.Tokens(provider.Totals?.TotalTokens),provider.Provider=="opencode"?L.Text("未计价","Unpriced"):L.Money(provider.Totals?.EstimatedUsdMicros),L.Money(provider.ReportedUsdMicros),Coverage(provider.CoverageState)+" / "+Coverage(provider.CostState)})));
         panel.Children.Add(PresentationControls.Card(details));
         if(response.Providers.Count==0) panel.Children.Add(Text(L.Text("尚未启用客户端，可在设置中启用来源。","No clients are enabled. Enable a source in Settings.")));
     }

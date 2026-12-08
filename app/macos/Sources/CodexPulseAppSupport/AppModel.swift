@@ -706,7 +706,7 @@ public final class AppModel: ObservableObject {
                 ?? localization.textValue("正在读取 Grok 账户信息")
         case .codex:
             return codexCardFallbackText(quota: statusOverviewResponses[.codex]?.quota)
-        case .none:
+        case .none, .opencode:
             return ""
         }
     }
@@ -913,6 +913,7 @@ public final class AppModel: ObservableObject {
 	}
 
 	public func openMainWindowProvider(_ provider: AgentProvider) {
+		guard provider != .opencode else { return }
 		selectProvider(provider)
 		navigate(to: .overview)
 	}
@@ -2816,6 +2817,7 @@ public final class AppModel: ObservableObject {
         case .cursor: "quota_cursor"
         case .grok: "quota_grok"
         case .agy: "quota_agy"
+        case .opencode: nil
         case .dsh: nil
         }
         return domains.contains("index")

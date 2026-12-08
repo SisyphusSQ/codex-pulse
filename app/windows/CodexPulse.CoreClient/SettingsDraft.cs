@@ -30,6 +30,8 @@ public static class SettingsDraft
             CodexAccounts = new SettingsCodexAccountsUpdate { RetainQuotaHistory = snapshot.CodexAccounts.RetainQuotaHistory }
         };
         result.Providers.AddRange(snapshot.Providers.Select(provider => new SettingsProviderUpdate { Provider = provider.Provider, Intent = provider.Intent }));
+        if (snapshot.Providers.Any(provider => provider.Provider == "opencode"))
+            result.OpencodeSources = snapshot.OpencodeSources?.Clone() ?? new OpenCodeSourceSettings();
         return result;
     }
 }

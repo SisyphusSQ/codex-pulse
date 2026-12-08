@@ -41,7 +41,7 @@ struct DashboardSummaryView: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(AppFeature.dashboardSummary.title(localization: model.localization))
                     .font(.title.bold())
-                Text(model.localization.textValue("跨 Codex、Cursor、Grok、DSH 和 Antigravity 查看 Token、成本与额度"))
+                Text(model.localization.textValue("DashboardAllClientSubtitle"))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
@@ -95,6 +95,7 @@ private enum DashboardActivityScope: String, CaseIterable, Identifiable {
     case grok
     case dsh
     case agy
+    case opencode
 
     var id: String { rawValue }
 
@@ -106,6 +107,7 @@ private enum DashboardActivityScope: String, CaseIterable, Identifiable {
         case .grok: .grok
         case .dsh: .dsh
         case .agy: .agy
+        case .opencode: .opencode
         }
     }
 
@@ -670,70 +672,79 @@ private struct DashboardSummaryContentView: View {
         .accessibilityIdentifier("dashboard.summary.tool-model-usage")
     }
 
+    @ViewBuilder
     private func toolAndModelUsageRow(
         _ card: DashboardSummaryPresentation.ProviderCard
     ) -> some View {
         let totalTokens = chartValue(presentation.totals.tokens)
         let fraction = card.tokenShare(of: presentation.totals.tokens)
         let costDetails = card.costDetails(localization: localization)
-        return Button {
-            onOpenProvider(card.provider)
-        } label: {
-            HStack(alignment: .center, spacing: 12) {
-                Image(systemName: providerSymbol(card.provider))
-                    .font(.title3.weight(.semibold))
-                    .foregroundStyle(providerColor(card.provider))
-                    .frame(width: 24)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(card.provider.title)
-                        .font(.headline)
-                    Text(providerModelCaption(card, costDetails: costDetails))
-                        .font(.caption)
+        let row = HStack(alignment: .center, spacing: 12) {
+            Image(systemName: providerSymbol(card.provider))
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(providerColor(card.provider))
+                .frame(width: 24)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(card.provider.title)
+                    .font(.headline)
+                Text(providerModelCaption(card, costDetails: costDetails))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.72)
+                if let note = card.usageCoverageNote(localization: localization) {
+                    Text(note)
+                        .font(.caption2)
                         .foregroundStyle(.secondary)
+                }
+                if let reportedText = costDetails.reportedText {
+                    Text(reportedText)
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
                         .lineLimit(1)
-                        .minimumScaleFactor(0.72)
-                    if let note = card.usageCoverageNote(localization: localization) {
-                        Text(note)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
-                    if let reportedText = costDetails.reportedText {
-                        Text(reportedText)
-                            .font(.caption2)
-                            .foregroundStyle(.tertiary)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.8)
-                    }
+                        .minimumScaleFactor(0.8)
                 }
-                .frame(width: 150, alignment: .leading)
-                DashboardUsageCompositionBar(
-                    segments: modelSegments(for: card),
-                    total: totalTokens,
-                    localization: localization
-                )
-                .frame(minWidth: 120, maxWidth: .infinity)
-                VStack(alignment: .trailing, spacing: 3) {
-                    Text(fraction.map { localization.percent($0 * 100, fractionDigits: 1) } ?? "—")
-                        .font(.headline)
-                        .monospacedDigit()
-                    Text(metricText(card.tokens, localization: localization))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                }
-                .frame(width: 76, alignment: .trailing)
-                Image(systemName: "chevron.right")
-                    .font(.caption.bold())
-                    .foregroundStyle(.tertiary)
             }
-            .padding(.vertical, 2)
-            .contentShape(Rectangle())
+            .frame(width: 150, alignment: .leading)
+            DashboardUsageCompositionBar(
+                segments: modelSegments(for: card),
+                total: totalTokens,
+                localization: localization
+            )
+            .frame(minWidth: 120, maxWidth: .infinity)
+            VStack(alignment: .trailing, spacing: 3) {
+                Text(fraction.map { localization.percent($0 * 100, fractionDigits: 1) } ?? "—")
+                    .font(.headline)
+                    .monospacedDigit()
+                Text(metricText(card.tokens, localization: localization))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+            }
+            .frame(width: 76, alignment: .trailing)
+            Image(systemName: "chevron.right")
+                .font(.caption.bold())
+                .foregroundStyle(.tertiary)
+                .opacity(card.provider == .opencode ? 0 : 1)
+                .accessibilityHidden(true)
         }
-        .buttonStyle(.plain)
-        .keyboardShortcut(shortcut(for: card.provider), modifiers: [.command, .shift])
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("dashboard.summary.provider.\(card.provider.rawValue)")
-        .accessibilityHint(localization.format("dashboard.open.provider", card.provider.title))
+        .padding(.vertical, 2)
+        .contentShape(Rectangle())
+        if card.provider == .opencode {
+            row.accessibilityElement(children: .combine)
+                .accessibilityIdentifier("dashboard.summary.provider.opencode")
+        } else {
+            Button {
+                onOpenProvider(card.provider)
+            } label: {
+                row
+            }
+            .buttonStyle(.plain)
+            .keyboardShortcut(shortcut(for: card.provider), modifiers: [.command, .shift])
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("dashboard.summary.provider.\(card.provider.rawValue)")
+            .accessibilityHint(localization.format("dashboard.open.provider", card.provider.title))
+        }
     }
 
     private func providerDistributionSection(fillsProposedHeight: Bool) -> some View {
@@ -911,6 +922,7 @@ private struct DashboardSummaryContentView: View {
         case .grok: "sparkles"
         case .dsh: "bolt"
         case .agy: "atom"
+        case .opencode: "terminal"
         }
     }
 
@@ -1163,6 +1175,7 @@ private struct DashboardSummaryContentView: View {
         case .grok: "3"
         case .dsh: "4"
         case .agy: "5"
+        case .opencode: "6"
         }
     }
 
@@ -1203,6 +1216,7 @@ private func providerColor(_ provider: AgentProvider) -> Color {
         case .grok: .purple
         case .dsh: .teal
         case .agy: .mint
+        case .opencode: .pink
         }
     }
 

@@ -1046,7 +1046,7 @@ private struct MenuBarPopoverView: View {
 			} else {
 				statusLoadingContent
 			}
-        case .none:
+        case .none, .opencode:
             VStack(spacing: 16) {
                 ContentUnavailableView {
                     Label("尚未启用客户端", systemImage: "switch.2")

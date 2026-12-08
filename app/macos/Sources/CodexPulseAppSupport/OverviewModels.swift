@@ -1025,6 +1025,8 @@ public struct StatusBarQuotaPresentation: Equatable, Sendable {
     public init?(_ overview: OverviewPresentation) {
         let localization = AppLocalizationRegistry.shared.current
         switch overview.provider {
+        case .opencode:
+            return nil
         case .agy:
             if let tightest = AGYQuotaPoolResolver.tightestNonExpiredWindow(
                 from: overview.quotaWindows,

@@ -2136,6 +2136,7 @@ public actor AppRuntime {
         case .cursor: "quota_cursor"
         case .grok: "quota_grok"
         case .agy: "quota_agy"
+        case .opencode: nil
         case .dsh: nil
         }
     }

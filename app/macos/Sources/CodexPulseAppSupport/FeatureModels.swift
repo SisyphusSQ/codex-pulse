@@ -224,6 +224,8 @@ public struct SettingsDraft: Equatable, Sendable {
     public var grokIntent: Codexpulse_Core_V1_ProviderIntent
     public var dshIntent: Codexpulse_Core_V1_ProviderIntent
     public var agyIntent: Codexpulse_Core_V1_ProviderIntent
+    public var openCodeIntent: Codexpulse_Core_V1_ProviderIntent
+    public var openCodePaths: String
 
     public init(_ response: Codexpulse_Core_V1_SettingsResponse) {
         let snapshot = response.snapshot
@@ -250,6 +252,8 @@ public struct SettingsDraft: Equatable, Sendable {
         grokIntent = catalog.state(for: .grok)?.intent ?? .auto
         dshIntent = catalog.state(for: .dsh)?.intent ?? .auto
         agyIntent = catalog.state(for: .agy)?.intent ?? .auto
+        openCodeIntent = catalog.state(for: .opencode)?.intent ?? .auto
+        openCodePaths = snapshot.opencodeSources.databasePaths.joined(separator: "\n")
     }
 
     public func makeRequest(
@@ -327,6 +331,13 @@ public struct SettingsDraft: Equatable, Sendable {
                 intent: editable.contains("providers.agy.intent") ? agyIntent : current.agyIntent
             ),
         ]
+        if editable.contains("providers.opencode.intent") {
+            request.providers.append(providerUpdate(provider: .opencode, intent: openCodeIntent))
+            if openCodePaths != current.openCodePaths {
+                request.opencodeSources.databasePaths = openCodePaths.split(whereSeparator: \.isNewline)
+                    .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            }
+        }
         return request
     }
 
@@ -353,6 +364,7 @@ public struct SettingsDraft: Equatable, Sendable {
         case .grok: grokIntent
         case .dsh: dshIntent
         case .agy: agyIntent
+        case .opencode: openCodeIntent
         }
     }
 
@@ -363,6 +375,7 @@ public struct SettingsDraft: Equatable, Sendable {
         case .grok: grokIntent = intent
         case .dsh: dshIntent = intent
         case .agy: agyIntent = intent
+        case .opencode: openCodeIntent = intent
         }
     }
 

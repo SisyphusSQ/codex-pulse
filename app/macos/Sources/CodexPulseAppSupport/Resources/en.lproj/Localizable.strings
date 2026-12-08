@@ -1094,3 +1094,10 @@
 "DSH 概览" = "DSH overview";
 "最近会话" = "Recent sessions";
 "%@ · 按最近活动排序" = "%@ · Sorted by recent activity";
+
+"OpenCodeDatabasePathLabel" = "OpenCode 2 database paths";
+"OpenCodeDatabasePathHint" = "One absolute path per line. Leave blank for automatic discovery.";
+"OpenCodeUnpriced" = "OpenCode 2 usage is unpriced.";
+"OpenCodePartialUnpriced" = "Partial collection · OpenCode 2 usage is unpriced.";
+"DashboardAllClientSubtitle" = "View recorded tokens, priced usage, and available quotas across clients";
+"OpenCodeUnpricedLabel" = "Unpriced";
