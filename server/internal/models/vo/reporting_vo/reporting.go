@@ -4,6 +4,7 @@ import reportingv1 "github.com/SisyphusSQ/codex-pulse/api/codexpulse/reporting/v
 
 // SyncView 只显示当前采集客户端的提交进度，不接受其他客户端ID。
 type SyncView struct {
+	OpenCodeSummary           bool   `json:"opencode_summary_v1"`
 	CapacityEvidence          bool   `json:"capacity_evidence_v1"`
 	AccountUsageWindowsV2     bool   `json:"account_usage_windows_v2"`
 	PaidCredits               bool   `json:"paid_credits"`

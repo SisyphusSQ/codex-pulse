@@ -138,7 +138,7 @@ func decodePreferences(content []byte) (Snapshot, bool, error) {
 		}
 		migrated, err := migrateV3ToV4(legacy)
 		return migrated, true, err
-	case preferencesSchemaV4, preferencesSchemaV5:
+	case preferencesSchemaV4, preferencesSchemaV5, preferencesSchemaV6:
 		value, err := decodeLegacyTypedPreferences(content, *discriminator.SchemaVersion)
 		return value, err == nil, err
 	case CurrentPreferencesSchemaVersion:
@@ -149,7 +149,7 @@ func decodePreferences(content []byte) (Snapshot, bool, error) {
 	}
 }
 
-// decodeLegacyTypedPreferences 解码与当前 Snapshot 同构、但缺少后续版本字段的 v4/v5 文档。
+// decodeLegacyTypedPreferences 解码与当前 Snapshot 同构、但缺少后续版本字段的旧文档。
 // 严格 shape 校验保证旧文档不含新字段，随后显式补齐新版本默认值。
 func decodeLegacyTypedPreferences(content []byte, version int) (Snapshot, error) {
 	if err := validateTypedJSONShape(content, version); err != nil {
@@ -165,7 +165,10 @@ func decodeLegacyTypedPreferences(content []byte, version int) (Snapshot, error)
 	if version == preferencesSchemaV4 {
 		value.Providers.DSH = ProviderPreference{Intent: ProviderIntentAuto}
 	}
-	applyAGYDefaults(&value.Providers, &value.Online)
+	if version < preferencesSchemaV6 {
+		applyAGYDefaults(&value.Providers, &value.Online)
+	}
+	value.Providers.OpenCode.Intent = ProviderIntentAuto
 	if err := validatePreferences(value); err != nil {
 		return Snapshot{}, err
 	}
@@ -194,6 +197,7 @@ func decodeV3Preferences(content []byte) (v3Snapshot, error) {
 	}
 	value.Providers.DSH = ProviderPreference{Intent: ProviderIntentAuto}
 	applyAGYDefaults(&value.Providers, &value.Online)
+	value.Providers.OpenCode.Intent = ProviderIntentAuto
 	current := Snapshot{
 		SchemaVersion: CurrentPreferencesSchemaVersion,
 		Revision:      value.Revision, Onboarding: value.Onboarding, CodexHome: CloneCodexHome(value.CodexHome),

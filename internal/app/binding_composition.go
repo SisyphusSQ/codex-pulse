@@ -16,6 +16,7 @@ import (
 	"github.com/SisyphusSQ/codex-pulse/internal/cursorprovider"
 	"github.com/SisyphusSQ/codex-pulse/internal/dshprovider"
 	"github.com/SisyphusSQ/codex-pulse/internal/grokprovider"
+	"github.com/SisyphusSQ/codex-pulse/internal/opencodeprovider"
 	"github.com/SisyphusSQ/codex-pulse/internal/preferences"
 	"github.com/SisyphusSQ/codex-pulse/internal/providercontrol"
 	"github.com/SisyphusSQ/codex-pulse/internal/providerrefresh"
@@ -229,6 +230,8 @@ func composeCoreGraph(
 	if controller != nil {
 		summaryService.BindStates(controller)
 	}
+	openCodeService := opencodeprovider.New(repository, preferenceStore)
+	summaryService.BindOpenCode(openCodeService)
 	awareInvalidation.summary = summaryService
 	cursorService.SetRefreshNotifier(func() {
 		notifyQueryInvalidation(invalidation, context.Background(), core.InvalidationIndex)
@@ -263,6 +266,7 @@ func composeCoreGraph(
 		Grok:         providerrefresh.NewGrokAdapter(grokService, time.Now),
 		DSH:          providerrefresh.NewDSHAdapter(dshService, time.Now),
 		AGY:          providerrefresh.NewAGYAdapter(agyService, time.Now),
+		OpenCode:     providerrefresh.OpenCodeAdapter{Service: openCodeService},
 		Controller:   controller,
 		Invalidation: invalidationAdapter{notifier: invalidation},
 		Now:          time.Now,

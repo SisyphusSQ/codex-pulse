@@ -7,6 +7,7 @@ import (
 	"time"
 
 	reportingv1 "github.com/SisyphusSQ/codex-pulse/api/codexpulse/reporting/v1"
+	"github.com/SisyphusSQ/codex-pulse/internal/opencodeprovider"
 	"github.com/SisyphusSQ/codex-pulse/internal/preferences"
 	"github.com/SisyphusSQ/codex-pulse/internal/store"
 )
@@ -46,6 +47,8 @@ func (e *Exporter) source(ctx context.Context, provider string, start int64) (st
 		intent = prefs.Providers.DSH.Intent
 	case "agy":
 		intent = prefs.Providers.AGY.Intent
+	case reportingv1.OpenCodeProvider:
+		intent = prefs.Providers.OpenCode.Intent
 	case "grok":
 		intent = prefs.Providers.Grok.Intent
 	default:
@@ -62,6 +65,20 @@ func (e *Exporter) source(ctx context.Context, provider string, start int64) (st
 		return store.ReportingSource{}, err
 	}
 	s := store.ReportingSource{StartAtMS: start, Partition: partition, HomeID: e.state.HomeID("provider", provider, partition)}
+	if provider == reportingv1.OpenCodeProvider {
+		prior, err := e.repository.OpenCodeSources(ctx)
+		if err != nil {
+			return s, err
+		}
+		ids, visible, incomplete := opencodeprovider.ReportingLocations(prefs.OpenCodeDatabasePaths, prior)
+		if !visible {
+			return s, store.ErrReportingSource
+		}
+		s.OpenCodeSourceIDs = ids
+		s.OpenCodeIncomplete = incomplete
+		s.Partition = reportingv1.Key(ids...)
+		s.HomeID = e.state.HomeID("provider", provider, s.Partition)
+	}
 	if provider == "codex" {
 		if prefs.CodexHome == nil {
 			return s, store.ErrReportingSource
@@ -99,6 +116,12 @@ func (e *Exporter) Page(ctx context.Context, provider, after string, start int64
 	if err != nil || later.HomeID != before.HomeID {
 		return ExportPage{}, store.ErrReportingSource
 	}
+	if later.OpenCodeIncomplete {
+		page.Authority = false
+		for i := range page.Sessions {
+			page.Sessions[i].Complete = false
+		}
+	}
 	return ExportPage{Sessions: page.Sessions, Next: page.Next, Authority: page.Authority}, nil
 }
 
@@ -123,6 +146,9 @@ func (e *Exporter) Status(ctx context.Context, provider string, start int64) (re
 	}
 	if err != nil || source.HomeID != later.HomeID {
 		return reportingv1.DeviceStatus{Provider: provider, Status: "source_unavailable"}, nil
+	}
+	if later.OpenCodeIncomplete && status.Status == "ready" {
+		status.Status = "partial"
 	}
 	return status, nil
 }

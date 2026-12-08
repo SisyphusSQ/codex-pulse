@@ -137,6 +137,7 @@ func TestV3PreferencesMigrateQuotaHistoryRetentionToEnabled(t *testing.T) {
 	}
 	content = removeNestedJSONField(t, content, "providers", "dsh")
 	content = removeNestedJSONField(t, content, "providers", "agy")
+	content = removeNestedJSONField(t, content, "providers", "opencode")
 	content = removeNestedJSONField(t, content, "online", "agy_online_enabled")
 	decoded, migrated, err := decodePreferences(content)
 	if err != nil {
@@ -159,11 +160,12 @@ func TestV4AndV5PreferencesMigrateKeepingExistingSettingsAndAddingAGYDefaults(t 
 	}
 	base.Revision = 7
 	base.Providers = ProviderPreferences{
-		Codex:  ProviderPreference{Intent: ProviderIntentDisabled},
-		Cursor: ProviderPreference{Intent: ProviderIntentEnabled},
-		Grok:   ProviderPreference{Intent: ProviderIntentDisabled},
-		DSH:    ProviderPreference{Intent: ProviderIntentEnabled},
-		AGY:    ProviderPreference{Intent: ProviderIntentDisabled},
+		Codex:    ProviderPreference{Intent: ProviderIntentDisabled},
+		Cursor:   ProviderPreference{Intent: ProviderIntentEnabled},
+		Grok:     ProviderPreference{Intent: ProviderIntentDisabled},
+		DSH:      ProviderPreference{Intent: ProviderIntentEnabled},
+		AGY:      ProviderPreference{Intent: ProviderIntentDisabled},
+		OpenCode: ProviderPreference{Intent: ProviderIntentDisabled},
 	}
 	base.Online = OnlinePreferences{
 		QuotaEnabled:           false,
@@ -173,9 +175,17 @@ func TestV4AndV5PreferencesMigrateKeepingExistingSettingsAndAddingAGYDefaults(t 
 		GrokAutoRefreshEnabled: false,
 		AGYOnlineEnabled:       false,
 	}
-	v6Bytes, err := marshalPreferences(base)
+	currentBytes, err := marshalPreferences(base)
 	if err != nil {
 		t.Fatalf("marshalPreferences() error = %v", err)
+	}
+
+	v6Bytes := replaceJSONField(t, currentBytes, "schema_version", preferencesSchemaV6)
+	v6Bytes = removeNestedJSONField(t, v6Bytes, "providers", "opencode")
+	decodedV6, migratedV6, err := decodePreferences(v6Bytes)
+	if err != nil || !migratedV6 || decodedV6.Providers.OpenCode.Intent != ProviderIntentAuto ||
+		decodedV6.Providers.AGY.Intent != ProviderIntentDisabled || decodedV6.Online.AGYOnlineEnabled {
+		t.Fatalf("v6 migration = %#v, %t, %v", decodedV6, migratedV6, err)
 	}
 
 	// v4 文档：无 dsh、无 agy、无 agy_online_enabled
@@ -400,11 +410,12 @@ func TestExplicitProviderIntentRoundTripSurvivesReload(t *testing.T) {
 	updated := cloneSnapshot(current)
 	updated.Revision++
 	updated.Providers = ProviderPreferences{
-		Codex:  ProviderPreference{Intent: ProviderIntentDisabled},
-		Cursor: ProviderPreference{Intent: ProviderIntentEnabled},
-		Grok:   ProviderPreference{Intent: ProviderIntentAuto},
-		DSH:    ProviderPreference{Intent: ProviderIntentAuto},
-		AGY:    ProviderPreference{Intent: ProviderIntentDisabled},
+		Codex:    ProviderPreference{Intent: ProviderIntentDisabled},
+		Cursor:   ProviderPreference{Intent: ProviderIntentEnabled},
+		Grok:     ProviderPreference{Intent: ProviderIntentAuto},
+		DSH:      ProviderPreference{Intent: ProviderIntentAuto},
+		AGY:      ProviderPreference{Intent: ProviderIntentDisabled},
+		OpenCode: ProviderPreference{Intent: ProviderIntentDisabled},
 	}
 	if err := store.CompareAndSwap(context.Background(), current.Revision, updated); err != nil {
 		t.Fatalf("CompareAndSwap() error = %v", err)
@@ -608,8 +619,8 @@ func TestDecodePreferencesRejectsDuplicateMissingAndNullRequiredFields(t *testin
 		"legacy case alias":   replaceJSONField(t, legacy, "Online_Quota_Enabled", false),
 		"legacy missing bool": removeJSONField(t, legacy, "online_quota_enabled"),
 		"legacy null bool":    replaceJSONField(t, legacy, "online_quota_enabled", nil),
-		"current duplicate": bytes.Replace(current, []byte(`"schema_version": 6,`),
-			[]byte(`"schema_version": 6, "schema_version": 6,`), 1),
+		"current duplicate": bytes.Replace(current, []byte(`"schema_version": 7,`),
+			[]byte(`"schema_version": 7, "schema_version": 7,`), 1),
 		"current root case alias": replaceJSONField(t, current, "Online", map[string]any{
 			"quota_enabled": true, "reset_credits_enabled": false,
 		}),

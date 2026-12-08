@@ -159,6 +159,19 @@ func (adapter *CodexAdapter) refreshCodexSource(
 type DSHService interface {
 	RefreshIfDue(context.Context) (bool, error)
 }
+type OpenCodeAdapter struct {
+	Service interface {
+		RefreshIfDue(context.Context) (bool, error)
+	}
+}
+
+func (a OpenCodeAdapter) RefreshProvider(ctx context.Context, _ string) ProviderResult {
+	performed, err := a.Service.RefreshIfDue(ctx)
+	return SummarizeProvider(agentprovider.OpenCode, []ComponentResult{
+		WithComponent(ComponentOpenCodeLocal, ClassifyLocalError(err, performed), time.Now().UnixMilli()),
+	})
+}
+
 type DSHAdapter struct {
 	service DSHService
 	now     func() time.Time

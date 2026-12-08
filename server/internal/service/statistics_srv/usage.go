@@ -40,7 +40,7 @@ func (s *Statistics) usage(ctx context.Context, q statistics_dto.StatisticsQuery
 
 func (read *statisticsRead) usageView(now time.Time) (out statistics_vo.UsageResponse) {
 	known := len(read.providerSeen) > 0
-	totals, _ := read.total.finish(known)
+	totals := read.totals()
 	out = statistics_vo.UsageResponse{Range: statisticsRange(read.q), Scope: read.scope(), Totals: totals, Coverage: read.coverage(now), Models: []statistics_vo.UsageModel{}, ModelDays: []statistics_vo.UsageModelDay{}, Trend: read.trend(), Providers: statisticsSlices(read.providers, known), CursorPools: statisticsSlices(read.cursorPools, known)}
 	cacheProvider := read.q.Provider
 	if cacheProvider == "" && len(read.providerSeen) == 1 {

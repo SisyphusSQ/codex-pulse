@@ -211,3 +211,7 @@ Cursor collector 在写盘前丢弃 prompt、response、thought、tool input/out
 ## Antigravity (AGY)
 
 第五个独立客户端 `agy`（UI 显示名 `Antigravity`）的契约边界、Preferences v6、SQLite v40、metadata-only 探测与五路控制面设计见 [Antigravity 设计](agy.md)。
+
+## OpenCode 2
+
+`opencode` 只参与现有本机汇总和中心同步。默认和显式来源、V2 版本支持、五桶及覆盖语义见 [OpenCode 2](opencode.md)。

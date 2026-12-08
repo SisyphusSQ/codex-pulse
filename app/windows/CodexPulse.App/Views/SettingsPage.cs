@@ -78,11 +78,31 @@ internal sealed class SettingsPage:FeaturePage
             var providerDraft=draft.Providers.FirstOrDefault(item=>item.Provider==state.Provider);if(providerDraft is null)continue;
             var choice=new ComboBox{HorizontalAlignment=HorizontalAlignment.Stretch,IsEnabled=Field("providers."+state.Provider+".intent")?.Editable==true};
             editable[choice]=choice.IsEnabled;
-            if(providerDraft.Intent==ProviderIntent.Auto)choice.Items.Add(new ComboBoxItem{Content=L.Text("自动（保留当前设置）","Auto (keep current setting)"),Tag=ProviderIntent.Auto});
+            if(providerDraft.Intent==ProviderIntent.Auto || state.Provider=="opencode" )choice.Items.Add(new ComboBoxItem{Content=L.Text("自动（保留当前设置）","Auto (keep current setting)"),Tag=ProviderIntent.Auto});
             choice.Items.Add(new ComboBoxItem{Content=L.Text("启用","Enabled"),Tag=ProviderIntent.Enabled});choice.Items.Add(new ComboBoxItem{Content=L.Text("关闭","Disabled"),Tag=ProviderIntent.Disabled});
             choice.SelectedItem=choice.Items.Cast<ComboBoxItem>().FirstOrDefault(item=>(ProviderIntent)item.Tag==providerDraft.Intent);
             choice.SelectionChanged+=(_,_)=>{if(choice.SelectedItem is ComboBoxItem{Tag:ProviderIntent value}){providerDraft.Intent=value;settings.Edited();}};
             providers.Children.Add(PresentationControls.SettingRow(MainWindow.ProviderName(state.Provider),choice,RuntimeCopy.Discovery(state.DiscoveryState,L)+" · "+RuntimeCopy.Effective(state.EffectiveState,L)+(string.IsNullOrEmpty(state.ReasonCode)?"":"\n"+RuntimeCopy.Availability(state.ReasonCode,L))));
+        }
+        if (draft.OpencodeSources is {} openCodeSources)
+        {
+            var databasePaths = new TextBox
+            {
+                AcceptsReturn = true,
+                Text = string.Join(Environment.NewLine, openCodeSources.DatabasePaths),
+                IsEnabled = !settings.Busy,
+            };
+            editable[databasePaths] = true;
+            databasePaths.TextChanged += (_, _) =>
+            {
+                openCodeSources.DatabasePaths.Clear();
+                openCodeSources.DatabasePaths.AddRange(databasePaths.Text.Split(
+                    ['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+                settings.Edited();
+            };
+            providers.Children.Add(PresentationControls.SettingRow(
+                L.Text("OpenCode 2 数据库路径", "OpenCode 2 database paths"), databasePaths,
+                L.Text("每行一个绝对路径。留空时使用自动发现。", "One absolute path per line. Leave blank for automatic discovery.")));
         }
         form.Children.Add(PresentationControls.Card(providers));
         var online=new StackPanel{Spacing=12};

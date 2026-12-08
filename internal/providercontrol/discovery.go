@@ -73,7 +73,8 @@ func DefaultProbes(_ PreferencesReader, defaultCodexHome func() string) ProbeSet
 			}
 			return worseProbe(home, sessions)
 		},
-		AGY: probeAGY,
+		AGY:      probeAGY,
+		OpenCode: probeOpenCode,
 	}
 }
 
@@ -115,7 +116,7 @@ func probePath(path string, directory bool) ProbeResult {
 		if directory && !info.IsDir() {
 			return ProbeResult{State: DiscoveryInvalid, ReasonCode: ReasonInvalidType}
 		}
-		if !directory && info.IsDir() {
+		if !directory && !info.Mode().IsRegular() {
 			return ProbeResult{State: DiscoveryInvalid, ReasonCode: ReasonInvalidType}
 		}
 		return ProbeResult{State: DiscoveryAvailable, ReasonCode: ReasonAvailable}

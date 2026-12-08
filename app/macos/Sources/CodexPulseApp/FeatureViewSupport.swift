@@ -48,7 +48,7 @@ struct RuntimeAwarePage<Content: View>: View {
             ContentUnavailableView("本地数据服务已停止", systemImage: "stop.circle")
         case .cancelled:
             ContentUnavailableView("连接已取消", systemImage: "xmark.circle")
-        case .overview, .partial, .stale, .unavailable:
+        case .readyWithoutProvider, .overview, .partial, .stale, .unavailable:
             VStack(spacing: 0) {
                 runtimeBanner
                 content()

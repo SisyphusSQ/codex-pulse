@@ -557,7 +557,7 @@ public final class AppModel: ObservableObject {
 
     private var runtimeAcceptsProviderQueries: Bool {
         switch latestRuntimeState {
-        case .normal, .partial, .stale:
+        case .readyWithoutProvider, .normal, .partial, .stale:
             true
         default:
             false
@@ -706,7 +706,7 @@ public final class AppModel: ObservableObject {
                 ?? localization.textValue("正在读取 Grok 账户信息")
         case .codex:
             return codexCardFallbackText(quota: statusOverviewResponses[.codex]?.quota)
-        case .none:
+        case .none, .opencode:
             return ""
         }
     }
@@ -913,6 +913,7 @@ public final class AppModel: ObservableObject {
 	}
 
 	public func openMainWindowProvider(_ provider: AgentProvider) {
+		guard provider != .opencode else { return }
 		selectProvider(provider)
 		navigate(to: .overview)
 	}
@@ -2615,14 +2616,14 @@ public final class AppModel: ObservableObject {
         default: break
         }
         switch runtimeState {
-        case .normal, .partial, .stale, .unavailable, .cancelled:
+        case .readyWithoutProvider, .normal, .partial, .stale, .unavailable, .cancelled:
             finishOverviewRefresh()
         case .idle, .starting, .handshaking, .loadingOverview, .recovery, .restartRequired, .shuttingDown, .stopped:
             break
         }
         state = AppViewState(runtimeState, localization: localization)
         switch runtimeState {
-        case .normal, .partial:
+        case .readyWithoutProvider, .normal, .partial:
             startUpdatePolicyObservationIfNeeded()
 			if loadFeaturesOnNextOverview {
 				loadFeaturesOnNextOverview = false
@@ -2816,6 +2817,7 @@ public final class AppModel: ObservableObject {
         case .cursor: "quota_cursor"
         case .grok: "quota_grok"
         case .agy: "quota_agy"
+        case .opencode: nil
         case .dsh: nil
         }
         return domains.contains("index")

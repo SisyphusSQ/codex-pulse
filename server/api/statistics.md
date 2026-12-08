@@ -11,7 +11,7 @@
 | `start_at_ms/end_at_ms` | UTC 毫秒的 `[start,end)`；必须成对，不能与日期参数混用；非负且最多 3660 日 |
 | `start_date/end_date_exclusive` | `YYYY-MM-DD`，指定时区中的自然日，末日不包含；默认最近 30 个自然日，包括今天 |
 | `time_zone` | UTC 或 IANA，默认 Asia/Shanghai；嵌入 tzdata，拒绝依赖部署主机的 Local |
-| `provider` | codex/cursor/grok/dsh/agy；省略代表已知 Provider 合计 |
+| `provider` | codex/cursor/grok/dsh/agy/opencode；省略代表已知 Provider 合计。OpenCode 仅出现在汇总查询和采集状态中 |
 | `client_id` | 采集客户端 UUID；使用该来源自己的实际快照，跨账期沿用接收层仲裁；不把其他来源扩充的中心事实算给该机器 |
 | `project_id` | 中心项目关联组的 64 位十六进制 ID；设备筛选同时按本设备项目身份匹配 |
 | `model` | 精确模型名；`unknown` 表示无模型归因。工具/技能计数已停用 |
@@ -98,3 +98,7 @@ annual、usage/totals、当前范围构成/活动/高消耗会话、source-usage
 响应新增 `cache`：`computed_at_ms` 是计算开始时刻，`refresh_after_ms`（年度 300000，其他 60000）、`age_ms` 为响应时的年龄，`state` 是 ready/refreshing/refresh_failed，超过对应刷新间隔的两倍 `stale=true`。活跃非年度统计目标为一至两分钟延迟，年度按五分钟刷新；高负载或刷新失败时可更久，按 metadata 在页脚统一提示旧值与警告。失败保留最后成功值，初次计算失败仍返回错误，不能伪装空成功。Web 每分钟读取 metadata（年度服务端计算仍为五分钟，避免前后端同周期错位再延迟五分钟），页脚统一说明更新规则，不在卡片旁显示计算时间；手动刷新重新读取当前值，不强制在 HTTP 路径执行 SQL。
 
 缓存上限为 32 个投影和 64 MiB 序列化结果；按最后访问淘汰已完成条目，不淘汰冷等待者。超预算返回 413，计算沿用 Server contextTimeout，停服取消计算并等待工作者退出。不新增外部缓存、DDL 或迁移。列表/详情、额度、目录与授权仍直接读取数据库。
+
+### OpenCode 2 采集用量
+
+现有汇总支持 `provider=opencode`。全局按 canonical 来源用量事实汇总，设备筛选读取该设备自己的采集快照。已记录用量进入来源、日桶、年度活动与模型汇总。只有 OpenCode 2 的统计范围保持费用为 NULL，确认空范围仍可返回 0 Token。两个采集来源对同一事实提供不同的已知模型路由时，保留已接受的值，并在 `coverage.conflicted_sessions` 中报告冲突。OpenCode 2 的后台 Session carrier 参与覆盖统计，会话数量、会话榜、会话明细、项目和额度查询保持原有范围。

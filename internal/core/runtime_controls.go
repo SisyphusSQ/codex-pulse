@@ -21,13 +21,14 @@ type runtimeControlCommand interface {
 }
 
 type SettingsUpdateRequest struct {
-	ExpectedRevision string                      `json:"expectedRevision"`
-	Providers        []SettingsProviderUpdate    `json:"providers"`
-	Online           SettingsOnlineUpdate        `json:"online"`
-	CodexAccounts    SettingsCodexAccountsUpdate `json:"codexAccounts"`
-	Refresh          SettingsRefreshUpdate       `json:"refresh"`
-	Updates          SettingsUpdatesUpdate       `json:"updates"`
-	UI               SettingsUIUpdate            `json:"ui"`
+	OpenCodeDatabasePaths *[]string                   `json:"opencodeDatabasePaths,omitempty"`
+	ExpectedRevision      string                      `json:"expectedRevision"`
+	Providers             []SettingsProviderUpdate    `json:"providers"`
+	Online                SettingsOnlineUpdate        `json:"online"`
+	CodexAccounts         SettingsCodexAccountsUpdate `json:"codexAccounts"`
+	Refresh               SettingsRefreshUpdate       `json:"refresh"`
+	Updates               SettingsUpdatesUpdate       `json:"updates"`
+	UI                    SettingsUIUpdate            `json:"ui"`
 }
 
 type SettingsProviderUpdate struct {
@@ -227,6 +228,7 @@ func validSettingsUpdateRequest(request SettingsUpdateRequest) bool {
 	revision, err := strconv.ParseUint(request.ExpectedRevision, 10, 64)
 	return err == nil && revision > 0 &&
 		validProviderUpdates(request.Providers) &&
+		(request.OpenCodeDatabasePaths == nil || preferences.ValidOpenCodeDatabasePaths(*request.OpenCodeDatabasePaths)) &&
 		request.Refresh.QuotaIntervalSeconds >= 60 && request.Refresh.QuotaIntervalSeconds <= 1800 &&
 		request.Refresh.ResetCreditsIntervalSeconds >= 60 && request.Refresh.ResetCreditsIntervalSeconds <= 86400 &&
 		request.Refresh.ReconcileIntervalSeconds >= 60 && request.Refresh.ReconcileIntervalSeconds <= 86400 &&
@@ -243,13 +245,13 @@ func validSettingsUpdateRequest(request SettingsUpdateRequest) bool {
 }
 
 func validProviderUpdates(values []SettingsProviderUpdate) bool {
-	if len(values) != 3 && len(values) != 4 && len(values) != 5 {
+	if len(values) < 3 || len(values) > 6 {
 		return false
 	}
 	seen := map[string]bool{}
 	for _, item := range values {
 		name := item.Provider
-		if (name != agentprovider.Codex && name != agentprovider.Cursor && name != agentprovider.Grok && name != agentprovider.DSH && name != agentprovider.AGY) || seen[name] {
+		if _, ok := agentprovider.Lookup(name); !ok || seen[name] {
 			return false
 		}
 		if _, ok := providercontrol.IntentFromProto(item.Intent); !ok {
@@ -267,6 +269,8 @@ func validProviderUpdates(values []SettingsProviderUpdate) bool {
 		return seen[agentprovider.DSH]
 	case 5:
 		return seen[agentprovider.DSH] && seen[agentprovider.AGY]
+	case 6:
+		return true
 	default:
 		return false
 	}

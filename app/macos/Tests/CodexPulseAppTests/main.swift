@@ -2316,9 +2316,9 @@ private func testDashboardSummaryIsIndependentOfProviderSelector() async throws 
     )
     try expect(
         newUser.selectedFeature == .dashboardSummary
-            && AgentProvider.allCases.map(\.rawValue) == ["codex", "cursor", "grok", "dsh", "agy"]
+            && AgentProvider.allCases.map(\.rawValue) == ["codex", "cursor", "grok", "dsh", "agy", "opencode"]
             && !AgentProvider.allCases.map(\.rawValue).contains("all"),
-        "new users must land on the summary page and all five providers must remain scoped"
+        "new users must land on the summary page and all six providers must remain scoped"
     )
     newUser.navigate(to: .projects)
     try expect(
@@ -2476,6 +2476,29 @@ private func testDashboardSummaryPresentationPreservesCoverageAndDisplayRange() 
             && cursorActivity.days.first?.tokens == 0
             && cursorActivity.days.last?.tokens == 42,
         "summary activity must preserve the independent 365-day range and fill known-zero days"
+    )
+
+    var partialOpenCode = response
+    partialOpenCode.activityProviderCoverage[0].provider = "opencode"
+    partialOpenCode.activityProviderCoverage[0].coverageState = "partial"
+    partialOpenCode.activity[0].shares[0].provider = "opencode"
+    var unknownDay = activityPoint
+    unknownDay.key = "2026-03-04"
+    unknownDay.shares[0].provider = "opencode"
+    unknownDay.shares[0].totalTokens.clearValue()
+    partialOpenCode.activity.insert(unknownDay, at: 0)
+    let openCodeActivity = DashboardSummaryPresentation(partialOpenCode).tokenActivity(provider: .opencode)
+    try expect(
+        openCodeActivity.availability == .partial
+            && openCodeActivity.totalTokens == 42
+            && openCodeActivity.days.first(where: { $0.dateKey == "2026-03-04" })?.tokens == nil
+            && openCodeActivity.days.last?.tokens == 42,
+        "an unknown OpenCode day must not suppress the observed activity subtotal or become zero"
+    )
+    partialOpenCode.activity = [unknownDay]
+    try expect(
+        DashboardSummaryPresentation(partialOpenCode).tokenActivity(provider: .opencode).totalTokens == nil,
+        "an entirely unknown OpenCode activity range must not report zero"
     )
 
     var malformed = response
@@ -3597,6 +3620,7 @@ private actor StateRecorder {
         case .starting: phases.append("starting")
         case .handshaking: phases.append("handshaking")
         case .loadingOverview: phases.append("loading_overview")
+        case .readyWithoutProvider: phases.append("ready_without_provider")
         case .normal: phases.append("normal")
         case .partial: phases.append("partial")
         case .recovery: phases.append("recovery")
@@ -8010,7 +8034,7 @@ private func testAgentProviderScopesAndIndependentPersistence() async throws {
     )
 	let grokUsage = FeatureRequestFactory.usage(range: .today, provider: .grok)
 	try expect(
-		AgentProvider.allCases.map(\.rawValue) == ["codex", "cursor", "grok", "dsh", "agy"]
+		AgentProvider.allCases.map(\.rawValue) == ["codex", "cursor", "grok", "dsh", "agy", "opencode"]
 			&& AgentProvider.grok.title == "Grok"
 			&& AgentProvider.agy.title == "Antigravity"
 			&& grokUsage.provider.provider == AgentProvider.grok.rawValue,
@@ -8314,6 +8338,28 @@ private func testProviderSwitchDiscardsInFlightOverview() async throws {
         model.selectedProvider == .codex && model.presentation?.provider == .codex,
         "a cancelled Cursor response must not overwrite the restored Codex context"
     )
+    _ = await model.shutdown()
+}
+
+@MainActor
+private func testOpenCodeOnlyStartupReachesReadyWithoutProviderOverview() async throws {
+    let core = FakeCore(bootstrap: makeNormalBootstrap(), responses: makeResponses())
+    await core.setSettingsResponses([
+        makeSettingsResponse(revision: "opencode-only", quotaEnabled: false,
+                             providers: [makeProviderSnapshot(.opencode)]),
+    ], updateFailure: false)
+    let model = AppModel(
+        runtime: AppRuntime(supervisor: FakeSupervisor(), clientFactory: { _ in core }),
+        providerDefaults: .standard,
+        persistsProviderSelection: false
+    )
+    model.start()
+    try await waitUntil("OpenCode-only runtime ready") {
+        await MainActor.run { model.state == .readyWithoutProvider }
+    }
+    let quotaRequests = await core.recordedQuotaRequests()
+    try expect(model.selectedProvider == nil && quotaRequests.isEmpty,
+               "OpenCode-only startup must not select a provider overview or request quota")
     _ = await model.shutdown()
 }
 
@@ -14208,6 +14254,7 @@ struct CodexPulseAppTestMain {
 		try await testPageProviderSwitchDoesNotReloadIndependentCursorStatus()
 		try await testCodexStatusRequestsRemainIndependentFromCursorPage()
 		try await testProviderSwitchDiscardsInFlightOverview()
+		try await testOpenCodeOnlyStartupReachesReadyWithoutProviderOverview()
 		try await testRuntimeCursorSwitchRequestsMonthlyOverviewAndIndependentTodaySummary()
 		try await testGrokProviderDoesNotExposeOrRequestInvocationStatistics()
 		try await testCursorProviderDoesNotExposeOrRequestInvocationStatistics()
@@ -14398,8 +14445,8 @@ private func makeAGYQuotaWindow(
 
 private func testAGYProviderRoutingAndFiveWayFallback() throws {
     try expect(
-        AgentProvider.allCases.map(\.rawValue) == ["codex", "cursor", "grok", "dsh", "agy"],
-        "AgentProvider must preserve 5-way order codex -> cursor -> grok -> dsh -> agy"
+        AgentProvider.allCases.map(\.rawValue) == ["codex", "cursor", "grok", "dsh", "agy", "opencode"],
+        "AgentProvider must preserve the existing order with OpenCode appended"
     )
     try expect(
         AgentProvider.agy.title == "Antigravity"

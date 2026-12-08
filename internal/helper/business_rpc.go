@@ -430,9 +430,14 @@ func (api *grpcAPI) UpdateSettings(
 		value := request.GetOnline().GetAgyOnlineEnabled()
 		agyOnlineEnabled = &value
 	}
+	var openCodeDatabasePaths *[]string
+	if sources := request.GetOpencodeSources(); sources != nil {
+		openCodeDatabasePaths = new(sources.GetDatabasePaths())
+	}
 	response, err := api.service.UpdateSettings(ctx, core.SettingsUpdateRequest{
-		ExpectedRevision: request.GetExpectedRevision(),
-		Providers:        mapSettingsProviderUpdates(request.GetProviders()),
+		OpenCodeDatabasePaths: openCodeDatabasePaths,
+		ExpectedRevision:      request.GetExpectedRevision(),
+		Providers:             mapSettingsProviderUpdates(request.GetProviders()),
 		Online: core.SettingsOnlineUpdate{
 			QuotaEnabled:           request.GetOnline().GetQuotaEnabled(),
 			ResetCreditsEnabled:    request.GetOnline().GetResetCreditsEnabled(),

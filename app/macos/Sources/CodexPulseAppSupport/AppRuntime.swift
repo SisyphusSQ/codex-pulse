@@ -574,6 +574,9 @@ public actor AppRuntime {
 		guard let provider else {
 			lastResponses = nil
             lastSnapshot = nil
+			if streamHasReachedReady {
+				await refresh(showLoading: false)
+			}
 			return
 		}
 		overviewRange = provider.resolvedOverviewRange(
@@ -1607,7 +1610,11 @@ public actor AppRuntime {
         forceTokenActivity: Bool = false
     ) async {
         guard readyForOverview, !systemIsSleeping, !shuttingDown, let client else { return }
-        guard let provider = selectedProvider else { return }
+        guard let provider = selectedProvider else {
+            initialOverviewRefreshState = .completed
+            await emit(.readyWithoutProvider)
+            return
+        }
         if let refreshTask {
             _ = try? await refreshTask.value
             return
@@ -2136,6 +2143,7 @@ public actor AppRuntime {
         case .cursor: "quota_cursor"
         case .grok: "quota_grok"
         case .agy: "quota_agy"
+        case .opencode: nil
         case .dsh: nil
         }
     }

@@ -12391,6 +12391,51 @@ func (x *SettingsUISnapshot) GetOverviewRange() string {
 	return ""
 }
 
+// Explicit local database paths. Only the private Helper transport carries them.
+type OpenCodeSourceSettings struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	DatabasePaths []string               `protobuf:"bytes,1,rep,name=database_paths,json=databasePaths,proto3" json:"database_paths,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *OpenCodeSourceSettings) Reset() {
+	*x = OpenCodeSourceSettings{}
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[142]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *OpenCodeSourceSettings) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*OpenCodeSourceSettings) ProtoMessage() {}
+
+func (x *OpenCodeSourceSettings) ProtoReflect() protoreflect.Message {
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[142]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use OpenCodeSourceSettings.ProtoReflect.Descriptor instead.
+func (*OpenCodeSourceSettings) Descriptor() ([]byte, []int) {
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{142}
+}
+
+func (x *OpenCodeSourceSettings) GetDatabasePaths() []string {
+	if x != nil {
+		return x.DatabasePaths
+	}
+	return nil
+}
+
 type SettingsSnapshot struct {
 	state               protoimpl.MessageState         `protogen:"open.v1"`
 	SchemaVersion       int32                          `protobuf:"varint,1,opt,name=schema_version,json=schemaVersion,proto3" json:"schema_version,omitempty"`
@@ -12403,13 +12448,14 @@ type SettingsSnapshot struct {
 	Ui                  *SettingsUISnapshot            `protobuf:"bytes,8,opt,name=ui,proto3" json:"ui,omitempty"`
 	Providers           []*SettingsProviderSnapshot    `protobuf:"bytes,9,rep,name=providers,proto3" json:"providers,omitempty"`
 	CodexAccounts       *SettingsCodexAccountsSnapshot `protobuf:"bytes,10,opt,name=codex_accounts,json=codexAccounts,proto3" json:"codex_accounts,omitempty"`
+	OpencodeSources     *OpenCodeSourceSettings        `protobuf:"bytes,11,opt,name=opencode_sources,json=opencodeSources,proto3" json:"opencode_sources,omitempty"`
 	unknownFields       protoimpl.UnknownFields
 	sizeCache           protoimpl.SizeCache
 }
 
 func (x *SettingsSnapshot) Reset() {
 	*x = SettingsSnapshot{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[142]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[143]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12421,7 +12467,7 @@ func (x *SettingsSnapshot) String() string {
 func (*SettingsSnapshot) ProtoMessage() {}
 
 func (x *SettingsSnapshot) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[142]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[143]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12434,7 +12480,7 @@ func (x *SettingsSnapshot) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SettingsSnapshot.ProtoReflect.Descriptor instead.
 func (*SettingsSnapshot) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{142}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{143}
 }
 
 func (x *SettingsSnapshot) GetSchemaVersion() int32 {
@@ -12507,6 +12553,13 @@ func (x *SettingsSnapshot) GetCodexAccounts() *SettingsCodexAccountsSnapshot {
 	return nil
 }
 
+func (x *SettingsSnapshot) GetOpencodeSources() *OpenCodeSourceSettings {
+	if x != nil {
+		return x.OpencodeSources
+	}
+	return nil
+}
+
 type SettingsResponse struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
 	Meta           *ResponseMeta          `protobuf:"bytes,1,opt,name=meta,proto3" json:"meta,omitempty"`
@@ -12518,7 +12571,7 @@ type SettingsResponse struct {
 
 func (x *SettingsResponse) Reset() {
 	*x = SettingsResponse{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[143]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[144]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12530,7 +12583,7 @@ func (x *SettingsResponse) String() string {
 func (*SettingsResponse) ProtoMessage() {}
 
 func (x *SettingsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[143]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[144]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12543,7 +12596,7 @@ func (x *SettingsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SettingsResponse.ProtoReflect.Descriptor instead.
 func (*SettingsResponse) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{143}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{144}
 }
 
 func (x *SettingsResponse) GetMeta() *ResponseMeta {
@@ -12581,7 +12634,7 @@ type SettingsOnlineUpdate struct {
 
 func (x *SettingsOnlineUpdate) Reset() {
 	*x = SettingsOnlineUpdate{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[144]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[145]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12593,7 +12646,7 @@ func (x *SettingsOnlineUpdate) String() string {
 func (*SettingsOnlineUpdate) ProtoMessage() {}
 
 func (x *SettingsOnlineUpdate) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[144]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[145]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12606,7 +12659,7 @@ func (x *SettingsOnlineUpdate) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SettingsOnlineUpdate.ProtoReflect.Descriptor instead.
 func (*SettingsOnlineUpdate) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{144}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{145}
 }
 
 func (x *SettingsOnlineUpdate) GetQuotaEnabled() bool {
@@ -12660,7 +12713,7 @@ type SettingsCodexAccountsUpdate struct {
 
 func (x *SettingsCodexAccountsUpdate) Reset() {
 	*x = SettingsCodexAccountsUpdate{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[145]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[146]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12672,7 +12725,7 @@ func (x *SettingsCodexAccountsUpdate) String() string {
 func (*SettingsCodexAccountsUpdate) ProtoMessage() {}
 
 func (x *SettingsCodexAccountsUpdate) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[145]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[146]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12685,7 +12738,7 @@ func (x *SettingsCodexAccountsUpdate) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SettingsCodexAccountsUpdate.ProtoReflect.Descriptor instead.
 func (*SettingsCodexAccountsUpdate) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{145}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{146}
 }
 
 func (x *SettingsCodexAccountsUpdate) GetRetainQuotaHistory() bool {
@@ -12707,7 +12760,7 @@ type SettingsRefreshUpdate struct {
 
 func (x *SettingsRefreshUpdate) Reset() {
 	*x = SettingsRefreshUpdate{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[146]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[147]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12719,7 +12772,7 @@ func (x *SettingsRefreshUpdate) String() string {
 func (*SettingsRefreshUpdate) ProtoMessage() {}
 
 func (x *SettingsRefreshUpdate) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[146]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[147]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12732,7 +12785,7 @@ func (x *SettingsRefreshUpdate) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SettingsRefreshUpdate.ProtoReflect.Descriptor instead.
 func (*SettingsRefreshUpdate) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{146}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{147}
 }
 
 func (x *SettingsRefreshUpdate) GetQuotaIntervalSeconds() int64 {
@@ -12774,7 +12827,7 @@ type SettingsUpdatesUpdate struct {
 
 func (x *SettingsUpdatesUpdate) Reset() {
 	*x = SettingsUpdatesUpdate{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[147]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[148]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12786,7 +12839,7 @@ func (x *SettingsUpdatesUpdate) String() string {
 func (*SettingsUpdatesUpdate) ProtoMessage() {}
 
 func (x *SettingsUpdatesUpdate) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[147]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[148]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12799,7 +12852,7 @@ func (x *SettingsUpdatesUpdate) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SettingsUpdatesUpdate.ProtoReflect.Descriptor instead.
 func (*SettingsUpdatesUpdate) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{147}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{148}
 }
 
 func (x *SettingsUpdatesUpdate) GetAutoCheckEnabled() bool {
@@ -12834,7 +12887,7 @@ type SettingsUIUpdate struct {
 
 func (x *SettingsUIUpdate) Reset() {
 	*x = SettingsUIUpdate{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[148]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[149]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12846,7 +12899,7 @@ func (x *SettingsUIUpdate) String() string {
 func (*SettingsUIUpdate) ProtoMessage() {}
 
 func (x *SettingsUIUpdate) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[148]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[149]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12859,7 +12912,7 @@ func (x *SettingsUIUpdate) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SettingsUIUpdate.ProtoReflect.Descriptor instead.
 func (*SettingsUIUpdate) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{148}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{149}
 }
 
 func (x *SettingsUIUpdate) GetLaunchBehavior() string {
@@ -12892,13 +12945,14 @@ type UpdateSettingsRequest struct {
 	Ui               *SettingsUIUpdate            `protobuf:"bytes,5,opt,name=ui,proto3" json:"ui,omitempty"`
 	Providers        []*SettingsProviderUpdate    `protobuf:"bytes,6,rep,name=providers,proto3" json:"providers,omitempty"`
 	CodexAccounts    *SettingsCodexAccountsUpdate `protobuf:"bytes,7,opt,name=codex_accounts,json=codexAccounts,proto3" json:"codex_accounts,omitempty"`
+	OpencodeSources  *OpenCodeSourceSettings      `protobuf:"bytes,8,opt,name=opencode_sources,json=opencodeSources,proto3" json:"opencode_sources,omitempty"`
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache
 }
 
 func (x *UpdateSettingsRequest) Reset() {
 	*x = UpdateSettingsRequest{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[149]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[150]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12910,7 +12964,7 @@ func (x *UpdateSettingsRequest) String() string {
 func (*UpdateSettingsRequest) ProtoMessage() {}
 
 func (x *UpdateSettingsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[149]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[150]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12923,7 +12977,7 @@ func (x *UpdateSettingsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateSettingsRequest.ProtoReflect.Descriptor instead.
 func (*UpdateSettingsRequest) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{149}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{150}
 }
 
 func (x *UpdateSettingsRequest) GetExpectedRevision() string {
@@ -12975,6 +13029,13 @@ func (x *UpdateSettingsRequest) GetCodexAccounts() *SettingsCodexAccountsUpdate 
 	return nil
 }
 
+func (x *UpdateSettingsRequest) GetOpencodeSources() *OpenCodeSourceSettings {
+	if x != nil {
+		return x.OpencodeSources
+	}
+	return nil
+}
+
 type SettingsUpdateReceipt struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Revision      string                 `protobuf:"bytes,1,opt,name=revision,proto3" json:"revision,omitempty"`
@@ -12985,7 +13046,7 @@ type SettingsUpdateReceipt struct {
 
 func (x *SettingsUpdateReceipt) Reset() {
 	*x = SettingsUpdateReceipt{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[150]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[151]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12997,7 +13058,7 @@ func (x *SettingsUpdateReceipt) String() string {
 func (*SettingsUpdateReceipt) ProtoMessage() {}
 
 func (x *SettingsUpdateReceipt) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[150]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[151]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13010,7 +13071,7 @@ func (x *SettingsUpdateReceipt) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SettingsUpdateReceipt.ProtoReflect.Descriptor instead.
 func (*SettingsUpdateReceipt) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{150}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{151}
 }
 
 func (x *SettingsUpdateReceipt) GetRevision() string {
@@ -13037,7 +13098,7 @@ type PlanHomeSwitchRequest struct {
 
 func (x *PlanHomeSwitchRequest) Reset() {
 	*x = PlanHomeSwitchRequest{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[151]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[152]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13049,7 +13110,7 @@ func (x *PlanHomeSwitchRequest) String() string {
 func (*PlanHomeSwitchRequest) ProtoMessage() {}
 
 func (x *PlanHomeSwitchRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[151]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[152]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13062,7 +13123,7 @@ func (x *PlanHomeSwitchRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PlanHomeSwitchRequest.ProtoReflect.Descriptor instead.
 func (*PlanHomeSwitchRequest) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{151}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{152}
 }
 
 func (x *PlanHomeSwitchRequest) GetTargetPath() string {
@@ -13091,7 +13152,7 @@ type HomeSwitchPlanReceipt struct {
 
 func (x *HomeSwitchPlanReceipt) Reset() {
 	*x = HomeSwitchPlanReceipt{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[152]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[153]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13103,7 +13164,7 @@ func (x *HomeSwitchPlanReceipt) String() string {
 func (*HomeSwitchPlanReceipt) ProtoMessage() {}
 
 func (x *HomeSwitchPlanReceipt) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[152]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[153]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13116,7 +13177,7 @@ func (x *HomeSwitchPlanReceipt) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HomeSwitchPlanReceipt.ProtoReflect.Descriptor instead.
 func (*HomeSwitchPlanReceipt) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{152}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{153}
 }
 
 func (x *HomeSwitchPlanReceipt) GetStrategy() string {
@@ -13155,7 +13216,7 @@ type ConfirmHomeSwitchRequest struct {
 
 func (x *ConfirmHomeSwitchRequest) Reset() {
 	*x = ConfirmHomeSwitchRequest{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[153]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[154]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13167,7 +13228,7 @@ func (x *ConfirmHomeSwitchRequest) String() string {
 func (*ConfirmHomeSwitchRequest) ProtoMessage() {}
 
 func (x *ConfirmHomeSwitchRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[153]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[154]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13180,7 +13241,7 @@ func (x *ConfirmHomeSwitchRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConfirmHomeSwitchRequest.ProtoReflect.Descriptor instead.
 func (*ConfirmHomeSwitchRequest) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{153}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{154}
 }
 
 type RecoverHomeSwitchRequest struct {
@@ -13191,7 +13252,7 @@ type RecoverHomeSwitchRequest struct {
 
 func (x *RecoverHomeSwitchRequest) Reset() {
 	*x = RecoverHomeSwitchRequest{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[154]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[155]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13203,7 +13264,7 @@ func (x *RecoverHomeSwitchRequest) String() string {
 func (*RecoverHomeSwitchRequest) ProtoMessage() {}
 
 func (x *RecoverHomeSwitchRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[154]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[155]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13216,7 +13277,7 @@ func (x *RecoverHomeSwitchRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RecoverHomeSwitchRequest.ProtoReflect.Descriptor instead.
 func (*RecoverHomeSwitchRequest) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{154}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{155}
 }
 
 type HomeSwitchReceipt struct {
@@ -13230,7 +13291,7 @@ type HomeSwitchReceipt struct {
 
 func (x *HomeSwitchReceipt) Reset() {
 	*x = HomeSwitchReceipt{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[155]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[156]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13242,7 +13303,7 @@ func (x *HomeSwitchReceipt) String() string {
 func (*HomeSwitchReceipt) ProtoMessage() {}
 
 func (x *HomeSwitchReceipt) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[155]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[156]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13255,7 +13316,7 @@ func (x *HomeSwitchReceipt) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HomeSwitchReceipt.ProtoReflect.Descriptor instead.
 func (*HomeSwitchReceipt) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{155}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{156}
 }
 
 func (x *HomeSwitchReceipt) GetRevision() string {
@@ -13288,7 +13349,7 @@ type RuntimeActionRequest struct {
 
 func (x *RuntimeActionRequest) Reset() {
 	*x = RuntimeActionRequest{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[156]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[157]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13300,7 +13361,7 @@ func (x *RuntimeActionRequest) String() string {
 func (*RuntimeActionRequest) ProtoMessage() {}
 
 func (x *RuntimeActionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[156]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[157]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13313,7 +13374,7 @@ func (x *RuntimeActionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RuntimeActionRequest.ProtoReflect.Descriptor instead.
 func (*RuntimeActionRequest) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{156}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{157}
 }
 
 func (x *RuntimeActionRequest) GetAction() string {
@@ -13335,7 +13396,7 @@ type RuntimeActionReceipt struct {
 
 func (x *RuntimeActionReceipt) Reset() {
 	*x = RuntimeActionReceipt{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[157]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[158]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13347,7 +13408,7 @@ func (x *RuntimeActionReceipt) String() string {
 func (*RuntimeActionReceipt) ProtoMessage() {}
 
 func (x *RuntimeActionReceipt) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[157]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[158]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13360,7 +13421,7 @@ func (x *RuntimeActionReceipt) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RuntimeActionReceipt.ProtoReflect.Descriptor instead.
 func (*RuntimeActionReceipt) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{157}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{158}
 }
 
 func (x *RuntimeActionReceipt) GetAction() string {
@@ -13399,7 +13460,7 @@ type AnalyzeSessionIndexRepairRequest struct {
 
 func (x *AnalyzeSessionIndexRepairRequest) Reset() {
 	*x = AnalyzeSessionIndexRepairRequest{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[158]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[159]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13411,7 +13472,7 @@ func (x *AnalyzeSessionIndexRepairRequest) String() string {
 func (*AnalyzeSessionIndexRepairRequest) ProtoMessage() {}
 
 func (x *AnalyzeSessionIndexRepairRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[158]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[159]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13424,7 +13485,7 @@ func (x *AnalyzeSessionIndexRepairRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AnalyzeSessionIndexRepairRequest.ProtoReflect.Descriptor instead.
 func (*AnalyzeSessionIndexRepairRequest) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{158}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{159}
 }
 
 type RepairDryRunReceipt struct {
@@ -13441,7 +13502,7 @@ type RepairDryRunReceipt struct {
 
 func (x *RepairDryRunReceipt) Reset() {
 	*x = RepairDryRunReceipt{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[159]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[160]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13453,7 +13514,7 @@ func (x *RepairDryRunReceipt) String() string {
 func (*RepairDryRunReceipt) ProtoMessage() {}
 
 func (x *RepairDryRunReceipt) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[159]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[160]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13466,7 +13527,7 @@ func (x *RepairDryRunReceipt) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RepairDryRunReceipt.ProtoReflect.Descriptor instead.
 func (*RepairDryRunReceipt) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{159}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{160}
 }
 
 func (x *RepairDryRunReceipt) GetAnalyzedAtMs() int64 {
@@ -13520,7 +13581,7 @@ type LifecycleNotificationRequest struct {
 
 func (x *LifecycleNotificationRequest) Reset() {
 	*x = LifecycleNotificationRequest{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[160]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[161]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13532,7 +13593,7 @@ func (x *LifecycleNotificationRequest) String() string {
 func (*LifecycleNotificationRequest) ProtoMessage() {}
 
 func (x *LifecycleNotificationRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[160]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[161]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13545,7 +13606,7 @@ func (x *LifecycleNotificationRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LifecycleNotificationRequest.ProtoReflect.Descriptor instead.
 func (*LifecycleNotificationRequest) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{160}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{161}
 }
 
 func (x *LifecycleNotificationRequest) GetEvent() string {
@@ -13565,7 +13626,7 @@ type LifecycleNotificationReceipt struct {
 
 func (x *LifecycleNotificationReceipt) Reset() {
 	*x = LifecycleNotificationReceipt{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[161]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[162]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13577,7 +13638,7 @@ func (x *LifecycleNotificationReceipt) String() string {
 func (*LifecycleNotificationReceipt) ProtoMessage() {}
 
 func (x *LifecycleNotificationReceipt) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[161]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[162]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13590,7 +13651,7 @@ func (x *LifecycleNotificationReceipt) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LifecycleNotificationReceipt.ProtoReflect.Descriptor instead.
 func (*LifecycleNotificationReceipt) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{161}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{162}
 }
 
 func (x *LifecycleNotificationReceipt) GetEvent() string {
@@ -13615,7 +13676,7 @@ type MigrationRecoveryStateRequest struct {
 
 func (x *MigrationRecoveryStateRequest) Reset() {
 	*x = MigrationRecoveryStateRequest{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[162]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[163]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13627,7 +13688,7 @@ func (x *MigrationRecoveryStateRequest) String() string {
 func (*MigrationRecoveryStateRequest) ProtoMessage() {}
 
 func (x *MigrationRecoveryStateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[162]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[163]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13640,7 +13701,7 @@ func (x *MigrationRecoveryStateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MigrationRecoveryStateRequest.ProtoReflect.Descriptor instead.
 func (*MigrationRecoveryStateRequest) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{162}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{163}
 }
 
 type MigrationRecoveryRetryRequest struct {
@@ -13651,7 +13712,7 @@ type MigrationRecoveryRetryRequest struct {
 
 func (x *MigrationRecoveryRetryRequest) Reset() {
 	*x = MigrationRecoveryRetryRequest{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[163]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[164]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13663,7 +13724,7 @@ func (x *MigrationRecoveryRetryRequest) String() string {
 func (*MigrationRecoveryRetryRequest) ProtoMessage() {}
 
 func (x *MigrationRecoveryRetryRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[163]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[164]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13676,7 +13737,7 @@ func (x *MigrationRecoveryRetryRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MigrationRecoveryRetryRequest.ProtoReflect.Descriptor instead.
 func (*MigrationRecoveryRetryRequest) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{163}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{164}
 }
 
 type MigrationRecoveryCancelRequest struct {
@@ -13687,7 +13748,7 @@ type MigrationRecoveryCancelRequest struct {
 
 func (x *MigrationRecoveryCancelRequest) Reset() {
 	*x = MigrationRecoveryCancelRequest{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[164]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[165]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13699,7 +13760,7 @@ func (x *MigrationRecoveryCancelRequest) String() string {
 func (*MigrationRecoveryCancelRequest) ProtoMessage() {}
 
 func (x *MigrationRecoveryCancelRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[164]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[165]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13712,7 +13773,7 @@ func (x *MigrationRecoveryCancelRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MigrationRecoveryCancelRequest.ProtoReflect.Descriptor instead.
 func (*MigrationRecoveryCancelRequest) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{164}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{165}
 }
 
 type MigrationRecoveryExitRequest struct {
@@ -13723,7 +13784,7 @@ type MigrationRecoveryExitRequest struct {
 
 func (x *MigrationRecoveryExitRequest) Reset() {
 	*x = MigrationRecoveryExitRequest{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[165]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[166]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13735,7 +13796,7 @@ func (x *MigrationRecoveryExitRequest) String() string {
 func (*MigrationRecoveryExitRequest) ProtoMessage() {}
 
 func (x *MigrationRecoveryExitRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[165]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[166]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13748,7 +13809,7 @@ func (x *MigrationRecoveryExitRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MigrationRecoveryExitRequest.ProtoReflect.Descriptor instead.
 func (*MigrationRecoveryExitRequest) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{165}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{166}
 }
 
 type MigrationRecoveryPrepareRequest struct {
@@ -13760,7 +13821,7 @@ type MigrationRecoveryPrepareRequest struct {
 
 func (x *MigrationRecoveryPrepareRequest) Reset() {
 	*x = MigrationRecoveryPrepareRequest{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[166]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[167]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13772,7 +13833,7 @@ func (x *MigrationRecoveryPrepareRequest) String() string {
 func (*MigrationRecoveryPrepareRequest) ProtoMessage() {}
 
 func (x *MigrationRecoveryPrepareRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[166]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[167]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13785,7 +13846,7 @@ func (x *MigrationRecoveryPrepareRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MigrationRecoveryPrepareRequest.ProtoReflect.Descriptor instead.
 func (*MigrationRecoveryPrepareRequest) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{166}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{167}
 }
 
 func (x *MigrationRecoveryPrepareRequest) GetBackupName() string {
@@ -13804,7 +13865,7 @@ type MigrationRecoveryConfirmRequest struct {
 
 func (x *MigrationRecoveryConfirmRequest) Reset() {
 	*x = MigrationRecoveryConfirmRequest{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[167]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[168]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13816,7 +13877,7 @@ func (x *MigrationRecoveryConfirmRequest) String() string {
 func (*MigrationRecoveryConfirmRequest) ProtoMessage() {}
 
 func (x *MigrationRecoveryConfirmRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[167]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[168]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13829,7 +13890,7 @@ func (x *MigrationRecoveryConfirmRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MigrationRecoveryConfirmRequest.ProtoReflect.Descriptor instead.
 func (*MigrationRecoveryConfirmRequest) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{167}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{168}
 }
 
 func (x *MigrationRecoveryConfirmRequest) GetConfirmationToken() string {
@@ -13850,7 +13911,7 @@ type MigrationBackupInfo struct {
 
 func (x *MigrationBackupInfo) Reset() {
 	*x = MigrationBackupInfo{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[168]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[169]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13862,7 +13923,7 @@ func (x *MigrationBackupInfo) String() string {
 func (*MigrationBackupInfo) ProtoMessage() {}
 
 func (x *MigrationBackupInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[168]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[169]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13875,7 +13936,7 @@ func (x *MigrationBackupInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MigrationBackupInfo.ProtoReflect.Descriptor instead.
 func (*MigrationBackupInfo) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{168}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{169}
 }
 
 func (x *MigrationBackupInfo) GetName() string {
@@ -13918,7 +13979,7 @@ type MigrationRecoverySnapshot struct {
 
 func (x *MigrationRecoverySnapshot) Reset() {
 	*x = MigrationRecoverySnapshot{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[169]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[170]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13930,7 +13991,7 @@ func (x *MigrationRecoverySnapshot) String() string {
 func (*MigrationRecoverySnapshot) ProtoMessage() {}
 
 func (x *MigrationRecoverySnapshot) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[169]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[170]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13943,7 +14004,7 @@ func (x *MigrationRecoverySnapshot) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MigrationRecoverySnapshot.ProtoReflect.Descriptor instead.
 func (*MigrationRecoverySnapshot) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{169}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{170}
 }
 
 func (x *MigrationRecoverySnapshot) GetVersion() string {
@@ -14034,7 +14095,7 @@ type MigrationRecoveryReceipt struct {
 
 func (x *MigrationRecoveryReceipt) Reset() {
 	*x = MigrationRecoveryReceipt{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[170]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[171]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14046,7 +14107,7 @@ func (x *MigrationRecoveryReceipt) String() string {
 func (*MigrationRecoveryReceipt) ProtoMessage() {}
 
 func (x *MigrationRecoveryReceipt) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[170]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[171]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14059,7 +14120,7 @@ func (x *MigrationRecoveryReceipt) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MigrationRecoveryReceipt.ProtoReflect.Descriptor instead.
 func (*MigrationRecoveryReceipt) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{170}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{171}
 }
 
 func (x *MigrationRecoveryReceipt) GetPhase() string {
@@ -14093,7 +14154,7 @@ type MigrationRestoreConfirmation struct {
 
 func (x *MigrationRestoreConfirmation) Reset() {
 	*x = MigrationRestoreConfirmation{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[171]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[172]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14105,7 +14166,7 @@ func (x *MigrationRestoreConfirmation) String() string {
 func (*MigrationRestoreConfirmation) ProtoMessage() {}
 
 func (x *MigrationRestoreConfirmation) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[171]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[172]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14118,7 +14179,7 @@ func (x *MigrationRestoreConfirmation) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MigrationRestoreConfirmation.ProtoReflect.Descriptor instead.
 func (*MigrationRestoreConfirmation) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{171}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{172}
 }
 
 func (x *MigrationRestoreConfirmation) GetConfirmationToken() string {
@@ -14145,7 +14206,7 @@ type SubscribeInvalidationsRequest struct {
 
 func (x *SubscribeInvalidationsRequest) Reset() {
 	*x = SubscribeInvalidationsRequest{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[172]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[173]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14157,7 +14218,7 @@ func (x *SubscribeInvalidationsRequest) String() string {
 func (*SubscribeInvalidationsRequest) ProtoMessage() {}
 
 func (x *SubscribeInvalidationsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[172]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[173]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14170,7 +14231,7 @@ func (x *SubscribeInvalidationsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SubscribeInvalidationsRequest.ProtoReflect.Descriptor instead.
 func (*SubscribeInvalidationsRequest) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{172}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{173}
 }
 
 func (x *SubscribeInvalidationsRequest) GetDomains() []string {
@@ -14198,7 +14259,7 @@ type QueryInvalidationEvent struct {
 
 func (x *QueryInvalidationEvent) Reset() {
 	*x = QueryInvalidationEvent{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[173]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[174]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14210,7 +14271,7 @@ func (x *QueryInvalidationEvent) String() string {
 func (*QueryInvalidationEvent) ProtoMessage() {}
 
 func (x *QueryInvalidationEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[173]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[174]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14223,7 +14284,7 @@ func (x *QueryInvalidationEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use QueryInvalidationEvent.ProtoReflect.Descriptor instead.
 func (*QueryInvalidationEvent) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{173}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{174}
 }
 
 func (x *QueryInvalidationEvent) GetVersion() string {
@@ -14256,7 +14317,7 @@ type ShutdownRequest struct {
 
 func (x *ShutdownRequest) Reset() {
 	*x = ShutdownRequest{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[174]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[175]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14268,7 +14329,7 @@ func (x *ShutdownRequest) String() string {
 func (*ShutdownRequest) ProtoMessage() {}
 
 func (x *ShutdownRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[174]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[175]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14281,7 +14342,7 @@ func (x *ShutdownRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ShutdownRequest.ProtoReflect.Descriptor instead.
 func (*ShutdownRequest) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{174}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{175}
 }
 
 func (x *ShutdownRequest) GetReason() string {
@@ -14300,7 +14361,7 @@ type ShutdownResponse struct {
 
 func (x *ShutdownResponse) Reset() {
 	*x = ShutdownResponse{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[175]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[176]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14312,7 +14373,7 @@ func (x *ShutdownResponse) String() string {
 func (*ShutdownResponse) ProtoMessage() {}
 
 func (x *ShutdownResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[175]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[176]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14325,7 +14386,7 @@ func (x *ShutdownResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ShutdownResponse.ProtoReflect.Descriptor instead.
 func (*ShutdownResponse) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{175}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{176}
 }
 
 func (x *ShutdownResponse) GetAccepted() bool {
@@ -14346,7 +14407,7 @@ type AccountSnapshotRequest struct {
 
 func (x *AccountSnapshotRequest) Reset() {
 	*x = AccountSnapshotRequest{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[176]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[177]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14358,7 +14419,7 @@ func (x *AccountSnapshotRequest) String() string {
 func (*AccountSnapshotRequest) ProtoMessage() {}
 
 func (x *AccountSnapshotRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[176]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[177]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14371,7 +14432,7 @@ func (x *AccountSnapshotRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AccountSnapshotRequest.ProtoReflect.Descriptor instead.
 func (*AccountSnapshotRequest) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{176}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{177}
 }
 
 func (x *AccountSnapshotRequest) GetProvider() *ProviderScope {
@@ -14406,7 +14467,7 @@ type CodexAccountIdentity struct {
 
 func (x *CodexAccountIdentity) Reset() {
 	*x = CodexAccountIdentity{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[177]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[178]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14418,7 +14479,7 @@ func (x *CodexAccountIdentity) String() string {
 func (*CodexAccountIdentity) ProtoMessage() {}
 
 func (x *CodexAccountIdentity) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[177]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[178]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14431,7 +14492,7 @@ func (x *CodexAccountIdentity) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CodexAccountIdentity.ProtoReflect.Descriptor instead.
 func (*CodexAccountIdentity) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{177}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{178}
 }
 
 func (x *CodexAccountIdentity) GetType() string {
@@ -14468,7 +14529,7 @@ type CodexAccountBinding struct {
 
 func (x *CodexAccountBinding) Reset() {
 	*x = CodexAccountBinding{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[178]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[179]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14480,7 +14541,7 @@ func (x *CodexAccountBinding) String() string {
 func (*CodexAccountBinding) ProtoMessage() {}
 
 func (x *CodexAccountBinding) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[178]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[179]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14493,7 +14554,7 @@ func (x *CodexAccountBinding) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CodexAccountBinding.ProtoReflect.Descriptor instead.
 func (*CodexAccountBinding) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{178}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{179}
 }
 
 func (x *CodexAccountBinding) GetState() string {
@@ -14542,7 +14603,7 @@ type CodexProTierSnapshot struct {
 
 func (x *CodexProTierSnapshot) Reset() {
 	*x = CodexProTierSnapshot{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[179]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[180]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14554,7 +14615,7 @@ func (x *CodexProTierSnapshot) String() string {
 func (*CodexProTierSnapshot) ProtoMessage() {}
 
 func (x *CodexProTierSnapshot) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[179]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[180]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14567,7 +14628,7 @@ func (x *CodexProTierSnapshot) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CodexProTierSnapshot.ProtoReflect.Descriptor instead.
 func (*CodexProTierSnapshot) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{179}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{180}
 }
 
 func (x *CodexProTierSnapshot) GetState() CodexProTierState {
@@ -14603,7 +14664,7 @@ type AccountSnapshotResponse struct {
 
 func (x *AccountSnapshotResponse) Reset() {
 	*x = AccountSnapshotResponse{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[180]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[181]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14615,7 +14676,7 @@ func (x *AccountSnapshotResponse) String() string {
 func (*AccountSnapshotResponse) ProtoMessage() {}
 
 func (x *AccountSnapshotResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[180]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[181]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14628,7 +14689,7 @@ func (x *AccountSnapshotResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AccountSnapshotResponse.ProtoReflect.Descriptor instead.
 func (*AccountSnapshotResponse) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{180}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{181}
 }
 
 func (x *AccountSnapshotResponse) GetAccount() *CodexAccountIdentity {
@@ -14673,7 +14734,7 @@ type CodexLegacyQuotaHistory struct {
 
 func (x *CodexLegacyQuotaHistory) Reset() {
 	*x = CodexLegacyQuotaHistory{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[181]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[182]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14685,7 +14746,7 @@ func (x *CodexLegacyQuotaHistory) String() string {
 func (*CodexLegacyQuotaHistory) ProtoMessage() {}
 
 func (x *CodexLegacyQuotaHistory) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[181]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[182]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14698,7 +14759,7 @@ func (x *CodexLegacyQuotaHistory) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CodexLegacyQuotaHistory.ProtoReflect.Descriptor instead.
 func (*CodexLegacyQuotaHistory) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{181}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{182}
 }
 
 func (x *CodexLegacyQuotaHistory) GetState() CodexLegacyQuotaHistoryState {
@@ -14780,7 +14841,7 @@ type CodexSubscriptionAccount struct {
 
 func (x *CodexSubscriptionAccount) Reset() {
 	*x = CodexSubscriptionAccount{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[182]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[183]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14792,7 +14853,7 @@ func (x *CodexSubscriptionAccount) String() string {
 func (*CodexSubscriptionAccount) ProtoMessage() {}
 
 func (x *CodexSubscriptionAccount) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[182]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[183]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14805,7 +14866,7 @@ func (x *CodexSubscriptionAccount) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CodexSubscriptionAccount.ProtoReflect.Descriptor instead.
 func (*CodexSubscriptionAccount) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{182}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{183}
 }
 
 func (x *CodexSubscriptionAccount) GetAccountId() string {
@@ -15015,7 +15076,7 @@ type CodexSubscriptionLinkCandidate struct {
 
 func (x *CodexSubscriptionLinkCandidate) Reset() {
 	*x = CodexSubscriptionLinkCandidate{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[183]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[184]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -15027,7 +15088,7 @@ func (x *CodexSubscriptionLinkCandidate) String() string {
 func (*CodexSubscriptionLinkCandidate) ProtoMessage() {}
 
 func (x *CodexSubscriptionLinkCandidate) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[183]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[184]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -15040,7 +15101,7 @@ func (x *CodexSubscriptionLinkCandidate) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CodexSubscriptionLinkCandidate.ProtoReflect.Descriptor instead.
 func (*CodexSubscriptionLinkCandidate) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{183}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{184}
 }
 
 func (x *CodexSubscriptionLinkCandidate) GetDetectedAccountId() string {
@@ -15074,7 +15135,7 @@ type CodexSubscriptionAccountsRequest struct {
 
 func (x *CodexSubscriptionAccountsRequest) Reset() {
 	*x = CodexSubscriptionAccountsRequest{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[184]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[185]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -15086,7 +15147,7 @@ func (x *CodexSubscriptionAccountsRequest) String() string {
 func (*CodexSubscriptionAccountsRequest) ProtoMessage() {}
 
 func (x *CodexSubscriptionAccountsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[184]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[185]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -15099,7 +15160,7 @@ func (x *CodexSubscriptionAccountsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CodexSubscriptionAccountsRequest.ProtoReflect.Descriptor instead.
 func (*CodexSubscriptionAccountsRequest) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{184}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{185}
 }
 
 func (x *CodexSubscriptionAccountsRequest) GetEvaluatedAtMs() int64 {
@@ -15130,7 +15191,7 @@ type CodexSubscriptionAccountsResponse struct {
 
 func (x *CodexSubscriptionAccountsResponse) Reset() {
 	*x = CodexSubscriptionAccountsResponse{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[185]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[186]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -15142,7 +15203,7 @@ func (x *CodexSubscriptionAccountsResponse) String() string {
 func (*CodexSubscriptionAccountsResponse) ProtoMessage() {}
 
 func (x *CodexSubscriptionAccountsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[185]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[186]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -15155,7 +15216,7 @@ func (x *CodexSubscriptionAccountsResponse) ProtoReflect() protoreflect.Message 
 
 // Deprecated: Use CodexSubscriptionAccountsResponse.ProtoReflect.Descriptor instead.
 func (*CodexSubscriptionAccountsResponse) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{185}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{186}
 }
 
 func (x *CodexSubscriptionAccountsResponse) GetVersion() string {
@@ -15210,7 +15271,7 @@ type CodexAccountQuotasRequest struct {
 
 func (x *CodexAccountQuotasRequest) Reset() {
 	*x = CodexAccountQuotasRequest{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[186]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[187]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -15222,7 +15283,7 @@ func (x *CodexAccountQuotasRequest) String() string {
 func (*CodexAccountQuotasRequest) ProtoMessage() {}
 
 func (x *CodexAccountQuotasRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[186]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[187]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -15235,7 +15296,7 @@ func (x *CodexAccountQuotasRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CodexAccountQuotasRequest.ProtoReflect.Descriptor instead.
 func (*CodexAccountQuotasRequest) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{186}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{187}
 }
 
 func (x *CodexAccountQuotasRequest) GetEvaluatedAtMs() int64 {
@@ -15269,7 +15330,7 @@ type CodexAccountQuotaWindow struct {
 
 func (x *CodexAccountQuotaWindow) Reset() {
 	*x = CodexAccountQuotaWindow{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[187]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[188]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -15281,7 +15342,7 @@ func (x *CodexAccountQuotaWindow) String() string {
 func (*CodexAccountQuotaWindow) ProtoMessage() {}
 
 func (x *CodexAccountQuotaWindow) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[187]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[188]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -15294,7 +15355,7 @@ func (x *CodexAccountQuotaWindow) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CodexAccountQuotaWindow.ProtoReflect.Descriptor instead.
 func (*CodexAccountQuotaWindow) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{187}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{188}
 }
 
 func (x *CodexAccountQuotaWindow) GetWindowKind() string {
@@ -15372,7 +15433,7 @@ type CodexAccountQuota struct {
 
 func (x *CodexAccountQuota) Reset() {
 	*x = CodexAccountQuota{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[188]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[189]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -15384,7 +15445,7 @@ func (x *CodexAccountQuota) String() string {
 func (*CodexAccountQuota) ProtoMessage() {}
 
 func (x *CodexAccountQuota) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[188]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[189]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -15397,7 +15458,7 @@ func (x *CodexAccountQuota) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CodexAccountQuota.ProtoReflect.Descriptor instead.
 func (*CodexAccountQuota) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{188}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{189}
 }
 
 func (x *CodexAccountQuota) GetAccount() *CodexSubscriptionAccount {
@@ -15441,7 +15502,7 @@ type CodexAccountQuotasResponse struct {
 
 func (x *CodexAccountQuotasResponse) Reset() {
 	*x = CodexAccountQuotasResponse{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[189]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[190]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -15453,7 +15514,7 @@ func (x *CodexAccountQuotasResponse) String() string {
 func (*CodexAccountQuotasResponse) ProtoMessage() {}
 
 func (x *CodexAccountQuotasResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[189]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[190]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -15466,7 +15527,7 @@ func (x *CodexAccountQuotasResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CodexAccountQuotasResponse.ProtoReflect.Descriptor instead.
 func (*CodexAccountQuotasResponse) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{189}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{190}
 }
 
 func (x *CodexAccountQuotasResponse) GetMeta() *ResponseMeta {
@@ -15512,7 +15573,7 @@ type ClearCodexAccountQuotaHistoryRequest struct {
 
 func (x *ClearCodexAccountQuotaHistoryRequest) Reset() {
 	*x = ClearCodexAccountQuotaHistoryRequest{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[190]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[191]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -15524,7 +15585,7 @@ func (x *ClearCodexAccountQuotaHistoryRequest) String() string {
 func (*ClearCodexAccountQuotaHistoryRequest) ProtoMessage() {}
 
 func (x *ClearCodexAccountQuotaHistoryRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[190]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[191]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -15537,7 +15598,7 @@ func (x *ClearCodexAccountQuotaHistoryRequest) ProtoReflect() protoreflect.Messa
 
 // Deprecated: Use ClearCodexAccountQuotaHistoryRequest.ProtoReflect.Descriptor instead.
 func (*ClearCodexAccountQuotaHistoryRequest) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{190}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{191}
 }
 
 type CodexAccountQuotaHistoryClearReceipt struct {
@@ -15553,7 +15614,7 @@ type CodexAccountQuotaHistoryClearReceipt struct {
 
 func (x *CodexAccountQuotaHistoryClearReceipt) Reset() {
 	*x = CodexAccountQuotaHistoryClearReceipt{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[191]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[192]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -15565,7 +15626,7 @@ func (x *CodexAccountQuotaHistoryClearReceipt) String() string {
 func (*CodexAccountQuotaHistoryClearReceipt) ProtoMessage() {}
 
 func (x *CodexAccountQuotaHistoryClearReceipt) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[191]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[192]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -15578,7 +15639,7 @@ func (x *CodexAccountQuotaHistoryClearReceipt) ProtoReflect() protoreflect.Messa
 
 // Deprecated: Use CodexAccountQuotaHistoryClearReceipt.ProtoReflect.Descriptor instead.
 func (*CodexAccountQuotaHistoryClearReceipt) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{191}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{192}
 }
 
 func (x *CodexAccountQuotaHistoryClearReceipt) GetAccountCount() int64 {
@@ -15630,7 +15691,7 @@ type CodexSubscriptionManualFields struct {
 
 func (x *CodexSubscriptionManualFields) Reset() {
 	*x = CodexSubscriptionManualFields{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[192]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[193]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -15642,7 +15703,7 @@ func (x *CodexSubscriptionManualFields) String() string {
 func (*CodexSubscriptionManualFields) ProtoMessage() {}
 
 func (x *CodexSubscriptionManualFields) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[192]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[193]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -15655,7 +15716,7 @@ func (x *CodexSubscriptionManualFields) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CodexSubscriptionManualFields.ProtoReflect.Descriptor instead.
 func (*CodexSubscriptionManualFields) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{192}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{193}
 }
 
 func (x *CodexSubscriptionManualFields) GetEmail() string {
@@ -15703,7 +15764,7 @@ type CreateCodexSubscriptionAccountRequest struct {
 
 func (x *CreateCodexSubscriptionAccountRequest) Reset() {
 	*x = CreateCodexSubscriptionAccountRequest{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[193]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[194]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -15715,7 +15776,7 @@ func (x *CreateCodexSubscriptionAccountRequest) String() string {
 func (*CreateCodexSubscriptionAccountRequest) ProtoMessage() {}
 
 func (x *CreateCodexSubscriptionAccountRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[193]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[194]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -15728,7 +15789,7 @@ func (x *CreateCodexSubscriptionAccountRequest) ProtoReflect() protoreflect.Mess
 
 // Deprecated: Use CreateCodexSubscriptionAccountRequest.ProtoReflect.Descriptor instead.
 func (*CreateCodexSubscriptionAccountRequest) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{193}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{194}
 }
 
 func (x *CreateCodexSubscriptionAccountRequest) GetManualEntryId() string {
@@ -15758,7 +15819,7 @@ type UpdateCodexSubscriptionAccountRequest struct {
 
 func (x *UpdateCodexSubscriptionAccountRequest) Reset() {
 	*x = UpdateCodexSubscriptionAccountRequest{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[194]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[195]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -15770,7 +15831,7 @@ func (x *UpdateCodexSubscriptionAccountRequest) String() string {
 func (*UpdateCodexSubscriptionAccountRequest) ProtoMessage() {}
 
 func (x *UpdateCodexSubscriptionAccountRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[194]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[195]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -15783,7 +15844,7 @@ func (x *UpdateCodexSubscriptionAccountRequest) ProtoReflect() protoreflect.Mess
 
 // Deprecated: Use UpdateCodexSubscriptionAccountRequest.ProtoReflect.Descriptor instead.
 func (*UpdateCodexSubscriptionAccountRequest) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{194}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{195}
 }
 
 func (x *UpdateCodexSubscriptionAccountRequest) GetAccountId() string {
@@ -15833,7 +15894,7 @@ type DeleteCodexSubscriptionAccountRequest struct {
 
 func (x *DeleteCodexSubscriptionAccountRequest) Reset() {
 	*x = DeleteCodexSubscriptionAccountRequest{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[195]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[196]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -15845,7 +15906,7 @@ func (x *DeleteCodexSubscriptionAccountRequest) String() string {
 func (*DeleteCodexSubscriptionAccountRequest) ProtoMessage() {}
 
 func (x *DeleteCodexSubscriptionAccountRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[195]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[196]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -15858,7 +15919,7 @@ func (x *DeleteCodexSubscriptionAccountRequest) ProtoReflect() protoreflect.Mess
 
 // Deprecated: Use DeleteCodexSubscriptionAccountRequest.ProtoReflect.Descriptor instead.
 func (*DeleteCodexSubscriptionAccountRequest) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{195}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{196}
 }
 
 func (x *DeleteCodexSubscriptionAccountRequest) GetAccountId() string {
@@ -15900,7 +15961,7 @@ type LinkCodexSubscriptionAccountRequest struct {
 
 func (x *LinkCodexSubscriptionAccountRequest) Reset() {
 	*x = LinkCodexSubscriptionAccountRequest{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[196]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[197]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -15912,7 +15973,7 @@ func (x *LinkCodexSubscriptionAccountRequest) String() string {
 func (*LinkCodexSubscriptionAccountRequest) ProtoMessage() {}
 
 func (x *LinkCodexSubscriptionAccountRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[196]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[197]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -15925,7 +15986,7 @@ func (x *LinkCodexSubscriptionAccountRequest) ProtoReflect() protoreflect.Messag
 
 // Deprecated: Use LinkCodexSubscriptionAccountRequest.ProtoReflect.Descriptor instead.
 func (*LinkCodexSubscriptionAccountRequest) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{196}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{197}
 }
 
 func (x *LinkCodexSubscriptionAccountRequest) GetDetectedAccountId() string {
@@ -15961,7 +16022,7 @@ type UnlinkCodexSubscriptionAccountRequest struct {
 
 func (x *UnlinkCodexSubscriptionAccountRequest) Reset() {
 	*x = UnlinkCodexSubscriptionAccountRequest{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[197]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[198]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -15973,7 +16034,7 @@ func (x *UnlinkCodexSubscriptionAccountRequest) String() string {
 func (*UnlinkCodexSubscriptionAccountRequest) ProtoMessage() {}
 
 func (x *UnlinkCodexSubscriptionAccountRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[197]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[198]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -15986,7 +16047,7 @@ func (x *UnlinkCodexSubscriptionAccountRequest) ProtoReflect() protoreflect.Mess
 
 // Deprecated: Use UnlinkCodexSubscriptionAccountRequest.ProtoReflect.Descriptor instead.
 func (*UnlinkCodexSubscriptionAccountRequest) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{197}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{198}
 }
 
 func (x *UnlinkCodexSubscriptionAccountRequest) GetDetectedAccountId() string {
@@ -16027,7 +16088,7 @@ type LinkLegacyQuotaHistoryRequest struct {
 
 func (x *LinkLegacyQuotaHistoryRequest) Reset() {
 	*x = LinkLegacyQuotaHistoryRequest{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[198]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[199]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -16039,7 +16100,7 @@ func (x *LinkLegacyQuotaHistoryRequest) String() string {
 func (*LinkLegacyQuotaHistoryRequest) ProtoMessage() {}
 
 func (x *LinkLegacyQuotaHistoryRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[198]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[199]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -16052,7 +16113,7 @@ func (x *LinkLegacyQuotaHistoryRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LinkLegacyQuotaHistoryRequest.ProtoReflect.Descriptor instead.
 func (*LinkLegacyQuotaHistoryRequest) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{198}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{199}
 }
 
 func (x *LinkLegacyQuotaHistoryRequest) GetDetectedAccountId() string {
@@ -16080,7 +16141,7 @@ type UnlinkLegacyQuotaHistoryRequest struct {
 
 func (x *UnlinkLegacyQuotaHistoryRequest) Reset() {
 	*x = UnlinkLegacyQuotaHistoryRequest{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[199]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[200]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -16092,7 +16153,7 @@ func (x *UnlinkLegacyQuotaHistoryRequest) String() string {
 func (*UnlinkLegacyQuotaHistoryRequest) ProtoMessage() {}
 
 func (x *UnlinkLegacyQuotaHistoryRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[199]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[200]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -16105,7 +16166,7 @@ func (x *UnlinkLegacyQuotaHistoryRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UnlinkLegacyQuotaHistoryRequest.ProtoReflect.Descriptor instead.
 func (*UnlinkLegacyQuotaHistoryRequest) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{199}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{200}
 }
 
 func (x *UnlinkLegacyQuotaHistoryRequest) GetDetectedAccountId() string {
@@ -16140,7 +16201,7 @@ type CodexSubscriptionMutationReceipt struct {
 
 func (x *CodexSubscriptionMutationReceipt) Reset() {
 	*x = CodexSubscriptionMutationReceipt{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[200]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[201]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -16152,7 +16213,7 @@ func (x *CodexSubscriptionMutationReceipt) String() string {
 func (*CodexSubscriptionMutationReceipt) ProtoMessage() {}
 
 func (x *CodexSubscriptionMutationReceipt) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[200]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[201]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -16165,7 +16226,7 @@ func (x *CodexSubscriptionMutationReceipt) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CodexSubscriptionMutationReceipt.ProtoReflect.Descriptor instead.
 func (*CodexSubscriptionMutationReceipt) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{200}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{201}
 }
 
 func (x *CodexSubscriptionMutationReceipt) GetResult() CodexSubscriptionMutationResult {
@@ -16198,7 +16259,7 @@ type APISubscriptionsCurrentRequest struct {
 
 func (x *APISubscriptionsCurrentRequest) Reset() {
 	*x = APISubscriptionsCurrentRequest{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[201]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[202]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -16210,7 +16271,7 @@ func (x *APISubscriptionsCurrentRequest) String() string {
 func (*APISubscriptionsCurrentRequest) ProtoMessage() {}
 
 func (x *APISubscriptionsCurrentRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[201]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[202]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -16223,7 +16284,7 @@ func (x *APISubscriptionsCurrentRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use APISubscriptionsCurrentRequest.ProtoReflect.Descriptor instead.
 func (*APISubscriptionsCurrentRequest) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{201}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{202}
 }
 
 func (x *APISubscriptionsCurrentRequest) GetEvaluatedAtMs() int64 {
@@ -16241,7 +16302,7 @@ type APICredentialStatusRequest struct {
 
 func (x *APICredentialStatusRequest) Reset() {
 	*x = APICredentialStatusRequest{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[202]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[203]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -16253,7 +16314,7 @@ func (x *APICredentialStatusRequest) String() string {
 func (*APICredentialStatusRequest) ProtoMessage() {}
 
 func (x *APICredentialStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[202]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[203]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -16266,7 +16327,7 @@ func (x *APICredentialStatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use APICredentialStatusRequest.ProtoReflect.Descriptor instead.
 func (*APICredentialStatusRequest) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{202}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{203}
 }
 
 type APICredentialStatusResponse struct {
@@ -16279,7 +16340,7 @@ type APICredentialStatusResponse struct {
 
 func (x *APICredentialStatusResponse) Reset() {
 	*x = APICredentialStatusResponse{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[203]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[204]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -16291,7 +16352,7 @@ func (x *APICredentialStatusResponse) String() string {
 func (*APICredentialStatusResponse) ProtoMessage() {}
 
 func (x *APICredentialStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[203]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[204]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -16304,7 +16365,7 @@ func (x *APICredentialStatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use APICredentialStatusResponse.ProtoReflect.Descriptor instead.
 func (*APICredentialStatusResponse) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{203}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{204}
 }
 
 func (x *APICredentialStatusResponse) GetDeepSeekConfigured() bool {
@@ -16335,7 +16396,7 @@ type UpdateAPICredentialRequest struct {
 
 func (x *UpdateAPICredentialRequest) Reset() {
 	*x = UpdateAPICredentialRequest{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[204]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[205]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -16347,7 +16408,7 @@ func (x *UpdateAPICredentialRequest) String() string {
 func (*UpdateAPICredentialRequest) ProtoMessage() {}
 
 func (x *UpdateAPICredentialRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[204]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[205]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -16360,7 +16421,7 @@ func (x *UpdateAPICredentialRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateAPICredentialRequest.ProtoReflect.Descriptor instead.
 func (*UpdateAPICredentialRequest) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{204}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{205}
 }
 
 func (x *UpdateAPICredentialRequest) GetService() string {
@@ -16422,7 +16483,7 @@ type APISubscriptionSourceStatus struct {
 
 func (x *APISubscriptionSourceStatus) Reset() {
 	*x = APISubscriptionSourceStatus{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[205]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[206]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -16434,7 +16495,7 @@ func (x *APISubscriptionSourceStatus) String() string {
 func (*APISubscriptionSourceStatus) ProtoMessage() {}
 
 func (x *APISubscriptionSourceStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[205]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[206]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -16447,7 +16508,7 @@ func (x *APISubscriptionSourceStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use APISubscriptionSourceStatus.ProtoReflect.Descriptor instead.
 func (*APISubscriptionSourceStatus) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{205}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{206}
 }
 
 func (x *APISubscriptionSourceStatus) GetState() string {
@@ -16483,7 +16544,7 @@ type APISubscriptionCurrencyBalance struct {
 
 func (x *APISubscriptionCurrencyBalance) Reset() {
 	*x = APISubscriptionCurrencyBalance{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[206]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[207]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -16495,7 +16556,7 @@ func (x *APISubscriptionCurrencyBalance) String() string {
 func (*APISubscriptionCurrencyBalance) ProtoMessage() {}
 
 func (x *APISubscriptionCurrencyBalance) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[206]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[207]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -16508,7 +16569,7 @@ func (x *APISubscriptionCurrencyBalance) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use APISubscriptionCurrencyBalance.ProtoReflect.Descriptor instead.
 func (*APISubscriptionCurrencyBalance) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{206}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{207}
 }
 
 func (x *APISubscriptionCurrencyBalance) GetCurrency() string {
@@ -16549,7 +16610,7 @@ type DeepSeekAPIBalance struct {
 
 func (x *DeepSeekAPIBalance) Reset() {
 	*x = DeepSeekAPIBalance{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[207]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[208]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -16561,7 +16622,7 @@ func (x *DeepSeekAPIBalance) String() string {
 func (*DeepSeekAPIBalance) ProtoMessage() {}
 
 func (x *DeepSeekAPIBalance) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[207]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[208]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -16574,7 +16635,7 @@ func (x *DeepSeekAPIBalance) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeepSeekAPIBalance.ProtoReflect.Descriptor instead.
 func (*DeepSeekAPIBalance) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{207}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{208}
 }
 
 func (x *DeepSeekAPIBalance) GetIsAvailable() bool {
@@ -16608,7 +16669,7 @@ type APISubscriptionCurrencyBalanceChange struct {
 
 func (x *APISubscriptionCurrencyBalanceChange) Reset() {
 	*x = APISubscriptionCurrencyBalanceChange{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[208]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[209]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -16620,7 +16681,7 @@ func (x *APISubscriptionCurrencyBalanceChange) String() string {
 func (*APISubscriptionCurrencyBalanceChange) ProtoMessage() {}
 
 func (x *APISubscriptionCurrencyBalanceChange) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[208]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[209]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -16633,7 +16694,7 @@ func (x *APISubscriptionCurrencyBalanceChange) ProtoReflect() protoreflect.Messa
 
 // Deprecated: Use APISubscriptionCurrencyBalanceChange.ProtoReflect.Descriptor instead.
 func (*APISubscriptionCurrencyBalanceChange) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{208}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{209}
 }
 
 func (x *APISubscriptionCurrencyBalanceChange) GetCurrency() string {
@@ -16711,7 +16772,7 @@ type APISubscriptionBalanceTrendPoint struct {
 
 func (x *APISubscriptionBalanceTrendPoint) Reset() {
 	*x = APISubscriptionBalanceTrendPoint{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[209]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[210]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -16723,7 +16784,7 @@ func (x *APISubscriptionBalanceTrendPoint) String() string {
 func (*APISubscriptionBalanceTrendPoint) ProtoMessage() {}
 
 func (x *APISubscriptionBalanceTrendPoint) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[209]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[210]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -16736,7 +16797,7 @@ func (x *APISubscriptionBalanceTrendPoint) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use APISubscriptionBalanceTrendPoint.ProtoReflect.Descriptor instead.
 func (*APISubscriptionBalanceTrendPoint) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{209}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{210}
 }
 
 func (x *APISubscriptionBalanceTrendPoint) GetObservedAtMs() int64 {
@@ -16777,7 +16838,7 @@ type APISubscriptionCurrencyBalanceSeries struct {
 
 func (x *APISubscriptionCurrencyBalanceSeries) Reset() {
 	*x = APISubscriptionCurrencyBalanceSeries{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[210]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[211]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -16789,7 +16850,7 @@ func (x *APISubscriptionCurrencyBalanceSeries) String() string {
 func (*APISubscriptionCurrencyBalanceSeries) ProtoMessage() {}
 
 func (x *APISubscriptionCurrencyBalanceSeries) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[210]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[211]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -16802,7 +16863,7 @@ func (x *APISubscriptionCurrencyBalanceSeries) ProtoReflect() protoreflect.Messa
 
 // Deprecated: Use APISubscriptionCurrencyBalanceSeries.ProtoReflect.Descriptor instead.
 func (*APISubscriptionCurrencyBalanceSeries) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{210}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{211}
 }
 
 func (x *APISubscriptionCurrencyBalanceSeries) GetCurrency() string {
@@ -16832,7 +16893,7 @@ type APISubscriptionBalancePeriod struct {
 
 func (x *APISubscriptionBalancePeriod) Reset() {
 	*x = APISubscriptionBalancePeriod{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[211]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[212]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -16844,7 +16905,7 @@ func (x *APISubscriptionBalancePeriod) String() string {
 func (*APISubscriptionBalancePeriod) ProtoMessage() {}
 
 func (x *APISubscriptionBalancePeriod) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[211]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[212]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -16857,7 +16918,7 @@ func (x *APISubscriptionBalancePeriod) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use APISubscriptionBalancePeriod.ProtoReflect.Descriptor instead.
 func (*APISubscriptionBalancePeriod) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{211}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{212}
 }
 
 func (x *APISubscriptionBalancePeriod) GetKind() string {
@@ -16906,7 +16967,7 @@ type DeepSeekAPISubscriptionSnapshot struct {
 
 func (x *DeepSeekAPISubscriptionSnapshot) Reset() {
 	*x = DeepSeekAPISubscriptionSnapshot{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[212]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[213]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -16918,7 +16979,7 @@ func (x *DeepSeekAPISubscriptionSnapshot) String() string {
 func (*DeepSeekAPISubscriptionSnapshot) ProtoMessage() {}
 
 func (x *DeepSeekAPISubscriptionSnapshot) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[212]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[213]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -16931,7 +16992,7 @@ func (x *DeepSeekAPISubscriptionSnapshot) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeepSeekAPISubscriptionSnapshot.ProtoReflect.Descriptor instead.
 func (*DeepSeekAPISubscriptionSnapshot) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{212}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{213}
 }
 
 func (x *DeepSeekAPISubscriptionSnapshot) GetStatus() *APISubscriptionSourceStatus {
@@ -16968,7 +17029,7 @@ type OpenCodeGoQuotaWindow struct {
 
 func (x *OpenCodeGoQuotaWindow) Reset() {
 	*x = OpenCodeGoQuotaWindow{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[213]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[214]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -16980,7 +17041,7 @@ func (x *OpenCodeGoQuotaWindow) String() string {
 func (*OpenCodeGoQuotaWindow) ProtoMessage() {}
 
 func (x *OpenCodeGoQuotaWindow) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[213]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[214]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -16993,7 +17054,7 @@ func (x *OpenCodeGoQuotaWindow) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OpenCodeGoQuotaWindow.ProtoReflect.Descriptor instead.
 func (*OpenCodeGoQuotaWindow) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{213}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{214}
 }
 
 func (x *OpenCodeGoQuotaWindow) GetKind() string {
@@ -17040,7 +17101,7 @@ type OpenCodeGoQuota struct {
 
 func (x *OpenCodeGoQuota) Reset() {
 	*x = OpenCodeGoQuota{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[214]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[215]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -17052,7 +17113,7 @@ func (x *OpenCodeGoQuota) String() string {
 func (*OpenCodeGoQuota) ProtoMessage() {}
 
 func (x *OpenCodeGoQuota) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[214]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[215]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -17065,7 +17126,7 @@ func (x *OpenCodeGoQuota) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OpenCodeGoQuota.ProtoReflect.Descriptor instead.
 func (*OpenCodeGoQuota) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{214}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{215}
 }
 
 func (x *OpenCodeGoQuota) GetWindows() []*OpenCodeGoQuotaWindow {
@@ -17085,7 +17146,7 @@ type OpenCodeGoSubscriptionSnapshot struct {
 
 func (x *OpenCodeGoSubscriptionSnapshot) Reset() {
 	*x = OpenCodeGoSubscriptionSnapshot{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[215]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[216]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -17097,7 +17158,7 @@ func (x *OpenCodeGoSubscriptionSnapshot) String() string {
 func (*OpenCodeGoSubscriptionSnapshot) ProtoMessage() {}
 
 func (x *OpenCodeGoSubscriptionSnapshot) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[215]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[216]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -17110,7 +17171,7 @@ func (x *OpenCodeGoSubscriptionSnapshot) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OpenCodeGoSubscriptionSnapshot.ProtoReflect.Descriptor instead.
 func (*OpenCodeGoSubscriptionSnapshot) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{215}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{216}
 }
 
 func (x *OpenCodeGoSubscriptionSnapshot) GetStatus() *APISubscriptionSourceStatus {
@@ -17139,7 +17200,7 @@ type DeepSeekDailyActivity struct {
 
 func (x *DeepSeekDailyActivity) Reset() {
 	*x = DeepSeekDailyActivity{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[216]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[217]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -17151,7 +17212,7 @@ func (x *DeepSeekDailyActivity) String() string {
 func (*DeepSeekDailyActivity) ProtoMessage() {}
 
 func (x *DeepSeekDailyActivity) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[216]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[217]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -17164,7 +17225,7 @@ func (x *DeepSeekDailyActivity) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeepSeekDailyActivity.ProtoReflect.Descriptor instead.
 func (*DeepSeekDailyActivity) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{216}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{217}
 }
 
 func (x *DeepSeekDailyActivity) GetCurrency() string {
@@ -17207,7 +17268,7 @@ type OpenCodeGoFiveHourDailyActivity struct {
 
 func (x *OpenCodeGoFiveHourDailyActivity) Reset() {
 	*x = OpenCodeGoFiveHourDailyActivity{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[217]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[218]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -17219,7 +17280,7 @@ func (x *OpenCodeGoFiveHourDailyActivity) String() string {
 func (*OpenCodeGoFiveHourDailyActivity) ProtoMessage() {}
 
 func (x *OpenCodeGoFiveHourDailyActivity) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[217]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[218]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -17232,7 +17293,7 @@ func (x *OpenCodeGoFiveHourDailyActivity) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OpenCodeGoFiveHourDailyActivity.ProtoReflect.Descriptor instead.
 func (*OpenCodeGoFiveHourDailyActivity) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{217}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{218}
 }
 
 func (x *OpenCodeGoFiveHourDailyActivity) GetMaxFiveHourUsedPercent() float64 {
@@ -17275,7 +17336,7 @@ type APISubscriptionActivityDay struct {
 
 func (x *APISubscriptionActivityDay) Reset() {
 	*x = APISubscriptionActivityDay{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[218]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[219]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -17287,7 +17348,7 @@ func (x *APISubscriptionActivityDay) String() string {
 func (*APISubscriptionActivityDay) ProtoMessage() {}
 
 func (x *APISubscriptionActivityDay) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[218]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[219]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -17300,7 +17361,7 @@ func (x *APISubscriptionActivityDay) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use APISubscriptionActivityDay.ProtoReflect.Descriptor instead.
 func (*APISubscriptionActivityDay) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{218}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{219}
 }
 
 func (x *APISubscriptionActivityDay) GetDateKey() string {
@@ -17341,7 +17402,7 @@ type APISubscriptionActivityCalendar struct {
 
 func (x *APISubscriptionActivityCalendar) Reset() {
 	*x = APISubscriptionActivityCalendar{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[219]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[220]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -17353,7 +17414,7 @@ func (x *APISubscriptionActivityCalendar) String() string {
 func (*APISubscriptionActivityCalendar) ProtoMessage() {}
 
 func (x *APISubscriptionActivityCalendar) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[219]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[220]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -17366,7 +17427,7 @@ func (x *APISubscriptionActivityCalendar) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use APISubscriptionActivityCalendar.ProtoReflect.Descriptor instead.
 func (*APISubscriptionActivityCalendar) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{219}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{220}
 }
 
 func (x *APISubscriptionActivityCalendar) GetReportingTimeZone() string {
@@ -17395,7 +17456,7 @@ type APISubscriptionsCurrentResponse struct {
 
 func (x *APISubscriptionsCurrentResponse) Reset() {
 	*x = APISubscriptionsCurrentResponse{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[220]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[221]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -17407,7 +17468,7 @@ func (x *APISubscriptionsCurrentResponse) String() string {
 func (*APISubscriptionsCurrentResponse) ProtoMessage() {}
 
 func (x *APISubscriptionsCurrentResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[220]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[221]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -17420,7 +17481,7 @@ func (x *APISubscriptionsCurrentResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use APISubscriptionsCurrentResponse.ProtoReflect.Descriptor instead.
 func (*APISubscriptionsCurrentResponse) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{220}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{221}
 }
 
 func (x *APISubscriptionsCurrentResponse) GetEvaluatedAtMs() int64 {
@@ -17463,7 +17524,7 @@ type CursorUsagePoolSummary struct {
 
 func (x *CursorUsagePoolSummary) Reset() {
 	*x = CursorUsagePoolSummary{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[221]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[222]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -17475,7 +17536,7 @@ func (x *CursorUsagePoolSummary) String() string {
 func (*CursorUsagePoolSummary) ProtoMessage() {}
 
 func (x *CursorUsagePoolSummary) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[221]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[222]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -17488,7 +17549,7 @@ func (x *CursorUsagePoolSummary) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CursorUsagePoolSummary.ProtoReflect.Descriptor instead.
 func (*CursorUsagePoolSummary) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{221}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{222}
 }
 
 func (x *CursorUsagePoolSummary) GetPoolId() string {
@@ -17532,7 +17593,7 @@ type PairReportingRequest struct {
 
 func (x *PairReportingRequest) Reset() {
 	*x = PairReportingRequest{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[222]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[223]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -17544,7 +17605,7 @@ func (x *PairReportingRequest) String() string {
 func (*PairReportingRequest) ProtoMessage() {}
 
 func (x *PairReportingRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[222]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[223]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -17557,7 +17618,7 @@ func (x *PairReportingRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PairReportingRequest.ProtoReflect.Descriptor instead.
 func (*PairReportingRequest) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{222}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{223}
 }
 
 func (x *PairReportingRequest) GetEndpoint() string {
@@ -17593,7 +17654,7 @@ type ConfigureReportingRequest struct {
 
 func (x *ConfigureReportingRequest) Reset() {
 	*x = ConfigureReportingRequest{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[223]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[224]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -17605,7 +17666,7 @@ func (x *ConfigureReportingRequest) String() string {
 func (*ConfigureReportingRequest) ProtoMessage() {}
 
 func (x *ConfigureReportingRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[223]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[224]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -17618,7 +17679,7 @@ func (x *ConfigureReportingRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConfigureReportingRequest.ProtoReflect.Descriptor instead.
 func (*ConfigureReportingRequest) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{223}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{224}
 }
 
 func (x *ConfigureReportingRequest) GetEnabled() bool {
@@ -17673,7 +17734,7 @@ type ReportingStatusResponse struct {
 
 func (x *ReportingStatusResponse) Reset() {
 	*x = ReportingStatusResponse{}
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[224]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[225]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -17685,7 +17746,7 @@ func (x *ReportingStatusResponse) String() string {
 func (*ReportingStatusResponse) ProtoMessage() {}
 
 func (x *ReportingStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[224]
+	mi := &file_api_codexpulse_core_v1_core_proto_msgTypes[225]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -17698,7 +17759,7 @@ func (x *ReportingStatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReportingStatusResponse.ProtoReflect.Descriptor instead.
 func (*ReportingStatusResponse) Descriptor() ([]byte, []int) {
-	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{224}
+	return file_api_codexpulse_core_v1_core_proto_rawDescGZIP(), []int{225}
 }
 
 func (x *ReportingStatusResponse) GetEndpoint() string {
@@ -19044,7 +19105,9 @@ const file_api_codexpulse_core_v1_core_proto_rawDesc = "" +
 	"\x12SettingsUISnapshot\x12\x16\n" +
 	"\x06locale\x18\x01 \x01(\tR\x06locale\x12'\n" +
 	"\x0flaunch_behavior\x18\x02 \x01(\tR\x0elaunchBehavior\x12%\n" +
-	"\x0eoverview_range\x18\x03 \x01(\tR\roverviewRange\"\xf5\x04\n" +
+	"\x0eoverview_range\x18\x03 \x01(\tR\roverviewRange\"?\n" +
+	"\x16OpenCodeSourceSettings\x12%\n" +
+	"\x0edatabase_paths\x18\x01 \x03(\tR\rdatabasePaths\"\xcc\x05\n" +
 	"\x10SettingsSnapshot\x12%\n" +
 	"\x0eschema_version\x18\x01 \x01(\x05R\rschemaVersion\x12\x1a\n" +
 	"\brevision\x18\x02 \x01(\tR\brevision\x121\n" +
@@ -19056,7 +19119,8 @@ const file_api_codexpulse_core_v1_core_proto_rawDesc = "" +
 	"\x02ui\x18\b \x01(\v2&.codexpulse.core.v1.SettingsUISnapshotR\x02ui\x12J\n" +
 	"\tproviders\x18\t \x03(\v2,.codexpulse.core.v1.SettingsProviderSnapshotR\tproviders\x12X\n" +
 	"\x0ecodex_accounts\x18\n" +
-	" \x01(\v21.codexpulse.core.v1.SettingsCodexAccountsSnapshotR\rcodexAccounts\"\xd6\x01\n" +
+	" \x01(\v21.codexpulse.core.v1.SettingsCodexAccountsSnapshotR\rcodexAccounts\x12U\n" +
+	"\x10opencode_sources\x18\v \x01(\v2*.codexpulse.core.v1.OpenCodeSourceSettingsR\x0fopencodeSources\"\xd6\x01\n" +
 	"\x10SettingsResponse\x124\n" +
 	"\x04meta\x18\x01 \x01(\v2 .codexpulse.core.v1.ResponseMetaR\x04meta\x12@\n" +
 	"\bsnapshot\x18\x02 \x01(\v2$.codexpulse.core.v1.SettingsSnapshotR\bsnapshot\x12J\n" +
@@ -19083,7 +19147,7 @@ const file_api_codexpulse_core_v1_core_proto_rawDesc = "" +
 	"\x10SettingsUIUpdate\x12'\n" +
 	"\x0flaunch_behavior\x18\x01 \x01(\tR\x0elaunchBehavior\x12%\n" +
 	"\x0eoverview_range\x18\x02 \x01(\tR\roverviewRange\x12\x16\n" +
-	"\x06locale\x18\x03 \x01(\tR\x06locale\"\xe8\x03\n" +
+	"\x06locale\x18\x03 \x01(\tR\x06locale\"\xbf\x04\n" +
 	"\x15UpdateSettingsRequest\x12+\n" +
 	"\x11expected_revision\x18\x01 \x01(\tR\x10expectedRevision\x12@\n" +
 	"\x06online\x18\x02 \x01(\v2(.codexpulse.core.v1.SettingsOnlineUpdateR\x06online\x12C\n" +
@@ -19091,7 +19155,8 @@ const file_api_codexpulse_core_v1_core_proto_rawDesc = "" +
 	"\aupdates\x18\x04 \x01(\v2).codexpulse.core.v1.SettingsUpdatesUpdateR\aupdates\x124\n" +
 	"\x02ui\x18\x05 \x01(\v2$.codexpulse.core.v1.SettingsUIUpdateR\x02ui\x12H\n" +
 	"\tproviders\x18\x06 \x03(\v2*.codexpulse.core.v1.SettingsProviderUpdateR\tproviders\x12V\n" +
-	"\x0ecodex_accounts\x18\a \x01(\v2/.codexpulse.core.v1.SettingsCodexAccountsUpdateR\rcodexAccounts\"K\n" +
+	"\x0ecodex_accounts\x18\a \x01(\v2/.codexpulse.core.v1.SettingsCodexAccountsUpdateR\rcodexAccounts\x12U\n" +
+	"\x10opencode_sources\x18\b \x01(\v2*.codexpulse.core.v1.OpenCodeSourceSettingsR\x0fopencodeSources\"K\n" +
 	"\x15SettingsUpdateReceipt\x12\x1a\n" +
 	"\brevision\x18\x01 \x01(\tR\brevision\x12\x16\n" +
 	"\x06result\x18\x02 \x01(\tR\x06result\"T\n" +
@@ -19680,7 +19745,7 @@ func file_api_codexpulse_core_v1_core_proto_rawDescGZIP() []byte {
 }
 
 var file_api_codexpulse_core_v1_core_proto_enumTypes = make([]protoimpl.EnumInfo, 14)
-var file_api_codexpulse_core_v1_core_proto_msgTypes = make([]protoimpl.MessageInfo, 225)
+var file_api_codexpulse_core_v1_core_proto_msgTypes = make([]protoimpl.MessageInfo, 226)
 var file_api_codexpulse_core_v1_core_proto_goTypes = []any{
 	(ProviderIntent)(0),                              // 0: codexpulse.core.v1.ProviderIntent
 	(ProviderDiscoveryState)(0),                      // 1: codexpulse.core.v1.ProviderDiscoveryState
@@ -19838,92 +19903,93 @@ var file_api_codexpulse_core_v1_core_proto_goTypes = []any{
 	(*SettingsRefreshSnapshot)(nil),                  // 153: codexpulse.core.v1.SettingsRefreshSnapshot
 	(*SettingsUpdateSnapshot)(nil),                   // 154: codexpulse.core.v1.SettingsUpdateSnapshot
 	(*SettingsUISnapshot)(nil),                       // 155: codexpulse.core.v1.SettingsUISnapshot
-	(*SettingsSnapshot)(nil),                         // 156: codexpulse.core.v1.SettingsSnapshot
-	(*SettingsResponse)(nil),                         // 157: codexpulse.core.v1.SettingsResponse
-	(*SettingsOnlineUpdate)(nil),                     // 158: codexpulse.core.v1.SettingsOnlineUpdate
-	(*SettingsCodexAccountsUpdate)(nil),              // 159: codexpulse.core.v1.SettingsCodexAccountsUpdate
-	(*SettingsRefreshUpdate)(nil),                    // 160: codexpulse.core.v1.SettingsRefreshUpdate
-	(*SettingsUpdatesUpdate)(nil),                    // 161: codexpulse.core.v1.SettingsUpdatesUpdate
-	(*SettingsUIUpdate)(nil),                         // 162: codexpulse.core.v1.SettingsUIUpdate
-	(*UpdateSettingsRequest)(nil),                    // 163: codexpulse.core.v1.UpdateSettingsRequest
-	(*SettingsUpdateReceipt)(nil),                    // 164: codexpulse.core.v1.SettingsUpdateReceipt
-	(*PlanHomeSwitchRequest)(nil),                    // 165: codexpulse.core.v1.PlanHomeSwitchRequest
-	(*HomeSwitchPlanReceipt)(nil),                    // 166: codexpulse.core.v1.HomeSwitchPlanReceipt
-	(*ConfirmHomeSwitchRequest)(nil),                 // 167: codexpulse.core.v1.ConfirmHomeSwitchRequest
-	(*RecoverHomeSwitchRequest)(nil),                 // 168: codexpulse.core.v1.RecoverHomeSwitchRequest
-	(*HomeSwitchReceipt)(nil),                        // 169: codexpulse.core.v1.HomeSwitchReceipt
-	(*RuntimeActionRequest)(nil),                     // 170: codexpulse.core.v1.RuntimeActionRequest
-	(*RuntimeActionReceipt)(nil),                     // 171: codexpulse.core.v1.RuntimeActionReceipt
-	(*AnalyzeSessionIndexRepairRequest)(nil),         // 172: codexpulse.core.v1.AnalyzeSessionIndexRepairRequest
-	(*RepairDryRunReceipt)(nil),                      // 173: codexpulse.core.v1.RepairDryRunReceipt
-	(*LifecycleNotificationRequest)(nil),             // 174: codexpulse.core.v1.LifecycleNotificationRequest
-	(*LifecycleNotificationReceipt)(nil),             // 175: codexpulse.core.v1.LifecycleNotificationReceipt
-	(*MigrationRecoveryStateRequest)(nil),            // 176: codexpulse.core.v1.MigrationRecoveryStateRequest
-	(*MigrationRecoveryRetryRequest)(nil),            // 177: codexpulse.core.v1.MigrationRecoveryRetryRequest
-	(*MigrationRecoveryCancelRequest)(nil),           // 178: codexpulse.core.v1.MigrationRecoveryCancelRequest
-	(*MigrationRecoveryExitRequest)(nil),             // 179: codexpulse.core.v1.MigrationRecoveryExitRequest
-	(*MigrationRecoveryPrepareRequest)(nil),          // 180: codexpulse.core.v1.MigrationRecoveryPrepareRequest
-	(*MigrationRecoveryConfirmRequest)(nil),          // 181: codexpulse.core.v1.MigrationRecoveryConfirmRequest
-	(*MigrationBackupInfo)(nil),                      // 182: codexpulse.core.v1.MigrationBackupInfo
-	(*MigrationRecoverySnapshot)(nil),                // 183: codexpulse.core.v1.MigrationRecoverySnapshot
-	(*MigrationRecoveryReceipt)(nil),                 // 184: codexpulse.core.v1.MigrationRecoveryReceipt
-	(*MigrationRestoreConfirmation)(nil),             // 185: codexpulse.core.v1.MigrationRestoreConfirmation
-	(*SubscribeInvalidationsRequest)(nil),            // 186: codexpulse.core.v1.SubscribeInvalidationsRequest
-	(*QueryInvalidationEvent)(nil),                   // 187: codexpulse.core.v1.QueryInvalidationEvent
-	(*ShutdownRequest)(nil),                          // 188: codexpulse.core.v1.ShutdownRequest
-	(*ShutdownResponse)(nil),                         // 189: codexpulse.core.v1.ShutdownResponse
-	(*AccountSnapshotRequest)(nil),                   // 190: codexpulse.core.v1.AccountSnapshotRequest
-	(*CodexAccountIdentity)(nil),                     // 191: codexpulse.core.v1.CodexAccountIdentity
-	(*CodexAccountBinding)(nil),                      // 192: codexpulse.core.v1.CodexAccountBinding
-	(*CodexProTierSnapshot)(nil),                     // 193: codexpulse.core.v1.CodexProTierSnapshot
-	(*AccountSnapshotResponse)(nil),                  // 194: codexpulse.core.v1.AccountSnapshotResponse
-	(*CodexLegacyQuotaHistory)(nil),                  // 195: codexpulse.core.v1.CodexLegacyQuotaHistory
-	(*CodexSubscriptionAccount)(nil),                 // 196: codexpulse.core.v1.CodexSubscriptionAccount
-	(*CodexSubscriptionLinkCandidate)(nil),           // 197: codexpulse.core.v1.CodexSubscriptionLinkCandidate
-	(*CodexSubscriptionAccountsRequest)(nil),         // 198: codexpulse.core.v1.CodexSubscriptionAccountsRequest
-	(*CodexSubscriptionAccountsResponse)(nil),        // 199: codexpulse.core.v1.CodexSubscriptionAccountsResponse
-	(*CodexAccountQuotasRequest)(nil),                // 200: codexpulse.core.v1.CodexAccountQuotasRequest
-	(*CodexAccountQuotaWindow)(nil),                  // 201: codexpulse.core.v1.CodexAccountQuotaWindow
-	(*CodexAccountQuota)(nil),                        // 202: codexpulse.core.v1.CodexAccountQuota
-	(*CodexAccountQuotasResponse)(nil),               // 203: codexpulse.core.v1.CodexAccountQuotasResponse
-	(*ClearCodexAccountQuotaHistoryRequest)(nil),     // 204: codexpulse.core.v1.ClearCodexAccountQuotaHistoryRequest
-	(*CodexAccountQuotaHistoryClearReceipt)(nil),     // 205: codexpulse.core.v1.CodexAccountQuotaHistoryClearReceipt
-	(*CodexSubscriptionManualFields)(nil),            // 206: codexpulse.core.v1.CodexSubscriptionManualFields
-	(*CreateCodexSubscriptionAccountRequest)(nil),    // 207: codexpulse.core.v1.CreateCodexSubscriptionAccountRequest
-	(*UpdateCodexSubscriptionAccountRequest)(nil),    // 208: codexpulse.core.v1.UpdateCodexSubscriptionAccountRequest
-	(*DeleteCodexSubscriptionAccountRequest)(nil),    // 209: codexpulse.core.v1.DeleteCodexSubscriptionAccountRequest
-	(*LinkCodexSubscriptionAccountRequest)(nil),      // 210: codexpulse.core.v1.LinkCodexSubscriptionAccountRequest
-	(*UnlinkCodexSubscriptionAccountRequest)(nil),    // 211: codexpulse.core.v1.UnlinkCodexSubscriptionAccountRequest
-	(*LinkLegacyQuotaHistoryRequest)(nil),            // 212: codexpulse.core.v1.LinkLegacyQuotaHistoryRequest
-	(*UnlinkLegacyQuotaHistoryRequest)(nil),          // 213: codexpulse.core.v1.UnlinkLegacyQuotaHistoryRequest
-	(*CodexSubscriptionMutationReceipt)(nil),         // 214: codexpulse.core.v1.CodexSubscriptionMutationReceipt
-	(*APISubscriptionsCurrentRequest)(nil),           // 215: codexpulse.core.v1.APISubscriptionsCurrentRequest
-	(*APICredentialStatusRequest)(nil),               // 216: codexpulse.core.v1.APICredentialStatusRequest
-	(*APICredentialStatusResponse)(nil),              // 217: codexpulse.core.v1.APICredentialStatusResponse
-	(*UpdateAPICredentialRequest)(nil),               // 218: codexpulse.core.v1.UpdateAPICredentialRequest
-	(*APISubscriptionSourceStatus)(nil),              // 219: codexpulse.core.v1.APISubscriptionSourceStatus
-	(*APISubscriptionCurrencyBalance)(nil),           // 220: codexpulse.core.v1.APISubscriptionCurrencyBalance
-	(*DeepSeekAPIBalance)(nil),                       // 221: codexpulse.core.v1.DeepSeekAPIBalance
-	(*APISubscriptionCurrencyBalanceChange)(nil),     // 222: codexpulse.core.v1.APISubscriptionCurrencyBalanceChange
-	(*APISubscriptionBalanceTrendPoint)(nil),         // 223: codexpulse.core.v1.APISubscriptionBalanceTrendPoint
-	(*APISubscriptionCurrencyBalanceSeries)(nil),     // 224: codexpulse.core.v1.APISubscriptionCurrencyBalanceSeries
-	(*APISubscriptionBalancePeriod)(nil),             // 225: codexpulse.core.v1.APISubscriptionBalancePeriod
-	(*DeepSeekAPISubscriptionSnapshot)(nil),          // 226: codexpulse.core.v1.DeepSeekAPISubscriptionSnapshot
-	(*OpenCodeGoQuotaWindow)(nil),                    // 227: codexpulse.core.v1.OpenCodeGoQuotaWindow
-	(*OpenCodeGoQuota)(nil),                          // 228: codexpulse.core.v1.OpenCodeGoQuota
-	(*OpenCodeGoSubscriptionSnapshot)(nil),           // 229: codexpulse.core.v1.OpenCodeGoSubscriptionSnapshot
-	(*DeepSeekDailyActivity)(nil),                    // 230: codexpulse.core.v1.DeepSeekDailyActivity
-	(*OpenCodeGoFiveHourDailyActivity)(nil),          // 231: codexpulse.core.v1.OpenCodeGoFiveHourDailyActivity
-	(*APISubscriptionActivityDay)(nil),               // 232: codexpulse.core.v1.APISubscriptionActivityDay
-	(*APISubscriptionActivityCalendar)(nil),          // 233: codexpulse.core.v1.APISubscriptionActivityCalendar
-	(*APISubscriptionsCurrentResponse)(nil),          // 234: codexpulse.core.v1.APISubscriptionsCurrentResponse
-	(*CursorUsagePoolSummary)(nil),                   // 235: codexpulse.core.v1.CursorUsagePoolSummary
-	(*PairReportingRequest)(nil),                     // 236: codexpulse.core.v1.PairReportingRequest
-	(*ConfigureReportingRequest)(nil),                // 237: codexpulse.core.v1.ConfigureReportingRequest
-	(*ReportingStatusResponse)(nil),                  // 238: codexpulse.core.v1.ReportingStatusResponse
+	(*OpenCodeSourceSettings)(nil),                   // 156: codexpulse.core.v1.OpenCodeSourceSettings
+	(*SettingsSnapshot)(nil),                         // 157: codexpulse.core.v1.SettingsSnapshot
+	(*SettingsResponse)(nil),                         // 158: codexpulse.core.v1.SettingsResponse
+	(*SettingsOnlineUpdate)(nil),                     // 159: codexpulse.core.v1.SettingsOnlineUpdate
+	(*SettingsCodexAccountsUpdate)(nil),              // 160: codexpulse.core.v1.SettingsCodexAccountsUpdate
+	(*SettingsRefreshUpdate)(nil),                    // 161: codexpulse.core.v1.SettingsRefreshUpdate
+	(*SettingsUpdatesUpdate)(nil),                    // 162: codexpulse.core.v1.SettingsUpdatesUpdate
+	(*SettingsUIUpdate)(nil),                         // 163: codexpulse.core.v1.SettingsUIUpdate
+	(*UpdateSettingsRequest)(nil),                    // 164: codexpulse.core.v1.UpdateSettingsRequest
+	(*SettingsUpdateReceipt)(nil),                    // 165: codexpulse.core.v1.SettingsUpdateReceipt
+	(*PlanHomeSwitchRequest)(nil),                    // 166: codexpulse.core.v1.PlanHomeSwitchRequest
+	(*HomeSwitchPlanReceipt)(nil),                    // 167: codexpulse.core.v1.HomeSwitchPlanReceipt
+	(*ConfirmHomeSwitchRequest)(nil),                 // 168: codexpulse.core.v1.ConfirmHomeSwitchRequest
+	(*RecoverHomeSwitchRequest)(nil),                 // 169: codexpulse.core.v1.RecoverHomeSwitchRequest
+	(*HomeSwitchReceipt)(nil),                        // 170: codexpulse.core.v1.HomeSwitchReceipt
+	(*RuntimeActionRequest)(nil),                     // 171: codexpulse.core.v1.RuntimeActionRequest
+	(*RuntimeActionReceipt)(nil),                     // 172: codexpulse.core.v1.RuntimeActionReceipt
+	(*AnalyzeSessionIndexRepairRequest)(nil),         // 173: codexpulse.core.v1.AnalyzeSessionIndexRepairRequest
+	(*RepairDryRunReceipt)(nil),                      // 174: codexpulse.core.v1.RepairDryRunReceipt
+	(*LifecycleNotificationRequest)(nil),             // 175: codexpulse.core.v1.LifecycleNotificationRequest
+	(*LifecycleNotificationReceipt)(nil),             // 176: codexpulse.core.v1.LifecycleNotificationReceipt
+	(*MigrationRecoveryStateRequest)(nil),            // 177: codexpulse.core.v1.MigrationRecoveryStateRequest
+	(*MigrationRecoveryRetryRequest)(nil),            // 178: codexpulse.core.v1.MigrationRecoveryRetryRequest
+	(*MigrationRecoveryCancelRequest)(nil),           // 179: codexpulse.core.v1.MigrationRecoveryCancelRequest
+	(*MigrationRecoveryExitRequest)(nil),             // 180: codexpulse.core.v1.MigrationRecoveryExitRequest
+	(*MigrationRecoveryPrepareRequest)(nil),          // 181: codexpulse.core.v1.MigrationRecoveryPrepareRequest
+	(*MigrationRecoveryConfirmRequest)(nil),          // 182: codexpulse.core.v1.MigrationRecoveryConfirmRequest
+	(*MigrationBackupInfo)(nil),                      // 183: codexpulse.core.v1.MigrationBackupInfo
+	(*MigrationRecoverySnapshot)(nil),                // 184: codexpulse.core.v1.MigrationRecoverySnapshot
+	(*MigrationRecoveryReceipt)(nil),                 // 185: codexpulse.core.v1.MigrationRecoveryReceipt
+	(*MigrationRestoreConfirmation)(nil),             // 186: codexpulse.core.v1.MigrationRestoreConfirmation
+	(*SubscribeInvalidationsRequest)(nil),            // 187: codexpulse.core.v1.SubscribeInvalidationsRequest
+	(*QueryInvalidationEvent)(nil),                   // 188: codexpulse.core.v1.QueryInvalidationEvent
+	(*ShutdownRequest)(nil),                          // 189: codexpulse.core.v1.ShutdownRequest
+	(*ShutdownResponse)(nil),                         // 190: codexpulse.core.v1.ShutdownResponse
+	(*AccountSnapshotRequest)(nil),                   // 191: codexpulse.core.v1.AccountSnapshotRequest
+	(*CodexAccountIdentity)(nil),                     // 192: codexpulse.core.v1.CodexAccountIdentity
+	(*CodexAccountBinding)(nil),                      // 193: codexpulse.core.v1.CodexAccountBinding
+	(*CodexProTierSnapshot)(nil),                     // 194: codexpulse.core.v1.CodexProTierSnapshot
+	(*AccountSnapshotResponse)(nil),                  // 195: codexpulse.core.v1.AccountSnapshotResponse
+	(*CodexLegacyQuotaHistory)(nil),                  // 196: codexpulse.core.v1.CodexLegacyQuotaHistory
+	(*CodexSubscriptionAccount)(nil),                 // 197: codexpulse.core.v1.CodexSubscriptionAccount
+	(*CodexSubscriptionLinkCandidate)(nil),           // 198: codexpulse.core.v1.CodexSubscriptionLinkCandidate
+	(*CodexSubscriptionAccountsRequest)(nil),         // 199: codexpulse.core.v1.CodexSubscriptionAccountsRequest
+	(*CodexSubscriptionAccountsResponse)(nil),        // 200: codexpulse.core.v1.CodexSubscriptionAccountsResponse
+	(*CodexAccountQuotasRequest)(nil),                // 201: codexpulse.core.v1.CodexAccountQuotasRequest
+	(*CodexAccountQuotaWindow)(nil),                  // 202: codexpulse.core.v1.CodexAccountQuotaWindow
+	(*CodexAccountQuota)(nil),                        // 203: codexpulse.core.v1.CodexAccountQuota
+	(*CodexAccountQuotasResponse)(nil),               // 204: codexpulse.core.v1.CodexAccountQuotasResponse
+	(*ClearCodexAccountQuotaHistoryRequest)(nil),     // 205: codexpulse.core.v1.ClearCodexAccountQuotaHistoryRequest
+	(*CodexAccountQuotaHistoryClearReceipt)(nil),     // 206: codexpulse.core.v1.CodexAccountQuotaHistoryClearReceipt
+	(*CodexSubscriptionManualFields)(nil),            // 207: codexpulse.core.v1.CodexSubscriptionManualFields
+	(*CreateCodexSubscriptionAccountRequest)(nil),    // 208: codexpulse.core.v1.CreateCodexSubscriptionAccountRequest
+	(*UpdateCodexSubscriptionAccountRequest)(nil),    // 209: codexpulse.core.v1.UpdateCodexSubscriptionAccountRequest
+	(*DeleteCodexSubscriptionAccountRequest)(nil),    // 210: codexpulse.core.v1.DeleteCodexSubscriptionAccountRequest
+	(*LinkCodexSubscriptionAccountRequest)(nil),      // 211: codexpulse.core.v1.LinkCodexSubscriptionAccountRequest
+	(*UnlinkCodexSubscriptionAccountRequest)(nil),    // 212: codexpulse.core.v1.UnlinkCodexSubscriptionAccountRequest
+	(*LinkLegacyQuotaHistoryRequest)(nil),            // 213: codexpulse.core.v1.LinkLegacyQuotaHistoryRequest
+	(*UnlinkLegacyQuotaHistoryRequest)(nil),          // 214: codexpulse.core.v1.UnlinkLegacyQuotaHistoryRequest
+	(*CodexSubscriptionMutationReceipt)(nil),         // 215: codexpulse.core.v1.CodexSubscriptionMutationReceipt
+	(*APISubscriptionsCurrentRequest)(nil),           // 216: codexpulse.core.v1.APISubscriptionsCurrentRequest
+	(*APICredentialStatusRequest)(nil),               // 217: codexpulse.core.v1.APICredentialStatusRequest
+	(*APICredentialStatusResponse)(nil),              // 218: codexpulse.core.v1.APICredentialStatusResponse
+	(*UpdateAPICredentialRequest)(nil),               // 219: codexpulse.core.v1.UpdateAPICredentialRequest
+	(*APISubscriptionSourceStatus)(nil),              // 220: codexpulse.core.v1.APISubscriptionSourceStatus
+	(*APISubscriptionCurrencyBalance)(nil),           // 221: codexpulse.core.v1.APISubscriptionCurrencyBalance
+	(*DeepSeekAPIBalance)(nil),                       // 222: codexpulse.core.v1.DeepSeekAPIBalance
+	(*APISubscriptionCurrencyBalanceChange)(nil),     // 223: codexpulse.core.v1.APISubscriptionCurrencyBalanceChange
+	(*APISubscriptionBalanceTrendPoint)(nil),         // 224: codexpulse.core.v1.APISubscriptionBalanceTrendPoint
+	(*APISubscriptionCurrencyBalanceSeries)(nil),     // 225: codexpulse.core.v1.APISubscriptionCurrencyBalanceSeries
+	(*APISubscriptionBalancePeriod)(nil),             // 226: codexpulse.core.v1.APISubscriptionBalancePeriod
+	(*DeepSeekAPISubscriptionSnapshot)(nil),          // 227: codexpulse.core.v1.DeepSeekAPISubscriptionSnapshot
+	(*OpenCodeGoQuotaWindow)(nil),                    // 228: codexpulse.core.v1.OpenCodeGoQuotaWindow
+	(*OpenCodeGoQuota)(nil),                          // 229: codexpulse.core.v1.OpenCodeGoQuota
+	(*OpenCodeGoSubscriptionSnapshot)(nil),           // 230: codexpulse.core.v1.OpenCodeGoSubscriptionSnapshot
+	(*DeepSeekDailyActivity)(nil),                    // 231: codexpulse.core.v1.DeepSeekDailyActivity
+	(*OpenCodeGoFiveHourDailyActivity)(nil),          // 232: codexpulse.core.v1.OpenCodeGoFiveHourDailyActivity
+	(*APISubscriptionActivityDay)(nil),               // 233: codexpulse.core.v1.APISubscriptionActivityDay
+	(*APISubscriptionActivityCalendar)(nil),          // 234: codexpulse.core.v1.APISubscriptionActivityCalendar
+	(*APISubscriptionsCurrentResponse)(nil),          // 235: codexpulse.core.v1.APISubscriptionsCurrentResponse
+	(*CursorUsagePoolSummary)(nil),                   // 236: codexpulse.core.v1.CursorUsagePoolSummary
+	(*PairReportingRequest)(nil),                     // 237: codexpulse.core.v1.PairReportingRequest
+	(*ConfigureReportingRequest)(nil),                // 238: codexpulse.core.v1.ConfigureReportingRequest
+	(*ReportingStatusResponse)(nil),                  // 239: codexpulse.core.v1.ReportingStatusResponse
 }
 var file_api_codexpulse_core_v1_core_proto_depIdxs = []int32{
-	183, // 0: codexpulse.core.v1.BootstrapResponse.recovery:type_name -> codexpulse.core.v1.MigrationRecoverySnapshot
+	184, // 0: codexpulse.core.v1.BootstrapResponse.recovery:type_name -> codexpulse.core.v1.MigrationRecoverySnapshot
 	20,  // 1: codexpulse.core.v1.ContractsResponse.methods:type_name -> codexpulse.core.v1.MethodInfo
 	22,  // 2: codexpulse.core.v1.ContractsResponse.error_example:type_name -> codexpulse.core.v1.ErrorDetail
 	25,  // 3: codexpulse.core.v1.ResponseMeta.page:type_name -> codexpulse.core.v1.PageInfo
@@ -19994,7 +20060,7 @@ var file_api_codexpulse_core_v1_core_proto_depIdxs = []int32{
 	24,  // 68: codexpulse.core.v1.UsageCostResponse.data_as_of_ms:type_name -> codexpulse.core.v1.NumericValue
 	24,  // 69: codexpulse.core.v1.UsageCostResponse.cursor_token_fee_usd_micros:type_name -> codexpulse.core.v1.NumericValue
 	52,  // 70: codexpulse.core.v1.UsageCostResponse.cursor_billing:type_name -> codexpulse.core.v1.CursorBillingSummary
-	235, // 71: codexpulse.core.v1.UsageCostResponse.cursor_usage_pools:type_name -> codexpulse.core.v1.CursorUsagePoolSummary
+	236, // 71: codexpulse.core.v1.UsageCostResponse.cursor_usage_pools:type_name -> codexpulse.core.v1.CursorUsagePoolSummary
 	53,  // 72: codexpulse.core.v1.UsageCostResponse.activity_summary:type_name -> codexpulse.core.v1.ActivitySummary
 	30,  // 73: codexpulse.core.v1.DashboardSummaryRequest.range:type_name -> codexpulse.core.v1.LocalDateRange
 	31,  // 74: codexpulse.core.v1.DashboardSummaryRequest.exact_range:type_name -> codexpulse.core.v1.UTCTimeRange
@@ -20157,7 +20223,7 @@ var file_api_codexpulse_core_v1_core_proto_depIdxs = []int32{
 	91,  // 231: codexpulse.core.v1.CurrentQuota.next_reset:type_name -> codexpulse.core.v1.CurrentNextReset
 	93,  // 232: codexpulse.core.v1.CurrentQuota.reset_credits:type_name -> codexpulse.core.v1.CurrentResetCredits
 	95,  // 233: codexpulse.core.v1.CurrentQuota.refresh:type_name -> codexpulse.core.v1.CurrentRefresh
-	192, // 234: codexpulse.core.v1.CurrentQuota.binding:type_name -> codexpulse.core.v1.CodexAccountBinding
+	193, // 234: codexpulse.core.v1.CurrentQuota.binding:type_name -> codexpulse.core.v1.CodexAccountBinding
 	98,  // 235: codexpulse.core.v1.CurrentQuota.paid_credits:type_name -> codexpulse.core.v1.PaidCredits
 	99,  // 236: codexpulse.core.v1.PaidCredits.history:type_name -> codexpulse.core.v1.PaidCreditPoint
 	26,  // 237: codexpulse.core.v1.QuotaCurrentResponse.meta:type_name -> codexpulse.core.v1.ResponseMeta
@@ -20172,7 +20238,7 @@ var file_api_codexpulse_core_v1_core_proto_depIdxs = []int32{
 	104, // 246: codexpulse.core.v1.QuotaPaceWindow.historical_cycles:type_name -> codexpulse.core.v1.QuotaPaceCycle
 	105, // 247: codexpulse.core.v1.QuotaPaceWindow.history_band:type_name -> codexpulse.core.v1.QuotaPaceHistoryBandPoint
 	107, // 248: codexpulse.core.v1.CurrentQuotaPace.windows:type_name -> codexpulse.core.v1.QuotaPaceWindow
-	192, // 249: codexpulse.core.v1.CurrentQuotaPace.binding:type_name -> codexpulse.core.v1.CodexAccountBinding
+	193, // 249: codexpulse.core.v1.CurrentQuotaPace.binding:type_name -> codexpulse.core.v1.CodexAccountBinding
 	26,  // 250: codexpulse.core.v1.QuotaPaceResponse.meta:type_name -> codexpulse.core.v1.ResponseMeta
 	108, // 251: codexpulse.core.v1.QuotaPaceResponse.pace:type_name -> codexpulse.core.v1.CurrentQuotaPace
 	35,  // 252: codexpulse.core.v1.QuotaPaceResponse.provider_context:type_name -> codexpulse.core.v1.ProviderContext
@@ -20323,189 +20389,191 @@ var file_api_codexpulse_core_v1_core_proto_depIdxs = []int32{
 	155, // 397: codexpulse.core.v1.SettingsSnapshot.ui:type_name -> codexpulse.core.v1.SettingsUISnapshot
 	148, // 398: codexpulse.core.v1.SettingsSnapshot.providers:type_name -> codexpulse.core.v1.SettingsProviderSnapshot
 	152, // 399: codexpulse.core.v1.SettingsSnapshot.codex_accounts:type_name -> codexpulse.core.v1.SettingsCodexAccountsSnapshot
-	26,  // 400: codexpulse.core.v1.SettingsResponse.meta:type_name -> codexpulse.core.v1.ResponseMeta
-	156, // 401: codexpulse.core.v1.SettingsResponse.snapshot:type_name -> codexpulse.core.v1.SettingsSnapshot
-	147, // 402: codexpulse.core.v1.SettingsResponse.editable_fields:type_name -> codexpulse.core.v1.EditableField
-	158, // 403: codexpulse.core.v1.UpdateSettingsRequest.online:type_name -> codexpulse.core.v1.SettingsOnlineUpdate
-	160, // 404: codexpulse.core.v1.UpdateSettingsRequest.refresh:type_name -> codexpulse.core.v1.SettingsRefreshUpdate
-	161, // 405: codexpulse.core.v1.UpdateSettingsRequest.updates:type_name -> codexpulse.core.v1.SettingsUpdatesUpdate
-	162, // 406: codexpulse.core.v1.UpdateSettingsRequest.ui:type_name -> codexpulse.core.v1.SettingsUIUpdate
-	149, // 407: codexpulse.core.v1.UpdateSettingsRequest.providers:type_name -> codexpulse.core.v1.SettingsProviderUpdate
-	159, // 408: codexpulse.core.v1.UpdateSettingsRequest.codex_accounts:type_name -> codexpulse.core.v1.SettingsCodexAccountsUpdate
-	182, // 409: codexpulse.core.v1.MigrationRecoverySnapshot.backups:type_name -> codexpulse.core.v1.MigrationBackupInfo
-	182, // 410: codexpulse.core.v1.MigrationRestoreConfirmation.backup:type_name -> codexpulse.core.v1.MigrationBackupInfo
-	33,  // 411: codexpulse.core.v1.AccountSnapshotRequest.provider:type_name -> codexpulse.core.v1.ProviderScope
-	4,   // 412: codexpulse.core.v1.CodexProTierSnapshot.state:type_name -> codexpulse.core.v1.CodexProTierState
-	3,   // 413: codexpulse.core.v1.CodexProTierSnapshot.tier:type_name -> codexpulse.core.v1.CodexProTier
-	191, // 414: codexpulse.core.v1.AccountSnapshotResponse.account:type_name -> codexpulse.core.v1.CodexAccountIdentity
-	192, // 415: codexpulse.core.v1.AccountSnapshotResponse.binding:type_name -> codexpulse.core.v1.CodexAccountBinding
-	193, // 416: codexpulse.core.v1.AccountSnapshotResponse.pro_tier:type_name -> codexpulse.core.v1.CodexProTierSnapshot
-	196, // 417: codexpulse.core.v1.AccountSnapshotResponse.subscription:type_name -> codexpulse.core.v1.CodexSubscriptionAccount
-	13,  // 418: codexpulse.core.v1.CodexLegacyQuotaHistory.state:type_name -> codexpulse.core.v1.CodexLegacyQuotaHistoryState
-	5,   // 419: codexpulse.core.v1.CodexSubscriptionAccount.automatic_plan:type_name -> codexpulse.core.v1.CodexSubscriptionPlan
-	6,   // 420: codexpulse.core.v1.CodexSubscriptionAccount.automatic_plan_state:type_name -> codexpulse.core.v1.CodexSubscriptionAutomaticPlanState
-	10,  // 421: codexpulse.core.v1.CodexSubscriptionAccount.automatic_plan_source:type_name -> codexpulse.core.v1.CodexSubscriptionAutomaticSource
-	5,   // 422: codexpulse.core.v1.CodexSubscriptionAccount.manual_plan:type_name -> codexpulse.core.v1.CodexSubscriptionPlan
-	5,   // 423: codexpulse.core.v1.CodexSubscriptionAccount.resolved_plan:type_name -> codexpulse.core.v1.CodexSubscriptionPlan
-	7,   // 424: codexpulse.core.v1.CodexSubscriptionAccount.resolved_plan_source:type_name -> codexpulse.core.v1.CodexSubscriptionValueSource
-	8,   // 425: codexpulse.core.v1.CodexSubscriptionAccount.date_kind:type_name -> codexpulse.core.v1.CodexSubscriptionDateKind
-	7,   // 426: codexpulse.core.v1.CodexSubscriptionAccount.date_source:type_name -> codexpulse.core.v1.CodexSubscriptionValueSource
-	9,   // 427: codexpulse.core.v1.CodexSubscriptionAccount.date_state:type_name -> codexpulse.core.v1.CodexSubscriptionDateState
-	195, // 428: codexpulse.core.v1.CodexSubscriptionAccount.legacy_quota_history:type_name -> codexpulse.core.v1.CodexLegacyQuotaHistory
-	11,  // 429: codexpulse.core.v1.CodexSubscriptionAccountsResponse.automatic_date_capability:type_name -> codexpulse.core.v1.CodexSubscriptionAutomaticDateCapability
-	196, // 430: codexpulse.core.v1.CodexSubscriptionAccountsResponse.accounts:type_name -> codexpulse.core.v1.CodexSubscriptionAccount
-	197, // 431: codexpulse.core.v1.CodexSubscriptionAccountsResponse.link_candidates:type_name -> codexpulse.core.v1.CodexSubscriptionLinkCandidate
-	196, // 432: codexpulse.core.v1.CodexAccountQuota.account:type_name -> codexpulse.core.v1.CodexSubscriptionAccount
-	201, // 433: codexpulse.core.v1.CodexAccountQuota.windows:type_name -> codexpulse.core.v1.CodexAccountQuotaWindow
-	98,  // 434: codexpulse.core.v1.CodexAccountQuota.paid_credits:type_name -> codexpulse.core.v1.PaidCredits
-	26,  // 435: codexpulse.core.v1.CodexAccountQuotasResponse.meta:type_name -> codexpulse.core.v1.ResponseMeta
-	202, // 436: codexpulse.core.v1.CodexAccountQuotasResponse.accounts:type_name -> codexpulse.core.v1.CodexAccountQuota
-	5,   // 437: codexpulse.core.v1.CodexSubscriptionManualFields.plan:type_name -> codexpulse.core.v1.CodexSubscriptionPlan
-	8,   // 438: codexpulse.core.v1.CodexSubscriptionManualFields.date_kind:type_name -> codexpulse.core.v1.CodexSubscriptionDateKind
-	206, // 439: codexpulse.core.v1.CreateCodexSubscriptionAccountRequest.manual:type_name -> codexpulse.core.v1.CodexSubscriptionManualFields
-	206, // 440: codexpulse.core.v1.UpdateCodexSubscriptionAccountRequest.manual:type_name -> codexpulse.core.v1.CodexSubscriptionManualFields
-	12,  // 441: codexpulse.core.v1.CodexSubscriptionMutationReceipt.result:type_name -> codexpulse.core.v1.CodexSubscriptionMutationResult
-	196, // 442: codexpulse.core.v1.CodexSubscriptionMutationReceipt.account:type_name -> codexpulse.core.v1.CodexSubscriptionAccount
-	220, // 443: codexpulse.core.v1.DeepSeekAPIBalance.balances:type_name -> codexpulse.core.v1.APISubscriptionCurrencyBalance
-	223, // 444: codexpulse.core.v1.APISubscriptionCurrencyBalanceSeries.points:type_name -> codexpulse.core.v1.APISubscriptionBalanceTrendPoint
-	222, // 445: codexpulse.core.v1.APISubscriptionBalancePeriod.changes:type_name -> codexpulse.core.v1.APISubscriptionCurrencyBalanceChange
-	224, // 446: codexpulse.core.v1.APISubscriptionBalancePeriod.series:type_name -> codexpulse.core.v1.APISubscriptionCurrencyBalanceSeries
-	219, // 447: codexpulse.core.v1.DeepSeekAPISubscriptionSnapshot.status:type_name -> codexpulse.core.v1.APISubscriptionSourceStatus
-	221, // 448: codexpulse.core.v1.DeepSeekAPISubscriptionSnapshot.balance:type_name -> codexpulse.core.v1.DeepSeekAPIBalance
-	225, // 449: codexpulse.core.v1.DeepSeekAPISubscriptionSnapshot.periods:type_name -> codexpulse.core.v1.APISubscriptionBalancePeriod
-	227, // 450: codexpulse.core.v1.OpenCodeGoQuota.windows:type_name -> codexpulse.core.v1.OpenCodeGoQuotaWindow
-	219, // 451: codexpulse.core.v1.OpenCodeGoSubscriptionSnapshot.status:type_name -> codexpulse.core.v1.APISubscriptionSourceStatus
-	228, // 452: codexpulse.core.v1.OpenCodeGoSubscriptionSnapshot.quota:type_name -> codexpulse.core.v1.OpenCodeGoQuota
-	230, // 453: codexpulse.core.v1.APISubscriptionActivityDay.deep_seek:type_name -> codexpulse.core.v1.DeepSeekDailyActivity
-	231, // 454: codexpulse.core.v1.APISubscriptionActivityDay.open_code_go:type_name -> codexpulse.core.v1.OpenCodeGoFiveHourDailyActivity
-	232, // 455: codexpulse.core.v1.APISubscriptionActivityCalendar.days:type_name -> codexpulse.core.v1.APISubscriptionActivityDay
-	226, // 456: codexpulse.core.v1.APISubscriptionsCurrentResponse.deep_seek:type_name -> codexpulse.core.v1.DeepSeekAPISubscriptionSnapshot
-	229, // 457: codexpulse.core.v1.APISubscriptionsCurrentResponse.open_code_go:type_name -> codexpulse.core.v1.OpenCodeGoSubscriptionSnapshot
-	233, // 458: codexpulse.core.v1.APISubscriptionsCurrentResponse.activity_calendar:type_name -> codexpulse.core.v1.APISubscriptionActivityCalendar
-	42,  // 459: codexpulse.core.v1.CursorUsagePoolSummary.totals:type_name -> codexpulse.core.v1.UsageTotals
-	24,  // 460: codexpulse.core.v1.CursorUsagePoolSummary.reported_usd_micros:type_name -> codexpulse.core.v1.NumericValue
-	24,  // 461: codexpulse.core.v1.CursorUsagePoolSummary.cursor_token_fee_usd_micros:type_name -> codexpulse.core.v1.NumericValue
-	15,  // 462: codexpulse.core.v1.CoreService.Handshake:input_type -> codexpulse.core.v1.HandshakeRequest
-	17,  // 463: codexpulse.core.v1.CoreService.Bootstrap:input_type -> codexpulse.core.v1.BootstrapRequest
-	19,  // 464: codexpulse.core.v1.CoreService.Contracts:input_type -> codexpulse.core.v1.ContractsRequest
-	190, // 465: codexpulse.core.v1.CoreService.AccountSnapshot:input_type -> codexpulse.core.v1.AccountSnapshotRequest
-	198, // 466: codexpulse.core.v1.CoreService.ListCodexSubscriptionAccounts:input_type -> codexpulse.core.v1.CodexSubscriptionAccountsRequest
-	200, // 467: codexpulse.core.v1.CoreService.ListCodexAccountQuotas:input_type -> codexpulse.core.v1.CodexAccountQuotasRequest
-	204, // 468: codexpulse.core.v1.CoreService.ClearCodexAccountQuotaHistory:input_type -> codexpulse.core.v1.ClearCodexAccountQuotaHistoryRequest
-	207, // 469: codexpulse.core.v1.CoreService.CreateCodexSubscriptionAccount:input_type -> codexpulse.core.v1.CreateCodexSubscriptionAccountRequest
-	208, // 470: codexpulse.core.v1.CoreService.UpdateCodexSubscriptionAccount:input_type -> codexpulse.core.v1.UpdateCodexSubscriptionAccountRequest
-	209, // 471: codexpulse.core.v1.CoreService.DeleteCodexSubscriptionAccount:input_type -> codexpulse.core.v1.DeleteCodexSubscriptionAccountRequest
-	210, // 472: codexpulse.core.v1.CoreService.LinkCodexSubscriptionAccount:input_type -> codexpulse.core.v1.LinkCodexSubscriptionAccountRequest
-	211, // 473: codexpulse.core.v1.CoreService.UnlinkCodexSubscriptionAccount:input_type -> codexpulse.core.v1.UnlinkCodexSubscriptionAccountRequest
-	212, // 474: codexpulse.core.v1.CoreService.LinkLegacyQuotaHistory:input_type -> codexpulse.core.v1.LinkLegacyQuotaHistoryRequest
-	213, // 475: codexpulse.core.v1.CoreService.UnlinkLegacyQuotaHistory:input_type -> codexpulse.core.v1.UnlinkLegacyQuotaHistoryRequest
-	36,  // 476: codexpulse.core.v1.CoreService.UsageCost:input_type -> codexpulse.core.v1.UsageCostRequest
-	55,  // 477: codexpulse.core.v1.CoreService.DashboardSummary:input_type -> codexpulse.core.v1.DashboardSummaryRequest
-	65,  // 478: codexpulse.core.v1.CoreService.InvocationUsage:input_type -> codexpulse.core.v1.InvocationUsageRequest
-	72,  // 479: codexpulse.core.v1.CoreService.PricingCatalogCurrent:input_type -> codexpulse.core.v1.PricingCatalogCurrentRequest
-	37,  // 480: codexpulse.core.v1.CoreService.ListSessions:input_type -> codexpulse.core.v1.ListSessionsRequest
-	38,  // 481: codexpulse.core.v1.CoreService.SessionDetail:input_type -> codexpulse.core.v1.SessionDetailRequest
-	39,  // 482: codexpulse.core.v1.CoreService.ListProjects:input_type -> codexpulse.core.v1.ListProjectsRequest
-	40,  // 483: codexpulse.core.v1.CoreService.ProjectDetail:input_type -> codexpulse.core.v1.ProjectDetailRequest
-	87,  // 484: codexpulse.core.v1.CoreService.QuotaCurrent:input_type -> codexpulse.core.v1.QuotaCurrentRequest
-	215, // 485: codexpulse.core.v1.CoreService.APISubscriptionsCurrent:input_type -> codexpulse.core.v1.APISubscriptionsCurrentRequest
-	216, // 486: codexpulse.core.v1.CoreService.APICredentialStatus:input_type -> codexpulse.core.v1.APICredentialStatusRequest
-	218, // 487: codexpulse.core.v1.CoreService.UpdateAPICredential:input_type -> codexpulse.core.v1.UpdateAPICredentialRequest
-	102, // 488: codexpulse.core.v1.CoreService.QuotaPace:input_type -> codexpulse.core.v1.QuotaPaceRequest
-	110, // 489: codexpulse.core.v1.CoreService.RequestQuotaRefresh:input_type -> codexpulse.core.v1.QuotaRefreshRequest
-	112, // 490: codexpulse.core.v1.CoreService.RequestProviderRefresh:input_type -> codexpulse.core.v1.ProviderRefreshRequest
-	116, // 491: codexpulse.core.v1.CoreService.ListSources:input_type -> codexpulse.core.v1.ListSourcesRequest
-	117, // 492: codexpulse.core.v1.CoreService.Source:input_type -> codexpulse.core.v1.SourceRequest
-	118, // 493: codexpulse.core.v1.CoreService.ListJobs:input_type -> codexpulse.core.v1.ListJobsRequest
-	119, // 494: codexpulse.core.v1.CoreService.Job:input_type -> codexpulse.core.v1.JobRequest
-	120, // 495: codexpulse.core.v1.CoreService.ListHealth:input_type -> codexpulse.core.v1.ListHealthRequest
-	121, // 496: codexpulse.core.v1.CoreService.Health:input_type -> codexpulse.core.v1.HealthRequest
-	122, // 497: codexpulse.core.v1.CoreService.HealthProjection:input_type -> codexpulse.core.v1.HealthProjectionRequest
-	123, // 498: codexpulse.core.v1.CoreService.DataHealth:input_type -> codexpulse.core.v1.DataHealthRequest
-	14,  // 499: codexpulse.core.v1.CoreService.ReportingStatus:input_type -> codexpulse.core.v1.Empty
-	236, // 500: codexpulse.core.v1.CoreService.PairReporting:input_type -> codexpulse.core.v1.PairReportingRequest
-	237, // 501: codexpulse.core.v1.CoreService.ConfigureReporting:input_type -> codexpulse.core.v1.ConfigureReportingRequest
-	14,  // 502: codexpulse.core.v1.CoreService.SyncReportingNow:input_type -> codexpulse.core.v1.Empty
-	14,  // 503: codexpulse.core.v1.CoreService.FullSyncReporting:input_type -> codexpulse.core.v1.Empty
-	124, // 504: codexpulse.core.v1.CoreService.Settings:input_type -> codexpulse.core.v1.SettingsRequest
-	163, // 505: codexpulse.core.v1.CoreService.UpdateSettings:input_type -> codexpulse.core.v1.UpdateSettingsRequest
-	165, // 506: codexpulse.core.v1.CoreService.PlanHomeSwitch:input_type -> codexpulse.core.v1.PlanHomeSwitchRequest
-	167, // 507: codexpulse.core.v1.CoreService.ConfirmHomeSwitch:input_type -> codexpulse.core.v1.ConfirmHomeSwitchRequest
-	168, // 508: codexpulse.core.v1.CoreService.RecoverHomeSwitch:input_type -> codexpulse.core.v1.RecoverHomeSwitchRequest
-	170, // 509: codexpulse.core.v1.CoreService.RunRuntimeAction:input_type -> codexpulse.core.v1.RuntimeActionRequest
-	172, // 510: codexpulse.core.v1.CoreService.AnalyzeSessionIndexRepair:input_type -> codexpulse.core.v1.AnalyzeSessionIndexRepairRequest
-	174, // 511: codexpulse.core.v1.CoreService.NotifyLifecycle:input_type -> codexpulse.core.v1.LifecycleNotificationRequest
-	176, // 512: codexpulse.core.v1.CoreService.MigrationRecoveryState:input_type -> codexpulse.core.v1.MigrationRecoveryStateRequest
-	177, // 513: codexpulse.core.v1.CoreService.MigrationRecoveryRetry:input_type -> codexpulse.core.v1.MigrationRecoveryRetryRequest
-	180, // 514: codexpulse.core.v1.CoreService.MigrationRecoveryPrepare:input_type -> codexpulse.core.v1.MigrationRecoveryPrepareRequest
-	181, // 515: codexpulse.core.v1.CoreService.MigrationRecoveryConfirm:input_type -> codexpulse.core.v1.MigrationRecoveryConfirmRequest
-	178, // 516: codexpulse.core.v1.CoreService.MigrationRecoveryCancel:input_type -> codexpulse.core.v1.MigrationRecoveryCancelRequest
-	179, // 517: codexpulse.core.v1.CoreService.MigrationRecoveryExit:input_type -> codexpulse.core.v1.MigrationRecoveryExitRequest
-	186, // 518: codexpulse.core.v1.CoreService.SubscribeInvalidations:input_type -> codexpulse.core.v1.SubscribeInvalidationsRequest
-	188, // 519: codexpulse.core.v1.CoreService.Shutdown:input_type -> codexpulse.core.v1.ShutdownRequest
-	16,  // 520: codexpulse.core.v1.CoreService.Handshake:output_type -> codexpulse.core.v1.HandshakeResponse
-	18,  // 521: codexpulse.core.v1.CoreService.Bootstrap:output_type -> codexpulse.core.v1.BootstrapResponse
-	21,  // 522: codexpulse.core.v1.CoreService.Contracts:output_type -> codexpulse.core.v1.ContractsResponse
-	194, // 523: codexpulse.core.v1.CoreService.AccountSnapshot:output_type -> codexpulse.core.v1.AccountSnapshotResponse
-	199, // 524: codexpulse.core.v1.CoreService.ListCodexSubscriptionAccounts:output_type -> codexpulse.core.v1.CodexSubscriptionAccountsResponse
-	203, // 525: codexpulse.core.v1.CoreService.ListCodexAccountQuotas:output_type -> codexpulse.core.v1.CodexAccountQuotasResponse
-	205, // 526: codexpulse.core.v1.CoreService.ClearCodexAccountQuotaHistory:output_type -> codexpulse.core.v1.CodexAccountQuotaHistoryClearReceipt
-	214, // 527: codexpulse.core.v1.CoreService.CreateCodexSubscriptionAccount:output_type -> codexpulse.core.v1.CodexSubscriptionMutationReceipt
-	214, // 528: codexpulse.core.v1.CoreService.UpdateCodexSubscriptionAccount:output_type -> codexpulse.core.v1.CodexSubscriptionMutationReceipt
-	214, // 529: codexpulse.core.v1.CoreService.DeleteCodexSubscriptionAccount:output_type -> codexpulse.core.v1.CodexSubscriptionMutationReceipt
-	214, // 530: codexpulse.core.v1.CoreService.LinkCodexSubscriptionAccount:output_type -> codexpulse.core.v1.CodexSubscriptionMutationReceipt
-	214, // 531: codexpulse.core.v1.CoreService.UnlinkCodexSubscriptionAccount:output_type -> codexpulse.core.v1.CodexSubscriptionMutationReceipt
-	214, // 532: codexpulse.core.v1.CoreService.LinkLegacyQuotaHistory:output_type -> codexpulse.core.v1.CodexSubscriptionMutationReceipt
-	214, // 533: codexpulse.core.v1.CoreService.UnlinkLegacyQuotaHistory:output_type -> codexpulse.core.v1.CodexSubscriptionMutationReceipt
-	54,  // 534: codexpulse.core.v1.CoreService.UsageCost:output_type -> codexpulse.core.v1.UsageCostResponse
-	64,  // 535: codexpulse.core.v1.CoreService.DashboardSummary:output_type -> codexpulse.core.v1.DashboardSummaryResponse
-	71,  // 536: codexpulse.core.v1.CoreService.InvocationUsage:output_type -> codexpulse.core.v1.InvocationUsageResponse
-	74,  // 537: codexpulse.core.v1.CoreService.PricingCatalogCurrent:output_type -> codexpulse.core.v1.PricingCatalogCurrentResponse
-	78,  // 538: codexpulse.core.v1.CoreService.ListSessions:output_type -> codexpulse.core.v1.SessionListResponse
-	80,  // 539: codexpulse.core.v1.CoreService.SessionDetail:output_type -> codexpulse.core.v1.SessionDetailResponse
-	85,  // 540: codexpulse.core.v1.CoreService.ListProjects:output_type -> codexpulse.core.v1.ProjectListResponse
-	86,  // 541: codexpulse.core.v1.CoreService.ProjectDetail:output_type -> codexpulse.core.v1.ProjectDetailResponse
-	101, // 542: codexpulse.core.v1.CoreService.QuotaCurrent:output_type -> codexpulse.core.v1.QuotaCurrentResponse
-	234, // 543: codexpulse.core.v1.CoreService.APISubscriptionsCurrent:output_type -> codexpulse.core.v1.APISubscriptionsCurrentResponse
-	217, // 544: codexpulse.core.v1.CoreService.APICredentialStatus:output_type -> codexpulse.core.v1.APICredentialStatusResponse
-	217, // 545: codexpulse.core.v1.CoreService.UpdateAPICredential:output_type -> codexpulse.core.v1.APICredentialStatusResponse
-	109, // 546: codexpulse.core.v1.CoreService.QuotaPace:output_type -> codexpulse.core.v1.QuotaPaceResponse
-	111, // 547: codexpulse.core.v1.CoreService.RequestQuotaRefresh:output_type -> codexpulse.core.v1.QuotaRefreshReceipt
-	115, // 548: codexpulse.core.v1.CoreService.RequestProviderRefresh:output_type -> codexpulse.core.v1.ProviderRefreshReceipt
-	128, // 549: codexpulse.core.v1.CoreService.ListSources:output_type -> codexpulse.core.v1.SourceListResponse
-	129, // 550: codexpulse.core.v1.CoreService.Source:output_type -> codexpulse.core.v1.SourceDetailResponse
-	133, // 551: codexpulse.core.v1.CoreService.ListJobs:output_type -> codexpulse.core.v1.JobListResponse
-	134, // 552: codexpulse.core.v1.CoreService.Job:output_type -> codexpulse.core.v1.JobDetailResponse
-	137, // 553: codexpulse.core.v1.CoreService.ListHealth:output_type -> codexpulse.core.v1.HealthListResponse
-	138, // 554: codexpulse.core.v1.CoreService.Health:output_type -> codexpulse.core.v1.HealthDetailResponse
-	140, // 555: codexpulse.core.v1.CoreService.HealthProjection:output_type -> codexpulse.core.v1.HealthProjectionResponse
-	146, // 556: codexpulse.core.v1.CoreService.DataHealth:output_type -> codexpulse.core.v1.DataHealthResponse
-	238, // 557: codexpulse.core.v1.CoreService.ReportingStatus:output_type -> codexpulse.core.v1.ReportingStatusResponse
-	238, // 558: codexpulse.core.v1.CoreService.PairReporting:output_type -> codexpulse.core.v1.ReportingStatusResponse
-	238, // 559: codexpulse.core.v1.CoreService.ConfigureReporting:output_type -> codexpulse.core.v1.ReportingStatusResponse
-	238, // 560: codexpulse.core.v1.CoreService.SyncReportingNow:output_type -> codexpulse.core.v1.ReportingStatusResponse
-	238, // 561: codexpulse.core.v1.CoreService.FullSyncReporting:output_type -> codexpulse.core.v1.ReportingStatusResponse
-	157, // 562: codexpulse.core.v1.CoreService.Settings:output_type -> codexpulse.core.v1.SettingsResponse
-	164, // 563: codexpulse.core.v1.CoreService.UpdateSettings:output_type -> codexpulse.core.v1.SettingsUpdateReceipt
-	166, // 564: codexpulse.core.v1.CoreService.PlanHomeSwitch:output_type -> codexpulse.core.v1.HomeSwitchPlanReceipt
-	169, // 565: codexpulse.core.v1.CoreService.ConfirmHomeSwitch:output_type -> codexpulse.core.v1.HomeSwitchReceipt
-	169, // 566: codexpulse.core.v1.CoreService.RecoverHomeSwitch:output_type -> codexpulse.core.v1.HomeSwitchReceipt
-	171, // 567: codexpulse.core.v1.CoreService.RunRuntimeAction:output_type -> codexpulse.core.v1.RuntimeActionReceipt
-	173, // 568: codexpulse.core.v1.CoreService.AnalyzeSessionIndexRepair:output_type -> codexpulse.core.v1.RepairDryRunReceipt
-	175, // 569: codexpulse.core.v1.CoreService.NotifyLifecycle:output_type -> codexpulse.core.v1.LifecycleNotificationReceipt
-	183, // 570: codexpulse.core.v1.CoreService.MigrationRecoveryState:output_type -> codexpulse.core.v1.MigrationRecoverySnapshot
-	184, // 571: codexpulse.core.v1.CoreService.MigrationRecoveryRetry:output_type -> codexpulse.core.v1.MigrationRecoveryReceipt
-	185, // 572: codexpulse.core.v1.CoreService.MigrationRecoveryPrepare:output_type -> codexpulse.core.v1.MigrationRestoreConfirmation
-	184, // 573: codexpulse.core.v1.CoreService.MigrationRecoveryConfirm:output_type -> codexpulse.core.v1.MigrationRecoveryReceipt
-	14,  // 574: codexpulse.core.v1.CoreService.MigrationRecoveryCancel:output_type -> codexpulse.core.v1.Empty
-	14,  // 575: codexpulse.core.v1.CoreService.MigrationRecoveryExit:output_type -> codexpulse.core.v1.Empty
-	187, // 576: codexpulse.core.v1.CoreService.SubscribeInvalidations:output_type -> codexpulse.core.v1.QueryInvalidationEvent
-	189, // 577: codexpulse.core.v1.CoreService.Shutdown:output_type -> codexpulse.core.v1.ShutdownResponse
-	520, // [520:578] is the sub-list for method output_type
-	462, // [462:520] is the sub-list for method input_type
-	462, // [462:462] is the sub-list for extension type_name
-	462, // [462:462] is the sub-list for extension extendee
-	0,   // [0:462] is the sub-list for field type_name
+	156, // 400: codexpulse.core.v1.SettingsSnapshot.opencode_sources:type_name -> codexpulse.core.v1.OpenCodeSourceSettings
+	26,  // 401: codexpulse.core.v1.SettingsResponse.meta:type_name -> codexpulse.core.v1.ResponseMeta
+	157, // 402: codexpulse.core.v1.SettingsResponse.snapshot:type_name -> codexpulse.core.v1.SettingsSnapshot
+	147, // 403: codexpulse.core.v1.SettingsResponse.editable_fields:type_name -> codexpulse.core.v1.EditableField
+	159, // 404: codexpulse.core.v1.UpdateSettingsRequest.online:type_name -> codexpulse.core.v1.SettingsOnlineUpdate
+	161, // 405: codexpulse.core.v1.UpdateSettingsRequest.refresh:type_name -> codexpulse.core.v1.SettingsRefreshUpdate
+	162, // 406: codexpulse.core.v1.UpdateSettingsRequest.updates:type_name -> codexpulse.core.v1.SettingsUpdatesUpdate
+	163, // 407: codexpulse.core.v1.UpdateSettingsRequest.ui:type_name -> codexpulse.core.v1.SettingsUIUpdate
+	149, // 408: codexpulse.core.v1.UpdateSettingsRequest.providers:type_name -> codexpulse.core.v1.SettingsProviderUpdate
+	160, // 409: codexpulse.core.v1.UpdateSettingsRequest.codex_accounts:type_name -> codexpulse.core.v1.SettingsCodexAccountsUpdate
+	156, // 410: codexpulse.core.v1.UpdateSettingsRequest.opencode_sources:type_name -> codexpulse.core.v1.OpenCodeSourceSettings
+	183, // 411: codexpulse.core.v1.MigrationRecoverySnapshot.backups:type_name -> codexpulse.core.v1.MigrationBackupInfo
+	183, // 412: codexpulse.core.v1.MigrationRestoreConfirmation.backup:type_name -> codexpulse.core.v1.MigrationBackupInfo
+	33,  // 413: codexpulse.core.v1.AccountSnapshotRequest.provider:type_name -> codexpulse.core.v1.ProviderScope
+	4,   // 414: codexpulse.core.v1.CodexProTierSnapshot.state:type_name -> codexpulse.core.v1.CodexProTierState
+	3,   // 415: codexpulse.core.v1.CodexProTierSnapshot.tier:type_name -> codexpulse.core.v1.CodexProTier
+	192, // 416: codexpulse.core.v1.AccountSnapshotResponse.account:type_name -> codexpulse.core.v1.CodexAccountIdentity
+	193, // 417: codexpulse.core.v1.AccountSnapshotResponse.binding:type_name -> codexpulse.core.v1.CodexAccountBinding
+	194, // 418: codexpulse.core.v1.AccountSnapshotResponse.pro_tier:type_name -> codexpulse.core.v1.CodexProTierSnapshot
+	197, // 419: codexpulse.core.v1.AccountSnapshotResponse.subscription:type_name -> codexpulse.core.v1.CodexSubscriptionAccount
+	13,  // 420: codexpulse.core.v1.CodexLegacyQuotaHistory.state:type_name -> codexpulse.core.v1.CodexLegacyQuotaHistoryState
+	5,   // 421: codexpulse.core.v1.CodexSubscriptionAccount.automatic_plan:type_name -> codexpulse.core.v1.CodexSubscriptionPlan
+	6,   // 422: codexpulse.core.v1.CodexSubscriptionAccount.automatic_plan_state:type_name -> codexpulse.core.v1.CodexSubscriptionAutomaticPlanState
+	10,  // 423: codexpulse.core.v1.CodexSubscriptionAccount.automatic_plan_source:type_name -> codexpulse.core.v1.CodexSubscriptionAutomaticSource
+	5,   // 424: codexpulse.core.v1.CodexSubscriptionAccount.manual_plan:type_name -> codexpulse.core.v1.CodexSubscriptionPlan
+	5,   // 425: codexpulse.core.v1.CodexSubscriptionAccount.resolved_plan:type_name -> codexpulse.core.v1.CodexSubscriptionPlan
+	7,   // 426: codexpulse.core.v1.CodexSubscriptionAccount.resolved_plan_source:type_name -> codexpulse.core.v1.CodexSubscriptionValueSource
+	8,   // 427: codexpulse.core.v1.CodexSubscriptionAccount.date_kind:type_name -> codexpulse.core.v1.CodexSubscriptionDateKind
+	7,   // 428: codexpulse.core.v1.CodexSubscriptionAccount.date_source:type_name -> codexpulse.core.v1.CodexSubscriptionValueSource
+	9,   // 429: codexpulse.core.v1.CodexSubscriptionAccount.date_state:type_name -> codexpulse.core.v1.CodexSubscriptionDateState
+	196, // 430: codexpulse.core.v1.CodexSubscriptionAccount.legacy_quota_history:type_name -> codexpulse.core.v1.CodexLegacyQuotaHistory
+	11,  // 431: codexpulse.core.v1.CodexSubscriptionAccountsResponse.automatic_date_capability:type_name -> codexpulse.core.v1.CodexSubscriptionAutomaticDateCapability
+	197, // 432: codexpulse.core.v1.CodexSubscriptionAccountsResponse.accounts:type_name -> codexpulse.core.v1.CodexSubscriptionAccount
+	198, // 433: codexpulse.core.v1.CodexSubscriptionAccountsResponse.link_candidates:type_name -> codexpulse.core.v1.CodexSubscriptionLinkCandidate
+	197, // 434: codexpulse.core.v1.CodexAccountQuota.account:type_name -> codexpulse.core.v1.CodexSubscriptionAccount
+	202, // 435: codexpulse.core.v1.CodexAccountQuota.windows:type_name -> codexpulse.core.v1.CodexAccountQuotaWindow
+	98,  // 436: codexpulse.core.v1.CodexAccountQuota.paid_credits:type_name -> codexpulse.core.v1.PaidCredits
+	26,  // 437: codexpulse.core.v1.CodexAccountQuotasResponse.meta:type_name -> codexpulse.core.v1.ResponseMeta
+	203, // 438: codexpulse.core.v1.CodexAccountQuotasResponse.accounts:type_name -> codexpulse.core.v1.CodexAccountQuota
+	5,   // 439: codexpulse.core.v1.CodexSubscriptionManualFields.plan:type_name -> codexpulse.core.v1.CodexSubscriptionPlan
+	8,   // 440: codexpulse.core.v1.CodexSubscriptionManualFields.date_kind:type_name -> codexpulse.core.v1.CodexSubscriptionDateKind
+	207, // 441: codexpulse.core.v1.CreateCodexSubscriptionAccountRequest.manual:type_name -> codexpulse.core.v1.CodexSubscriptionManualFields
+	207, // 442: codexpulse.core.v1.UpdateCodexSubscriptionAccountRequest.manual:type_name -> codexpulse.core.v1.CodexSubscriptionManualFields
+	12,  // 443: codexpulse.core.v1.CodexSubscriptionMutationReceipt.result:type_name -> codexpulse.core.v1.CodexSubscriptionMutationResult
+	197, // 444: codexpulse.core.v1.CodexSubscriptionMutationReceipt.account:type_name -> codexpulse.core.v1.CodexSubscriptionAccount
+	221, // 445: codexpulse.core.v1.DeepSeekAPIBalance.balances:type_name -> codexpulse.core.v1.APISubscriptionCurrencyBalance
+	224, // 446: codexpulse.core.v1.APISubscriptionCurrencyBalanceSeries.points:type_name -> codexpulse.core.v1.APISubscriptionBalanceTrendPoint
+	223, // 447: codexpulse.core.v1.APISubscriptionBalancePeriod.changes:type_name -> codexpulse.core.v1.APISubscriptionCurrencyBalanceChange
+	225, // 448: codexpulse.core.v1.APISubscriptionBalancePeriod.series:type_name -> codexpulse.core.v1.APISubscriptionCurrencyBalanceSeries
+	220, // 449: codexpulse.core.v1.DeepSeekAPISubscriptionSnapshot.status:type_name -> codexpulse.core.v1.APISubscriptionSourceStatus
+	222, // 450: codexpulse.core.v1.DeepSeekAPISubscriptionSnapshot.balance:type_name -> codexpulse.core.v1.DeepSeekAPIBalance
+	226, // 451: codexpulse.core.v1.DeepSeekAPISubscriptionSnapshot.periods:type_name -> codexpulse.core.v1.APISubscriptionBalancePeriod
+	228, // 452: codexpulse.core.v1.OpenCodeGoQuota.windows:type_name -> codexpulse.core.v1.OpenCodeGoQuotaWindow
+	220, // 453: codexpulse.core.v1.OpenCodeGoSubscriptionSnapshot.status:type_name -> codexpulse.core.v1.APISubscriptionSourceStatus
+	229, // 454: codexpulse.core.v1.OpenCodeGoSubscriptionSnapshot.quota:type_name -> codexpulse.core.v1.OpenCodeGoQuota
+	231, // 455: codexpulse.core.v1.APISubscriptionActivityDay.deep_seek:type_name -> codexpulse.core.v1.DeepSeekDailyActivity
+	232, // 456: codexpulse.core.v1.APISubscriptionActivityDay.open_code_go:type_name -> codexpulse.core.v1.OpenCodeGoFiveHourDailyActivity
+	233, // 457: codexpulse.core.v1.APISubscriptionActivityCalendar.days:type_name -> codexpulse.core.v1.APISubscriptionActivityDay
+	227, // 458: codexpulse.core.v1.APISubscriptionsCurrentResponse.deep_seek:type_name -> codexpulse.core.v1.DeepSeekAPISubscriptionSnapshot
+	230, // 459: codexpulse.core.v1.APISubscriptionsCurrentResponse.open_code_go:type_name -> codexpulse.core.v1.OpenCodeGoSubscriptionSnapshot
+	234, // 460: codexpulse.core.v1.APISubscriptionsCurrentResponse.activity_calendar:type_name -> codexpulse.core.v1.APISubscriptionActivityCalendar
+	42,  // 461: codexpulse.core.v1.CursorUsagePoolSummary.totals:type_name -> codexpulse.core.v1.UsageTotals
+	24,  // 462: codexpulse.core.v1.CursorUsagePoolSummary.reported_usd_micros:type_name -> codexpulse.core.v1.NumericValue
+	24,  // 463: codexpulse.core.v1.CursorUsagePoolSummary.cursor_token_fee_usd_micros:type_name -> codexpulse.core.v1.NumericValue
+	15,  // 464: codexpulse.core.v1.CoreService.Handshake:input_type -> codexpulse.core.v1.HandshakeRequest
+	17,  // 465: codexpulse.core.v1.CoreService.Bootstrap:input_type -> codexpulse.core.v1.BootstrapRequest
+	19,  // 466: codexpulse.core.v1.CoreService.Contracts:input_type -> codexpulse.core.v1.ContractsRequest
+	191, // 467: codexpulse.core.v1.CoreService.AccountSnapshot:input_type -> codexpulse.core.v1.AccountSnapshotRequest
+	199, // 468: codexpulse.core.v1.CoreService.ListCodexSubscriptionAccounts:input_type -> codexpulse.core.v1.CodexSubscriptionAccountsRequest
+	201, // 469: codexpulse.core.v1.CoreService.ListCodexAccountQuotas:input_type -> codexpulse.core.v1.CodexAccountQuotasRequest
+	205, // 470: codexpulse.core.v1.CoreService.ClearCodexAccountQuotaHistory:input_type -> codexpulse.core.v1.ClearCodexAccountQuotaHistoryRequest
+	208, // 471: codexpulse.core.v1.CoreService.CreateCodexSubscriptionAccount:input_type -> codexpulse.core.v1.CreateCodexSubscriptionAccountRequest
+	209, // 472: codexpulse.core.v1.CoreService.UpdateCodexSubscriptionAccount:input_type -> codexpulse.core.v1.UpdateCodexSubscriptionAccountRequest
+	210, // 473: codexpulse.core.v1.CoreService.DeleteCodexSubscriptionAccount:input_type -> codexpulse.core.v1.DeleteCodexSubscriptionAccountRequest
+	211, // 474: codexpulse.core.v1.CoreService.LinkCodexSubscriptionAccount:input_type -> codexpulse.core.v1.LinkCodexSubscriptionAccountRequest
+	212, // 475: codexpulse.core.v1.CoreService.UnlinkCodexSubscriptionAccount:input_type -> codexpulse.core.v1.UnlinkCodexSubscriptionAccountRequest
+	213, // 476: codexpulse.core.v1.CoreService.LinkLegacyQuotaHistory:input_type -> codexpulse.core.v1.LinkLegacyQuotaHistoryRequest
+	214, // 477: codexpulse.core.v1.CoreService.UnlinkLegacyQuotaHistory:input_type -> codexpulse.core.v1.UnlinkLegacyQuotaHistoryRequest
+	36,  // 478: codexpulse.core.v1.CoreService.UsageCost:input_type -> codexpulse.core.v1.UsageCostRequest
+	55,  // 479: codexpulse.core.v1.CoreService.DashboardSummary:input_type -> codexpulse.core.v1.DashboardSummaryRequest
+	65,  // 480: codexpulse.core.v1.CoreService.InvocationUsage:input_type -> codexpulse.core.v1.InvocationUsageRequest
+	72,  // 481: codexpulse.core.v1.CoreService.PricingCatalogCurrent:input_type -> codexpulse.core.v1.PricingCatalogCurrentRequest
+	37,  // 482: codexpulse.core.v1.CoreService.ListSessions:input_type -> codexpulse.core.v1.ListSessionsRequest
+	38,  // 483: codexpulse.core.v1.CoreService.SessionDetail:input_type -> codexpulse.core.v1.SessionDetailRequest
+	39,  // 484: codexpulse.core.v1.CoreService.ListProjects:input_type -> codexpulse.core.v1.ListProjectsRequest
+	40,  // 485: codexpulse.core.v1.CoreService.ProjectDetail:input_type -> codexpulse.core.v1.ProjectDetailRequest
+	87,  // 486: codexpulse.core.v1.CoreService.QuotaCurrent:input_type -> codexpulse.core.v1.QuotaCurrentRequest
+	216, // 487: codexpulse.core.v1.CoreService.APISubscriptionsCurrent:input_type -> codexpulse.core.v1.APISubscriptionsCurrentRequest
+	217, // 488: codexpulse.core.v1.CoreService.APICredentialStatus:input_type -> codexpulse.core.v1.APICredentialStatusRequest
+	219, // 489: codexpulse.core.v1.CoreService.UpdateAPICredential:input_type -> codexpulse.core.v1.UpdateAPICredentialRequest
+	102, // 490: codexpulse.core.v1.CoreService.QuotaPace:input_type -> codexpulse.core.v1.QuotaPaceRequest
+	110, // 491: codexpulse.core.v1.CoreService.RequestQuotaRefresh:input_type -> codexpulse.core.v1.QuotaRefreshRequest
+	112, // 492: codexpulse.core.v1.CoreService.RequestProviderRefresh:input_type -> codexpulse.core.v1.ProviderRefreshRequest
+	116, // 493: codexpulse.core.v1.CoreService.ListSources:input_type -> codexpulse.core.v1.ListSourcesRequest
+	117, // 494: codexpulse.core.v1.CoreService.Source:input_type -> codexpulse.core.v1.SourceRequest
+	118, // 495: codexpulse.core.v1.CoreService.ListJobs:input_type -> codexpulse.core.v1.ListJobsRequest
+	119, // 496: codexpulse.core.v1.CoreService.Job:input_type -> codexpulse.core.v1.JobRequest
+	120, // 497: codexpulse.core.v1.CoreService.ListHealth:input_type -> codexpulse.core.v1.ListHealthRequest
+	121, // 498: codexpulse.core.v1.CoreService.Health:input_type -> codexpulse.core.v1.HealthRequest
+	122, // 499: codexpulse.core.v1.CoreService.HealthProjection:input_type -> codexpulse.core.v1.HealthProjectionRequest
+	123, // 500: codexpulse.core.v1.CoreService.DataHealth:input_type -> codexpulse.core.v1.DataHealthRequest
+	14,  // 501: codexpulse.core.v1.CoreService.ReportingStatus:input_type -> codexpulse.core.v1.Empty
+	237, // 502: codexpulse.core.v1.CoreService.PairReporting:input_type -> codexpulse.core.v1.PairReportingRequest
+	238, // 503: codexpulse.core.v1.CoreService.ConfigureReporting:input_type -> codexpulse.core.v1.ConfigureReportingRequest
+	14,  // 504: codexpulse.core.v1.CoreService.SyncReportingNow:input_type -> codexpulse.core.v1.Empty
+	14,  // 505: codexpulse.core.v1.CoreService.FullSyncReporting:input_type -> codexpulse.core.v1.Empty
+	124, // 506: codexpulse.core.v1.CoreService.Settings:input_type -> codexpulse.core.v1.SettingsRequest
+	164, // 507: codexpulse.core.v1.CoreService.UpdateSettings:input_type -> codexpulse.core.v1.UpdateSettingsRequest
+	166, // 508: codexpulse.core.v1.CoreService.PlanHomeSwitch:input_type -> codexpulse.core.v1.PlanHomeSwitchRequest
+	168, // 509: codexpulse.core.v1.CoreService.ConfirmHomeSwitch:input_type -> codexpulse.core.v1.ConfirmHomeSwitchRequest
+	169, // 510: codexpulse.core.v1.CoreService.RecoverHomeSwitch:input_type -> codexpulse.core.v1.RecoverHomeSwitchRequest
+	171, // 511: codexpulse.core.v1.CoreService.RunRuntimeAction:input_type -> codexpulse.core.v1.RuntimeActionRequest
+	173, // 512: codexpulse.core.v1.CoreService.AnalyzeSessionIndexRepair:input_type -> codexpulse.core.v1.AnalyzeSessionIndexRepairRequest
+	175, // 513: codexpulse.core.v1.CoreService.NotifyLifecycle:input_type -> codexpulse.core.v1.LifecycleNotificationRequest
+	177, // 514: codexpulse.core.v1.CoreService.MigrationRecoveryState:input_type -> codexpulse.core.v1.MigrationRecoveryStateRequest
+	178, // 515: codexpulse.core.v1.CoreService.MigrationRecoveryRetry:input_type -> codexpulse.core.v1.MigrationRecoveryRetryRequest
+	181, // 516: codexpulse.core.v1.CoreService.MigrationRecoveryPrepare:input_type -> codexpulse.core.v1.MigrationRecoveryPrepareRequest
+	182, // 517: codexpulse.core.v1.CoreService.MigrationRecoveryConfirm:input_type -> codexpulse.core.v1.MigrationRecoveryConfirmRequest
+	179, // 518: codexpulse.core.v1.CoreService.MigrationRecoveryCancel:input_type -> codexpulse.core.v1.MigrationRecoveryCancelRequest
+	180, // 519: codexpulse.core.v1.CoreService.MigrationRecoveryExit:input_type -> codexpulse.core.v1.MigrationRecoveryExitRequest
+	187, // 520: codexpulse.core.v1.CoreService.SubscribeInvalidations:input_type -> codexpulse.core.v1.SubscribeInvalidationsRequest
+	189, // 521: codexpulse.core.v1.CoreService.Shutdown:input_type -> codexpulse.core.v1.ShutdownRequest
+	16,  // 522: codexpulse.core.v1.CoreService.Handshake:output_type -> codexpulse.core.v1.HandshakeResponse
+	18,  // 523: codexpulse.core.v1.CoreService.Bootstrap:output_type -> codexpulse.core.v1.BootstrapResponse
+	21,  // 524: codexpulse.core.v1.CoreService.Contracts:output_type -> codexpulse.core.v1.ContractsResponse
+	195, // 525: codexpulse.core.v1.CoreService.AccountSnapshot:output_type -> codexpulse.core.v1.AccountSnapshotResponse
+	200, // 526: codexpulse.core.v1.CoreService.ListCodexSubscriptionAccounts:output_type -> codexpulse.core.v1.CodexSubscriptionAccountsResponse
+	204, // 527: codexpulse.core.v1.CoreService.ListCodexAccountQuotas:output_type -> codexpulse.core.v1.CodexAccountQuotasResponse
+	206, // 528: codexpulse.core.v1.CoreService.ClearCodexAccountQuotaHistory:output_type -> codexpulse.core.v1.CodexAccountQuotaHistoryClearReceipt
+	215, // 529: codexpulse.core.v1.CoreService.CreateCodexSubscriptionAccount:output_type -> codexpulse.core.v1.CodexSubscriptionMutationReceipt
+	215, // 530: codexpulse.core.v1.CoreService.UpdateCodexSubscriptionAccount:output_type -> codexpulse.core.v1.CodexSubscriptionMutationReceipt
+	215, // 531: codexpulse.core.v1.CoreService.DeleteCodexSubscriptionAccount:output_type -> codexpulse.core.v1.CodexSubscriptionMutationReceipt
+	215, // 532: codexpulse.core.v1.CoreService.LinkCodexSubscriptionAccount:output_type -> codexpulse.core.v1.CodexSubscriptionMutationReceipt
+	215, // 533: codexpulse.core.v1.CoreService.UnlinkCodexSubscriptionAccount:output_type -> codexpulse.core.v1.CodexSubscriptionMutationReceipt
+	215, // 534: codexpulse.core.v1.CoreService.LinkLegacyQuotaHistory:output_type -> codexpulse.core.v1.CodexSubscriptionMutationReceipt
+	215, // 535: codexpulse.core.v1.CoreService.UnlinkLegacyQuotaHistory:output_type -> codexpulse.core.v1.CodexSubscriptionMutationReceipt
+	54,  // 536: codexpulse.core.v1.CoreService.UsageCost:output_type -> codexpulse.core.v1.UsageCostResponse
+	64,  // 537: codexpulse.core.v1.CoreService.DashboardSummary:output_type -> codexpulse.core.v1.DashboardSummaryResponse
+	71,  // 538: codexpulse.core.v1.CoreService.InvocationUsage:output_type -> codexpulse.core.v1.InvocationUsageResponse
+	74,  // 539: codexpulse.core.v1.CoreService.PricingCatalogCurrent:output_type -> codexpulse.core.v1.PricingCatalogCurrentResponse
+	78,  // 540: codexpulse.core.v1.CoreService.ListSessions:output_type -> codexpulse.core.v1.SessionListResponse
+	80,  // 541: codexpulse.core.v1.CoreService.SessionDetail:output_type -> codexpulse.core.v1.SessionDetailResponse
+	85,  // 542: codexpulse.core.v1.CoreService.ListProjects:output_type -> codexpulse.core.v1.ProjectListResponse
+	86,  // 543: codexpulse.core.v1.CoreService.ProjectDetail:output_type -> codexpulse.core.v1.ProjectDetailResponse
+	101, // 544: codexpulse.core.v1.CoreService.QuotaCurrent:output_type -> codexpulse.core.v1.QuotaCurrentResponse
+	235, // 545: codexpulse.core.v1.CoreService.APISubscriptionsCurrent:output_type -> codexpulse.core.v1.APISubscriptionsCurrentResponse
+	218, // 546: codexpulse.core.v1.CoreService.APICredentialStatus:output_type -> codexpulse.core.v1.APICredentialStatusResponse
+	218, // 547: codexpulse.core.v1.CoreService.UpdateAPICredential:output_type -> codexpulse.core.v1.APICredentialStatusResponse
+	109, // 548: codexpulse.core.v1.CoreService.QuotaPace:output_type -> codexpulse.core.v1.QuotaPaceResponse
+	111, // 549: codexpulse.core.v1.CoreService.RequestQuotaRefresh:output_type -> codexpulse.core.v1.QuotaRefreshReceipt
+	115, // 550: codexpulse.core.v1.CoreService.RequestProviderRefresh:output_type -> codexpulse.core.v1.ProviderRefreshReceipt
+	128, // 551: codexpulse.core.v1.CoreService.ListSources:output_type -> codexpulse.core.v1.SourceListResponse
+	129, // 552: codexpulse.core.v1.CoreService.Source:output_type -> codexpulse.core.v1.SourceDetailResponse
+	133, // 553: codexpulse.core.v1.CoreService.ListJobs:output_type -> codexpulse.core.v1.JobListResponse
+	134, // 554: codexpulse.core.v1.CoreService.Job:output_type -> codexpulse.core.v1.JobDetailResponse
+	137, // 555: codexpulse.core.v1.CoreService.ListHealth:output_type -> codexpulse.core.v1.HealthListResponse
+	138, // 556: codexpulse.core.v1.CoreService.Health:output_type -> codexpulse.core.v1.HealthDetailResponse
+	140, // 557: codexpulse.core.v1.CoreService.HealthProjection:output_type -> codexpulse.core.v1.HealthProjectionResponse
+	146, // 558: codexpulse.core.v1.CoreService.DataHealth:output_type -> codexpulse.core.v1.DataHealthResponse
+	239, // 559: codexpulse.core.v1.CoreService.ReportingStatus:output_type -> codexpulse.core.v1.ReportingStatusResponse
+	239, // 560: codexpulse.core.v1.CoreService.PairReporting:output_type -> codexpulse.core.v1.ReportingStatusResponse
+	239, // 561: codexpulse.core.v1.CoreService.ConfigureReporting:output_type -> codexpulse.core.v1.ReportingStatusResponse
+	239, // 562: codexpulse.core.v1.CoreService.SyncReportingNow:output_type -> codexpulse.core.v1.ReportingStatusResponse
+	239, // 563: codexpulse.core.v1.CoreService.FullSyncReporting:output_type -> codexpulse.core.v1.ReportingStatusResponse
+	158, // 564: codexpulse.core.v1.CoreService.Settings:output_type -> codexpulse.core.v1.SettingsResponse
+	165, // 565: codexpulse.core.v1.CoreService.UpdateSettings:output_type -> codexpulse.core.v1.SettingsUpdateReceipt
+	167, // 566: codexpulse.core.v1.CoreService.PlanHomeSwitch:output_type -> codexpulse.core.v1.HomeSwitchPlanReceipt
+	170, // 567: codexpulse.core.v1.CoreService.ConfirmHomeSwitch:output_type -> codexpulse.core.v1.HomeSwitchReceipt
+	170, // 568: codexpulse.core.v1.CoreService.RecoverHomeSwitch:output_type -> codexpulse.core.v1.HomeSwitchReceipt
+	172, // 569: codexpulse.core.v1.CoreService.RunRuntimeAction:output_type -> codexpulse.core.v1.RuntimeActionReceipt
+	174, // 570: codexpulse.core.v1.CoreService.AnalyzeSessionIndexRepair:output_type -> codexpulse.core.v1.RepairDryRunReceipt
+	176, // 571: codexpulse.core.v1.CoreService.NotifyLifecycle:output_type -> codexpulse.core.v1.LifecycleNotificationReceipt
+	184, // 572: codexpulse.core.v1.CoreService.MigrationRecoveryState:output_type -> codexpulse.core.v1.MigrationRecoverySnapshot
+	185, // 573: codexpulse.core.v1.CoreService.MigrationRecoveryRetry:output_type -> codexpulse.core.v1.MigrationRecoveryReceipt
+	186, // 574: codexpulse.core.v1.CoreService.MigrationRecoveryPrepare:output_type -> codexpulse.core.v1.MigrationRestoreConfirmation
+	185, // 575: codexpulse.core.v1.CoreService.MigrationRecoveryConfirm:output_type -> codexpulse.core.v1.MigrationRecoveryReceipt
+	14,  // 576: codexpulse.core.v1.CoreService.MigrationRecoveryCancel:output_type -> codexpulse.core.v1.Empty
+	14,  // 577: codexpulse.core.v1.CoreService.MigrationRecoveryExit:output_type -> codexpulse.core.v1.Empty
+	188, // 578: codexpulse.core.v1.CoreService.SubscribeInvalidations:output_type -> codexpulse.core.v1.QueryInvalidationEvent
+	190, // 579: codexpulse.core.v1.CoreService.Shutdown:output_type -> codexpulse.core.v1.ShutdownResponse
+	522, // [522:580] is the sub-list for method output_type
+	464, // [464:522] is the sub-list for method input_type
+	464, // [464:464] is the sub-list for extension type_name
+	464, // [464:464] is the sub-list for extension extendee
+	0,   // [0:464] is the sub-list for field type_name
 }
 
 func init() { file_api_codexpulse_core_v1_core_proto_init() }
@@ -20567,36 +20635,36 @@ func file_api_codexpulse_core_v1_core_proto_init() {
 	file_api_codexpulse_core_v1_core_proto_msgTypes[133].OneofWrappers = []any{}
 	file_api_codexpulse_core_v1_core_proto_msgTypes[136].OneofWrappers = []any{}
 	file_api_codexpulse_core_v1_core_proto_msgTypes[140].OneofWrappers = []any{}
-	file_api_codexpulse_core_v1_core_proto_msgTypes[144].OneofWrappers = []any{}
-	file_api_codexpulse_core_v1_core_proto_msgTypes[177].OneofWrappers = []any{}
+	file_api_codexpulse_core_v1_core_proto_msgTypes[145].OneofWrappers = []any{}
 	file_api_codexpulse_core_v1_core_proto_msgTypes[178].OneofWrappers = []any{}
 	file_api_codexpulse_core_v1_core_proto_msgTypes[179].OneofWrappers = []any{}
 	file_api_codexpulse_core_v1_core_proto_msgTypes[180].OneofWrappers = []any{}
 	file_api_codexpulse_core_v1_core_proto_msgTypes[181].OneofWrappers = []any{}
 	file_api_codexpulse_core_v1_core_proto_msgTypes[182].OneofWrappers = []any{}
-	file_api_codexpulse_core_v1_core_proto_msgTypes[187].OneofWrappers = []any{}
+	file_api_codexpulse_core_v1_core_proto_msgTypes[183].OneofWrappers = []any{}
 	file_api_codexpulse_core_v1_core_proto_msgTypes[188].OneofWrappers = []any{}
-	file_api_codexpulse_core_v1_core_proto_msgTypes[192].OneofWrappers = []any{}
-	file_api_codexpulse_core_v1_core_proto_msgTypes[194].OneofWrappers = []any{}
+	file_api_codexpulse_core_v1_core_proto_msgTypes[189].OneofWrappers = []any{}
+	file_api_codexpulse_core_v1_core_proto_msgTypes[193].OneofWrappers = []any{}
 	file_api_codexpulse_core_v1_core_proto_msgTypes[195].OneofWrappers = []any{}
-	file_api_codexpulse_core_v1_core_proto_msgTypes[200].OneofWrappers = []any{}
-	file_api_codexpulse_core_v1_core_proto_msgTypes[204].OneofWrappers = []any{
+	file_api_codexpulse_core_v1_core_proto_msgTypes[196].OneofWrappers = []any{}
+	file_api_codexpulse_core_v1_core_proto_msgTypes[201].OneofWrappers = []any{}
+	file_api_codexpulse_core_v1_core_proto_msgTypes[205].OneofWrappers = []any{
 		(*UpdateAPICredentialRequest_Secret)(nil),
 		(*UpdateAPICredentialRequest_Delete)(nil),
 	}
-	file_api_codexpulse_core_v1_core_proto_msgTypes[205].OneofWrappers = []any{}
-	file_api_codexpulse_core_v1_core_proto_msgTypes[211].OneofWrappers = []any{}
+	file_api_codexpulse_core_v1_core_proto_msgTypes[206].OneofWrappers = []any{}
 	file_api_codexpulse_core_v1_core_proto_msgTypes[212].OneofWrappers = []any{}
-	file_api_codexpulse_core_v1_core_proto_msgTypes[215].OneofWrappers = []any{}
-	file_api_codexpulse_core_v1_core_proto_msgTypes[218].OneofWrappers = []any{}
-	file_api_codexpulse_core_v1_core_proto_msgTypes[224].OneofWrappers = []any{}
+	file_api_codexpulse_core_v1_core_proto_msgTypes[213].OneofWrappers = []any{}
+	file_api_codexpulse_core_v1_core_proto_msgTypes[216].OneofWrappers = []any{}
+	file_api_codexpulse_core_v1_core_proto_msgTypes[219].OneofWrappers = []any{}
+	file_api_codexpulse_core_v1_core_proto_msgTypes[225].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_codexpulse_core_v1_core_proto_rawDesc), len(file_api_codexpulse_core_v1_core_proto_rawDesc)),
 			NumEnums:      14,
-			NumMessages:   225,
+			NumMessages:   226,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

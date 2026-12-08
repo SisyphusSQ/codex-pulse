@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -13,6 +14,7 @@ import (
 
 var ErrVersion = errors.New("unsupported reporting version")
 var ErrInvalid = errors.New("invalid reporting facts")
+var openCodeModelPath = regexp.MustCompile(`(?i)^(?:/|~/|[a-z]:/|file:/)|\\|://`)
 
 func provider(value string) bool {
 	return ValidProvider(value)
@@ -76,6 +78,11 @@ func (b Batch) validate(factBudget int) error {
 		if !provider(snapshot.Provider) || !AllowedSourceKind(snapshot.Provider, snapshot.SourceKind) || !slices.Contains([]string{"", "session", "unassigned_usage"}, snapshot.SessionKind) || !slices.Contains([]string{"", "main", "subagent", "swarm_worker", "side_question", "unknown"}, snapshot.SessionRole) || !identifier(snapshot.HomeID, 128) || !identifier(snapshot.SessionID, 255) || snapshot.Revision <= 0 || !timestamp(snapshot.CollectedAtMS) || !timestamp(snapshot.HistoryStartAtMS) || !text(snapshot.Title, 512) || !identifier(snapshot.ProjectID, 255) || !text(snapshot.ProjectName, 255) || !optionalTimestamp(snapshot.CreatedAtMS) || !optionalTimestamp(snapshot.LastActiveAtMS) || len(snapshot.Contributions)+len(snapshot.Invocations) > factBudget {
 			return ErrInvalid
 		}
+		if snapshot.Provider == OpenCodeProvider &&
+			(snapshot.ProjectID != "unknown" || snapshot.ProjectName != "" || snapshot.Title != "" ||
+				snapshot.SessionRole != "" || len(snapshot.Invocations) != 0 || snapshot.SessionKind != "session") {
+			return ErrInvalid
+		}
 		if snapshot.Chunk != nil && !validChunk(snapshot) {
 			return ErrInvalid
 		}
@@ -106,6 +113,9 @@ func (b Batch) validate(factBudget int) error {
 				return ErrInvalid
 			}
 			ids[c.ID] = true
+			if snapshot.Provider == OpenCodeProvider && !validOpenCodeContribution(c) {
+				return ErrInvalid
+			}
 			// 轻量索引的累计计数分别增量化，缓存 delta 可以大于同条 input delta。
 			// 可分解性只在同模型/价格版本的范围汇总后判定。
 			if !slices.Contains([]string{"", "codex_model_sum", "cursor_range_sum", "event_cost"}, c.PricingMode) {
@@ -142,7 +152,7 @@ func (b Batch) validate(factBudget int) error {
 			return ErrInvalid
 		}
 		accountsSeen[key] = true
-		if !provider(account.Provider) || !identifier(account.ID, 255) || !optionalText(account.Email, 255) || !optionalText(account.Plan, 128) || !timestamp(account.CollectedAtMS) {
+		if (account.Provider == OpenCodeProvider || !provider(account.Provider)) || !identifier(account.ID, 255) || !optionalText(account.Email, 255) || !optionalText(account.Plan, 128) || !timestamp(account.CollectedAtMS) {
 			return ErrInvalid
 		}
 	}
@@ -153,7 +163,7 @@ func (b Batch) validate(factBudget int) error {
 			return ErrInvalid
 		}
 		bindingsSeen[key] = true
-		if !provider(binding.Provider) || !identifier(binding.LocalScope, 128) || !identifier(binding.AccountID, 255) || !timestamp(binding.ConfirmedAtMS) {
+		if (binding.Provider == OpenCodeProvider || !provider(binding.Provider)) || !identifier(binding.LocalScope, 128) || !identifier(binding.AccountID, 255) || !timestamp(binding.ConfirmedAtMS) {
 			return ErrInvalid
 		}
 	}
@@ -164,7 +174,7 @@ func (b Batch) validate(factBudget int) error {
 			return ErrInvalid
 		}
 		quotasSeen[key] = true
-		if !provider(q.Provider) || !identifier(q.ID, 128) || !optionalID(q.AccountID, 255) || !identifier(q.LocalScope, 128) || !identifier(q.LimitID, 128) || !identifier(q.WindowKind, 64) || !timestamp(q.ObservedAtMS) || !optionalTimestamp(q.ResetsAtMS) || !slices.Contains([]string{"accepted", "suspicious", "rejected", "unknown"}, q.Validity) || !slices.Contains([]string{"app_server", "local_jsonl", "legacy_wham", "cursor_dashboard", "grok_billing", "agy_ls_rpc"}, q.Source) || !slices.Contains([]string{"confirmed", "pending_association", "legacy_unassigned", "linked_history"}, q.HistoryOrigin) {
+		if (q.Provider == OpenCodeProvider || !provider(q.Provider)) || !identifier(q.ID, 128) || !optionalID(q.AccountID, 255) || !identifier(q.LocalScope, 128) || !identifier(q.LimitID, 128) || !identifier(q.WindowKind, 64) || !timestamp(q.ObservedAtMS) || !optionalTimestamp(q.ResetsAtMS) || !slices.Contains([]string{"accepted", "suspicious", "rejected", "unknown"}, q.Validity) || !slices.Contains([]string{"app_server", "local_jsonl", "legacy_wham", "cursor_dashboard", "grok_billing", "agy_ls_rpc"}, q.Source) || !slices.Contains([]string{"confirmed", "pending_association", "legacy_unassigned", "linked_history"}, q.HistoryOrigin) {
 			return ErrInvalid
 		}
 		if !optionalID(q.AssociationScope, 128) || !optionalTimestamp(q.WindowStartAtMS) {
@@ -219,7 +229,7 @@ func (b Batch) validate(factBudget int) error {
 		if c.DetailsStatus == "complete" && (c.Inventory == nil || expiryCount != *c.Inventory) {
 			return ErrInvalid
 		}
-		if !provider(c.Provider) || !identifier(c.ID, 128) || !optionalID(c.AccountID, 255) || !identifier(c.LocalScope, 128) || !timestamp(c.ObservedAtMS) || !counter(c.Inventory) || !optionalTimestamp(c.NextResetAtMS) || !slices.Contains([]string{"fresh", "stale", "unknown", "unavailable", "accepted"}, c.Status) {
+		if (c.Provider == OpenCodeProvider || !provider(c.Provider)) || !identifier(c.ID, 128) || !optionalID(c.AccountID, 255) || !identifier(c.LocalScope, 128) || !timestamp(c.ObservedAtMS) || !counter(c.Inventory) || !optionalTimestamp(c.NextResetAtMS) || !slices.Contains([]string{"fresh", "stale", "unknown", "unavailable", "accepted"}, c.Status) {
 			return ErrInvalid
 		}
 	}
@@ -270,4 +280,33 @@ func InvocationID(provider, session string, i Invocation, ordinal int64) string 
 	}{provider, session, i.Kind, i.Name, i.ObservedAtMS, ordinal})
 	sum := sha256.Sum256(encoded)
 	return hex.EncodeToString(sum[:])
+}
+
+func validOpenCodeContribution(c Contribution) bool {
+	if c.CostStatus != "unpriced" || c.PricingMode != "" || c.PricingVersion != nil ||
+		c.Rates != nil || c.CostMicroUSD != nil || c.ReportedChargeMicroUSD != nil ||
+		(c.Model != nil && OpenCodeModelContainsPath(*c.Model)) {
+		return false
+	}
+	if c.TotalTokens == nil {
+		return c.InputTokens == nil && c.CachedTokens == nil && c.CacheWriteTokens == nil &&
+			c.OutputTokens == nil && c.ReasoningTokens == nil
+	}
+	if c.ObservedAtMS == nil || c.InputTokens == nil || c.OutputTokens == nil ||
+		c.CachedTokens == nil || c.CacheWriteTokens == nil || c.ReasoningTokens == nil {
+		return false
+	}
+	return *c.InputTokens <= *c.TotalTokens && *c.OutputTokens == *c.TotalTokens-*c.InputTokens &&
+		*c.CachedTokens <= *c.InputTokens && *c.CacheWriteTokens <= *c.InputTokens-*c.CachedTokens &&
+		*c.ReasoningTokens <= *c.OutputTokens
+}
+
+// OpenCodeModelContainsPath checks a model label or a joined route and model.
+func OpenCodeModelContainsPath(value string) bool {
+	for label := range strings.SplitSeq(value, " / ") {
+		if openCodeModelPath.MatchString(strings.TrimSpace(label)) {
+			return true
+		}
+	}
+	return false
 }

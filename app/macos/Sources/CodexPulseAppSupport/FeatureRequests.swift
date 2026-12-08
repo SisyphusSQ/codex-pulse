@@ -7,6 +7,7 @@ public enum AgentProvider: String, CaseIterable, Identifiable, Sendable {
     case grok
     case dsh
     case agy
+    case opencode
 
     public var id: String { rawValue }
 
@@ -17,6 +18,7 @@ public enum AgentProvider: String, CaseIterable, Identifiable, Sendable {
         case .grok: "Grok"
         case .dsh: "DSH"
         case .agy: "Antigravity"
+        case .opencode: "OpenCode 2"
         }
     }
 
@@ -43,14 +45,14 @@ public enum AgentProvider: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .cursor: .quotaMonth
         case .grok, .codex: .quotaWeek
-        case .dsh, .agy: .sevenDays
+        case .dsh, .agy, .opencode: .sevenDays
         }
     }
 
     public var supportedOverviewRanges: [DateRangePreset] {
         switch self {
         case .grok: [.quotaWeek, .quotaMonth, .today, .sevenDays, .thirtyDays]
-        case .dsh, .agy: [.today, .sevenDays, .thirtyDays]
+        case .dsh, .agy, .opencode: [.today, .sevenDays, .thirtyDays]
         case .cursor: [.quotaMonth, .today, .sevenDays, .thirtyDays]
         case .codex: [.quotaWeek, .today, .sevenDays, .thirtyDays]
         }
@@ -73,7 +75,7 @@ public enum AgentProvider: String, CaseIterable, Identifiable, Sendable {
                 return .quotaMonth
             }
             return .quotaWeek
-        case .dsh, .agy:
+        case .dsh, .agy, .opencode:
             return .sevenDays
         case .codex:
             return .quotaWeek

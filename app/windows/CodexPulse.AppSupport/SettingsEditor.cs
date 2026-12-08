@@ -57,6 +57,13 @@ public sealed class SettingsEditor(FeatureClient client,Func<QueryContext> conte
         foreach(var field in before.Descriptor.Fields.InDeclarationOrder())
         {
             if(field.Name=="expected_revision")continue;
+            if (field.Name == "opencode_sources" && before is UpdateSettingsRequest previous &&
+                edited is UpdateSettingsRequest change && target is UpdateSettingsRequest rebased)
+            {
+                if (!Equals(previous.OpencodeSources, change.OpencodeSources))
+                    rebased.OpencodeSources = change.OpencodeSources?.Clone();
+                continue;
+            }
             if(field.IsRepeated)
             {
                 if(before is not UpdateSettingsRequest b || edited is not UpdateSettingsRequest e || target is not UpdateSettingsRequest t)continue;

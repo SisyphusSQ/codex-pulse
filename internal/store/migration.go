@@ -62,7 +62,8 @@ const (
 	applicationSchemaV41Version = 41
 	applicationSchemaV42Version = 42
 	applicationSchemaV43Version = 43
-	applicationSchemaVersion    = applicationSchemaV43Version
+	applicationSchemaV44Version = 44
+	applicationSchemaVersion    = applicationSchemaV44Version
 )
 
 // ApplicationSchemaVersion 返回当前二进制支持的 schema，不访问数据库。
@@ -369,6 +370,9 @@ var applicationMigrations = []migrationDefinition{
 	}},
 	{version: applicationSchemaV43Version, name: "agy-capacity-catalog", apply: func(ctx context.Context, tx *gorm.DB) error {
 		return storeschema.EnsureObjects(ctx, tx, agyCapacityObjects)
+	}},
+	{version: applicationSchemaV44Version, name: "opencode-local-usage", apply: func(ctx context.Context, tx *gorm.DB) error {
+		return storeschema.EnsureObjects(ctx, tx, openCodeSchemaObjects)
 	}},
 }
 
@@ -914,6 +918,7 @@ func verifyApplicationSchema(ctx context.Context, transaction *gorm.DB) error {
 		storelight.CurrentSchemaObjects(),
 		currentAGYProviderSchemaObjects(),
 		dshMissingUsageObjects, agyCapacityObjects,
+		openCodeSchemaObjects,
 		cursorDashboardSchemaObjects,
 		cursorDashboardQuotaSchemaObjects,
 		apiSubscriptionSchemaObjects,
@@ -1339,6 +1344,8 @@ func applicationSchemaChecksumSpec(version int) (schemaChecksumSpec, bool) {
 		}, true
 	case applicationSchemaV43Version:
 		return schemaChecksumSpec{version: applicationSchemaV43Version, name: "agy-capacity-catalog", objectGroups: [][]storeschema.Object{agyCapacityObjects}}, true
+	case applicationSchemaV44Version:
+		return schemaChecksumSpec{version: applicationSchemaV44Version, name: "opencode-local-usage", objectGroups: [][]storeschema.Object{openCodeSchemaObjects}}, true
 	case applicationSchemaV42Version:
 		return schemaChecksumSpec{version: applicationSchemaV42Version, name: "dsh-missing-usage-requests", objectGroups: [][]storeschema.Object{dshMissingUsageObjects}}, true
 	case applicationSchemaV41Version:

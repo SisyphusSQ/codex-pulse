@@ -11,6 +11,9 @@ type ProviderSpec struct {
 }
 
 // Providers 是受支持 Provider 的唯一有序注册表。
+const OpenCodeProvider = "opencode"
+const OpenCodeSource = "opencode_local"
+
 var Providers = []ProviderSpec{
 	{
 		ID:                       "codex",
@@ -38,6 +41,7 @@ var Providers = []ProviderSpec{
 		CapsuleSourceKind:        "agy_local",
 		AllowedSourceKinds:       []string{"", "agy_local"},
 	},
+	{ID: OpenCodeProvider, AllowedSourceKinds: []string{OpenCodeSource}},
 }
 
 var providerRegistry = func() map[string]ProviderSpec {

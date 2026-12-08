@@ -107,11 +107,12 @@ func TestBeginRejectsDisabledAndUnavailable(t *testing.T) {
 		t.Fatalf("Begin(auto missing) error = %v, want unavailable", err)
 	}
 	result, err := controller.Apply(context.Background(), preferences.ProviderPreferences{
-		Codex:  preferences.ProviderPreference{Intent: preferences.ProviderIntentDisabled},
-		Cursor: preferences.ProviderPreference{Intent: preferences.ProviderIntentDisabled},
-		Grok:   preferences.ProviderPreference{Intent: preferences.ProviderIntentDisabled},
-		DSH:    preferences.ProviderPreference{Intent: preferences.ProviderIntentAuto},
-		AGY:    preferences.ProviderPreference{Intent: preferences.ProviderIntentAuto},
+		Codex:    preferences.ProviderPreference{Intent: preferences.ProviderIntentDisabled},
+		Cursor:   preferences.ProviderPreference{Intent: preferences.ProviderIntentDisabled},
+		Grok:     preferences.ProviderPreference{Intent: preferences.ProviderIntentDisabled},
+		DSH:      preferences.ProviderPreference{Intent: preferences.ProviderIntentAuto},
+		AGY:      preferences.ProviderPreference{Intent: preferences.ProviderIntentAuto},
+		OpenCode: preferences.ProviderPreference{Intent: preferences.ProviderIntentAuto},
 	})
 	if err != nil || !result.Applied {
 		t.Fatalf("Apply(disabled) = %#v, %v", result, err)
@@ -149,11 +150,12 @@ func TestLateWriterCannotCommitAfterDisable(t *testing.T) {
 	}()
 	<-entered
 	result, err := controller.Apply(context.Background(), preferences.ProviderPreferences{
-		Codex:  preferences.ProviderPreference{Intent: preferences.ProviderIntentAuto},
-		Cursor: preferences.ProviderPreference{Intent: preferences.ProviderIntentDisabled},
-		Grok:   preferences.ProviderPreference{Intent: preferences.ProviderIntentAuto},
-		DSH:    preferences.ProviderPreference{Intent: preferences.ProviderIntentAuto},
-		AGY:    preferences.ProviderPreference{Intent: preferences.ProviderIntentAuto},
+		Codex:    preferences.ProviderPreference{Intent: preferences.ProviderIntentAuto},
+		Cursor:   preferences.ProviderPreference{Intent: preferences.ProviderIntentDisabled},
+		Grok:     preferences.ProviderPreference{Intent: preferences.ProviderIntentAuto},
+		DSH:      preferences.ProviderPreference{Intent: preferences.ProviderIntentAuto},
+		AGY:      preferences.ProviderPreference{Intent: preferences.ProviderIntentAuto},
+		OpenCode: preferences.ProviderPreference{Intent: preferences.ProviderIntentAuto},
 	})
 	if err != nil {
 		t.Fatalf("Apply() error = %v", err)
@@ -190,11 +192,12 @@ func TestDisableWaitsForHeldCommitLease(t *testing.T) {
 	done := make(chan TransitionResult, 1)
 	go func() {
 		result, applyErr := controller.Apply(context.Background(), preferences.ProviderPreferences{
-			Codex:  preferences.ProviderPreference{Intent: preferences.ProviderIntentAuto},
-			Cursor: preferences.ProviderPreference{Intent: preferences.ProviderIntentAuto},
-			Grok:   preferences.ProviderPreference{Intent: preferences.ProviderIntentDisabled},
-			DSH:    preferences.ProviderPreference{Intent: preferences.ProviderIntentAuto},
-			AGY:    preferences.ProviderPreference{Intent: preferences.ProviderIntentAuto},
+			Codex:    preferences.ProviderPreference{Intent: preferences.ProviderIntentAuto},
+			Cursor:   preferences.ProviderPreference{Intent: preferences.ProviderIntentAuto},
+			Grok:     preferences.ProviderPreference{Intent: preferences.ProviderIntentDisabled},
+			DSH:      preferences.ProviderPreference{Intent: preferences.ProviderIntentAuto},
+			AGY:      preferences.ProviderPreference{Intent: preferences.ProviderIntentAuto},
+			OpenCode: preferences.ProviderPreference{Intent: preferences.ProviderIntentAuto},
 		})
 		if applyErr != nil {
 			t.Errorf("Apply() error = %v", applyErr)
@@ -239,11 +242,12 @@ func TestDisableTimeoutContinuesDrainInBackground(t *testing.T) {
 	applyCtx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
 	result, err := controller.Apply(applyCtx, preferences.ProviderPreferences{
-		Codex:  preferences.ProviderPreference{Intent: preferences.ProviderIntentAuto},
-		Cursor: preferences.ProviderPreference{Intent: preferences.ProviderIntentDisabled},
-		Grok:   preferences.ProviderPreference{Intent: preferences.ProviderIntentAuto},
-		DSH:    preferences.ProviderPreference{Intent: preferences.ProviderIntentAuto},
-		AGY:    preferences.ProviderPreference{Intent: preferences.ProviderIntentAuto},
+		Codex:    preferences.ProviderPreference{Intent: preferences.ProviderIntentAuto},
+		Cursor:   preferences.ProviderPreference{Intent: preferences.ProviderIntentDisabled},
+		Grok:     preferences.ProviderPreference{Intent: preferences.ProviderIntentAuto},
+		DSH:      preferences.ProviderPreference{Intent: preferences.ProviderIntentAuto},
+		AGY:      preferences.ProviderPreference{Intent: preferences.ProviderIntentAuto},
+		OpenCode: preferences.ProviderPreference{Intent: preferences.ProviderIntentAuto},
 	})
 	if err != nil || result.Applied || !result.ReconcileRequired {
 		t.Fatalf("Apply(timeout) = %#v, %v, want reconcile required", result, err)
@@ -270,11 +274,12 @@ func TestDiscoveryReasonAndGenerationChangeWithVisibleState(t *testing.T) {
 		State: DiscoveryMissing, ReasonCode: ReasonNotFound,
 	}}
 	controller, err := NewController(testPreferences(preferences.ProviderPreferences{
-		Codex:  preferences.ProviderPreference{Intent: preferences.ProviderIntentDisabled},
-		Cursor: preferences.ProviderPreference{Intent: preferences.ProviderIntentDisabled},
-		Grok:   preferences.ProviderPreference{Intent: preferences.ProviderIntentDisabled},
-		DSH:    preferences.ProviderPreference{Intent: preferences.ProviderIntentAuto},
-		AGY:    preferences.ProviderPreference{Intent: preferences.ProviderIntentAuto},
+		Codex:    preferences.ProviderPreference{Intent: preferences.ProviderIntentDisabled},
+		Cursor:   preferences.ProviderPreference{Intent: preferences.ProviderIntentDisabled},
+		Grok:     preferences.ProviderPreference{Intent: preferences.ProviderIntentDisabled},
+		DSH:      preferences.ProviderPreference{Intent: preferences.ProviderIntentAuto},
+		AGY:      preferences.ProviderPreference{Intent: preferences.ProviderIntentAuto},
+		OpenCode: preferences.ProviderPreference{Intent: preferences.ProviderIntentAuto},
 	}), probes.set())
 	if err != nil {
 		t.Fatalf("NewController() error = %v", err)
@@ -303,21 +308,23 @@ func TestExplicitDisabledSourceReappearingStaysDisabled(t *testing.T) {
 	t.Parallel()
 	probes := &recordingProbes{result: ProbeResult{State: DiscoveryMissing, ReasonCode: ReasonNotFound}}
 	controller, err := NewController(testPreferences(preferences.ProviderPreferences{
-		Codex:  preferences.ProviderPreference{Intent: preferences.ProviderIntentDisabled},
-		Cursor: preferences.ProviderPreference{Intent: preferences.ProviderIntentDisabled},
-		Grok:   preferences.ProviderPreference{Intent: preferences.ProviderIntentDisabled},
-		DSH:    preferences.ProviderPreference{Intent: preferences.ProviderIntentAuto},
-		AGY:    preferences.ProviderPreference{Intent: preferences.ProviderIntentAuto},
+		Codex:    preferences.ProviderPreference{Intent: preferences.ProviderIntentDisabled},
+		Cursor:   preferences.ProviderPreference{Intent: preferences.ProviderIntentDisabled},
+		Grok:     preferences.ProviderPreference{Intent: preferences.ProviderIntentDisabled},
+		DSH:      preferences.ProviderPreference{Intent: preferences.ProviderIntentAuto},
+		AGY:      preferences.ProviderPreference{Intent: preferences.ProviderIntentAuto},
+		OpenCode: preferences.ProviderPreference{Intent: preferences.ProviderIntentAuto},
 	}), probes.set())
 	if err != nil {
 		t.Fatalf("NewController() error = %v", err)
 	}
 	if _, err := controller.Apply(context.Background(), preferences.ProviderPreferences{
-		Codex:  preferences.ProviderPreference{Intent: preferences.ProviderIntentDisabled},
-		Cursor: preferences.ProviderPreference{Intent: preferences.ProviderIntentDisabled},
-		Grok:   preferences.ProviderPreference{Intent: preferences.ProviderIntentDisabled},
-		DSH:    preferences.ProviderPreference{Intent: preferences.ProviderIntentAuto},
-		AGY:    preferences.ProviderPreference{Intent: preferences.ProviderIntentAuto},
+		Codex:    preferences.ProviderPreference{Intent: preferences.ProviderIntentDisabled},
+		Cursor:   preferences.ProviderPreference{Intent: preferences.ProviderIntentDisabled},
+		Grok:     preferences.ProviderPreference{Intent: preferences.ProviderIntentDisabled},
+		DSH:      preferences.ProviderPreference{Intent: preferences.ProviderIntentAuto},
+		AGY:      preferences.ProviderPreference{Intent: preferences.ProviderIntentAuto},
+		OpenCode: preferences.ProviderPreference{Intent: preferences.ProviderIntentAuto},
 	}); err != nil {
 		t.Fatalf("Apply() error = %v", err)
 	}

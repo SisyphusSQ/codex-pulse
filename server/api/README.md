@@ -57,3 +57,5 @@ Web 配对码只在弹窗内存显示；关闭/撤销即时卸载，过期清空
 - [模型价目、订阅设置与用量成本](catalog-subscriptions.md)
 
 TOO-702：`GET /api/v1/sync` 增加 `paid_credits: true` 能力；可选批次 `paid_credits` 为官方计费余额观测，最多 100 条。中心账号页的余额与实际消耗状态见[配额 API](quotas.md)，结构 v7 为追加表，旧字段和凭证用途不变。
+
+`GET /api/v1/sync` 通过 `opencode_summary_v1` 声明对此汇总来源的支持。只有支持该能力的中心接收 OpenCode 2 批次。协议沿用 v1，来源约束见 [OpenCode 2 汇总](../../api/codexpulse/reporting/v1/README.md#opencode-2-汇总)。

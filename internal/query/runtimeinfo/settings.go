@@ -90,6 +90,10 @@ func mapSettings(snapshot preferences.Snapshot, providers providercontrol.StateR
 		home.SwitchStatus = switchStatus
 		home.LastSwitchOutcome = lastOutcome
 	}
+	var openCodeSources *OpenCodeSourceSettings
+	if len(snapshot.OpenCodeDatabasePaths) > 0 {
+		openCodeSources = &OpenCodeSourceSettings{DatabasePaths: snapshot.OpenCodeDatabasePaths}
+	}
 	return SettingsSnapshot{
 		SchemaVersion: snapshot.SchemaVersion, Revision: strconv.FormatUint(snapshot.Revision, 10),
 		OnboardingCompleted: snapshot.Onboarding.Completed,
@@ -123,7 +127,8 @@ func mapSettings(snapshot preferences.Snapshot, providers providercontrol.StateR
 			Locale: snapshot.UI.Locale, LaunchBehavior: string(snapshot.UI.LaunchBehavior),
 			OverviewRange: string(snapshot.UI.OverviewRange),
 		},
-		Providers: mapProviderSettings(snapshot, providers),
+		Providers:       mapProviderSettings(snapshot, providers),
+		OpenCodeSources: openCodeSources,
 	}, nil
 }
 
@@ -143,7 +148,7 @@ func mapProviderSettings(snapshot preferences.Snapshot, providers providercontro
 				Generation:     strconv.FormatUint(state.Generation, 10),
 			})
 		}
-		if len(mapped) == 5 {
+		if len(mapped) == len(agentprovider.IDs()) {
 			return mapped
 		}
 	}
@@ -153,6 +158,7 @@ func mapProviderSettings(snapshot preferences.Snapshot, providers providercontro
 		syntheticProviderSettings(agentprovider.Grok, snapshot.Providers.Grok.Intent),
 		syntheticProviderSettings(agentprovider.DSH, snapshot.Providers.DSH.Intent),
 		syntheticProviderSettings(agentprovider.AGY, snapshot.Providers.AGY.Intent),
+		syntheticProviderSettings(agentprovider.OpenCode, snapshot.Providers.OpenCode.Intent),
 	}
 }
 
@@ -214,6 +220,7 @@ func settingsEditableFields() []EditableField {
 		enumField("providers.grok.intent", true, []string{"enabled", "disabled"}),
 		enumField("providers.dsh.intent", true, []string{"enabled", "disabled"}),
 		enumField("providers.agy.intent", true, []string{"enabled", "disabled"}),
+		enumField("providers.opencode.intent", true, []string{"auto", "enabled", "disabled"}),
 		integerField("refresh.quotaIntervalSeconds", true, 60, 1800),
 		integerField("refresh.resetCreditsIntervalSeconds", true, 60, 86400),
 		integerField("refresh.reconcileIntervalSeconds", true, 60, 86400),

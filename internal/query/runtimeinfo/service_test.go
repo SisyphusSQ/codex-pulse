@@ -50,7 +50,7 @@ func TestQuotaCurrentAndSettingsReturnVersionedRedactedFacts(t *testing.T) {
 		!settings.Snapshot.Online.CursorOnlineEnabled ||
 		!settings.Snapshot.Online.AGYOnlineEnabled ||
 		!settings.Snapshot.CodexAccounts.RetainQuotaHistory ||
-		len(settings.Snapshot.Providers) != 5 ||
+		len(settings.Snapshot.Providers) != 6 ||
 		settings.Snapshot.Providers[0].Provider != "codex" ||
 		settings.Snapshot.Providers[0].Intent != "PROVIDER_INTENT_AUTO" ||
 		settings.Snapshot.Providers[1].Intent != "PROVIDER_INTENT_AUTO" ||

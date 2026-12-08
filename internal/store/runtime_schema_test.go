@@ -26,6 +26,7 @@ func TestEnsureApplicationSchemaCreatesStrictRuntimeTables(t *testing.T) {
 	wantTables := []string{
 		"agent_provider_snapshots",
 		"agent_provider_sources",
+		"agy_capacity_catalogs",
 		"agy_quota_observations",
 		"agy_quota_snapshots",
 		"agy_session_lineage",
@@ -79,6 +80,8 @@ func TestEnsureApplicationSchemaCreatesStrictRuntimeTables(t *testing.T) {
 		"live_scan_jobs",
 		"model_prices",
 		"model_usage_daily",
+		"opencode_sources",
+		"opencode_usage",
 		"parser_checkpoints",
 		"parser_diagnostics",
 		"pricing_catalog_metadata",

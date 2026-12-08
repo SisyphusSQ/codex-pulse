@@ -12,6 +12,7 @@ import (
 	"math"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sync"
 	"time"
 
@@ -77,13 +78,14 @@ type Service struct {
 }
 
 type SettingsUpdate struct {
-	ExpectedRevision uint64
-	Providers        ProviderPreferences
-	Online           OnlinePreferences
-	CodexAccounts    CodexAccountPreferences
-	Refresh          RefreshPreferences
-	Updates          UpdatePreferences
-	UI               UIPreferences
+	OpenCodeDatabasePaths *[]string
+	ExpectedRevision      uint64
+	Providers             ProviderPreferences
+	Online                OnlinePreferences
+	CodexAccounts         CodexAccountPreferences
+	Refresh               RefreshPreferences
+	Updates               UpdatePreferences
+	UI                    UIPreferences
 }
 
 type SwitchImpact struct {
@@ -154,6 +156,9 @@ func (service *Service) UpdateSettings(ctx context.Context, request SettingsUpda
 	next := cloneSnapshot(current)
 	next.Revision = revision
 	next.Providers = request.Providers
+	if request.OpenCodeDatabasePaths != nil {
+		next.OpenCodeDatabasePaths = slices.Clone(*request.OpenCodeDatabasePaths)
+	}
 	next.Online = request.Online
 	next.CodexAccounts = request.CodexAccounts
 	next.Refresh = request.Refresh
@@ -634,6 +639,7 @@ func (service *Service) recoveryContext(ctx context.Context) (context.Context, c
 
 func settingsEqual(current Snapshot, request SettingsUpdate) bool {
 	return current.Providers == request.Providers && current.Online == request.Online &&
+		(request.OpenCodeDatabasePaths == nil || slices.Equal(current.OpenCodeDatabasePaths, *request.OpenCodeDatabasePaths)) &&
 		current.CodexAccounts == request.CodexAccounts &&
 		current.Refresh == request.Refresh && reflect.DeepEqual(current.Updates, request.Updates) &&
 		current.UI == request.UI

@@ -63,6 +63,8 @@ describe('overview facts',()=>{
   });
   it('shows zero for an empty range and annual metrics without rewriting API values',async()=>{
     const fixture=summaryFixture();fixture.totals={...unknownTotals};fixture.heatmap_totals={...unknownTotals};
+    fixture.coverage={...fixture.coverage,known_providers:0,unknown_token_facts:0,untimed_facts:0,unpriced_facts:0};
+    fixture.heatmap_coverage={...fixture.coverage};
     fixture.heatmap=[{...fixture.heatmap[0],totals:{...unknownTotals}}];
     fixture.heatmap_activity={total_tokens:null,peak_daily_tokens:null,active_days:null,current_streak_days:null,longest_streak_days:null,observed_days:0,unknown_days:365};
     fetcher.mockImplementation(async path=>String(path).includes('/devices/status')?success([]):String(path).includes('/source-usage')?success({range:fixture.range,items:[],scope:'collector_copies_may_overlap'}):success(String(path).includes('/usage')?usageFrom(fixture):fixture));
@@ -75,6 +77,21 @@ describe('overview facts',()=>{
     const range=within(document.querySelector('.summary-band') as HTMLElement);
     expect(range.getByText('当前范围 API 等价成本').closest('.ant-statistic')).toHaveTextContent('$0.00');
     expect(screen.queryByText('未知')).not.toBeInTheDocument();expect(fixture.totals.total_tokens).toBeNull();
+  });
+  it.each([{tokens:'90093',label:'9万'},{tokens:'0',label:'0'},{tokens:null,label:'—'}])('preserves unpriced OpenCode facts with Token $tokens',async({tokens,label})=>{
+    const fixture=summaryFixture();
+    const totals={...unknownTotals,total_tokens:tokens};
+    fixture.totals=totals;fixture.heatmap_totals=totals;
+    fixture.coverage={...fixture.coverage,unknown_token_facts:tokens===null?1:0,untimed_facts:0,unpriced_facts:1};
+    fixture.heatmap_coverage={...fixture.coverage};
+    fixture.heatmap=[{...fixture.heatmap[0],totals:unknownTotals}];
+    fetcher.mockImplementation(async path=>String(path).includes('/devices/status')?success([]):success(String(path).includes('/usage')?usageFrom(fixture):fixture));
+    render(<MemoryRouter initialEntries={['/?provider=opencode']}><QueryClientProvider client={createQueryClient()}><Overview /></QueryClientProvider></MemoryRouter>);
+    const range=await screen.findByText('当前范围 Token 总量');
+    expect(range.closest('.ant-statistic')).toHaveTextContent(label);
+    expect(screen.getByText('当前范围 API 等价成本').closest('.ant-statistic')).toHaveTextContent('未计价');
+    expect((await screen.findByText('近 365 天 API 等价成本')).closest('.ant-statistic')).toHaveTextContent('未计价');
+    expect(screen.getByRole('button',{name:'2026-10-01 · Token：—'})).toHaveClass('unknown');
   });
   it('keeps unpriced usage as a dash with a short tooltip',async()=>{
     const fixture=summaryFixture();fixture.totals.cost_micro_usd=null;
@@ -116,7 +133,7 @@ describe('overview facts',()=>{
     for(const title of ['平台 / 模型明细','采集来源','平台分布','模型分布'])expect(screen.getByText(title)).toBeInTheDocument();
     expect(screen.queryByText('工具与技能')).not.toBeInTheDocument();
   });
-  it('supports 5-way provider filtering for Antigravity and labels AGY cost as API reference estimate',async()=>{
+  it('includes OpenCode 2 while filtering for Antigravity and labels AGY cost as API reference estimate',async()=>{
     const fixture=summaryFixture();
     fixture.providers=[{key:'agy',name:'agy',totals:fixture.totals}];
     fixture.models=[{key:'agy:gemini-4-carbon',name:'gemini-4-carbon',totals:fixture.totals}];
@@ -133,7 +150,7 @@ describe('overview facts',()=>{
     const user=userEvent.setup();
     await user.click(screen.getByRole('combobox',{name:'Provider'}));
     const options=[...document.querySelectorAll('.ant-select-item-option-content')].map(el=>el.textContent);
-    expect(options).toEqual(['全部平台','Codex','Cursor','Grok','DSH','Antigravity']);
+    expect(options).toEqual(['全部平台','Codex','Cursor','Grok','DSH','Antigravity','OpenCode 2']);
   });
 });
 

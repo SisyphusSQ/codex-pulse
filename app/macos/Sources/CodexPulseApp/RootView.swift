@@ -269,6 +269,8 @@ struct OverviewStateView: View {
             loading("准备启动…")
         case .loading(let message):
             loading(message)
+        case .readyWithoutProvider:
+            NoEnabledProviderView { model.navigate(to: .settings) }
         case .overview(let overview):
             overviewContent(overview)
         case .partial(let overview):
@@ -358,7 +360,7 @@ private struct OverviewContentView: View {
 	private var ranges: [DateRangePreset] {
 		switch provider {
 		case .grok: [.quotaWeek, .quotaMonth, .today, .sevenDays, .thirtyDays]
-		case .dsh, .agy: [.today, .sevenDays, .thirtyDays]
+		case .dsh, .agy, .opencode: [.today, .sevenDays, .thirtyDays]
 		case .cursor: [.quotaMonth, .today, .sevenDays, .thirtyDays]
 		case .codex: [.quotaWeek, .today, .sevenDays, .thirtyDays]
 		}
@@ -489,6 +491,7 @@ private struct OverviewContentView: View {
 		switch provider {
 		case .grok: localization.textValue("额度周期、近期趋势与工作归属")
 		case .agy: localization.textValue("多池额度状态、近期趋势与工作归属")
+		case .opencode: "OpenCode 2"
 		case .cursor, .dsh, .codex: localization.textValue("今日状态、近期趋势与工作归属")
 		}
 	}
@@ -849,7 +852,7 @@ private struct OverviewContentView: View {
 
 	private func nonCursorCostTitle(_ summary: CursorOverviewSummaryPresentation) -> String {
 		switch provider {
-		case .dsh, .agy: localization.textValue("模型 API 公价估算")
+		case .dsh, .agy, .opencode: localization.textValue("模型 API 公价估算")
 		case .grok:
 			localization.textValue(summary.rangeCostBasis == .reported ? "Grok 上报费用" : "xAI 参考价估算")
 		case .codex, .cursor:

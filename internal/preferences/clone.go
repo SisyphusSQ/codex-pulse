@@ -1,6 +1,9 @@
 package preferences
 
+import "slices"
+
 func cloneSnapshot(value Snapshot) Snapshot {
+	value.OpenCodeDatabasePaths = slices.Clone(value.OpenCodeDatabasePaths)
 	value.CodexHome = CloneCodexHome(value.CodexHome)
 	value.Updates = cloneUpdatePreferences(value.Updates)
 	value.DetachedHomes = append([]CodexHomePreferences(nil), value.DetachedHomes...)

@@ -23,6 +23,12 @@ describe('overview activity interactions',()=>{
   await userEvent.setup().click(await screen.findByRole('button',{name:'每日用量，点击查看小时'}));
   expect(onDay).toHaveBeenCalledWith('2026-10-03');expect(screen.getByLabelText('周六 9时 · 0 Token')).toBeInTheDocument();
  });
+ it('keeps activity available without exposing OpenCode session navigation or metrics',async()=>{
+  render(<MemoryRouter><OverviewActivity data={summaryFixture()} filter={{...initialFilter(30),provider:'opencode'}} onDay={vi.fn()}/></MemoryRouter>);
+  expect(await screen.findByText('活动分布')).toBeInTheDocument();
+  expect(screen.queryByText('高消耗会话')).not.toBeInTheDocument();
+  expect(screen.queryByLabelText('活动分布指标')).not.toBeInTheDocument();
+ });
 });
 
 it('shows zero for an empty machine and dashes for incomplete records',async()=>{

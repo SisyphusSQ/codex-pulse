@@ -98,10 +98,13 @@ func validateTypedJSONShape(content []byte, version int) error {
 			"schema_version", "revision", "onboarding", "online", "refresh", "updates", "ui", "providers",
 			"codex_accounts",
 		},
-		[]string{"codex_home", "detached_homes", "pending_switch", "pending_resume", "last_switch"},
+		[]string{"codex_home", "detached_homes", "pending_switch", "pending_resume", "last_switch", "opencode_database_paths"},
 	)
 	if err != nil {
 		return err
+	}
+	if _, exists := root["opencode_database_paths"]; exists && version < CurrentPreferencesSchemaVersion {
+		return ErrInvalidPreferences
 	}
 	if _, err := decodeObjectField(root, "onboarding", "version", "completed"); err != nil {
 		return err
@@ -128,7 +131,7 @@ func onlineFieldsFor(version int) []string {
 		"quota_enabled", "reset_credits_enabled", "cursor_online_enabled",
 		"grok_quota_enabled", "grok_auto_refresh_enabled",
 	}
-	if version >= CurrentPreferencesSchemaVersion {
+	if version >= preferencesSchemaV6 {
 		fields = append(fields, "agy_online_enabled")
 	}
 	return fields
@@ -139,8 +142,11 @@ func providerNamesFor(version int) []string {
 	if version >= preferencesSchemaV5 {
 		names = append(names, "dsh")
 	}
-	if version >= CurrentPreferencesSchemaVersion {
+	if version >= preferencesSchemaV6 {
 		names = append(names, "agy")
+	}
+	if version >= CurrentPreferencesSchemaVersion {
+		names = append(names, "opencode")
 	}
 	return names
 }

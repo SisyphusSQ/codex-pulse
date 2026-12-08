@@ -34,7 +34,7 @@ public struct ProviderCatalog: Equatable, Sendable {
 
     public var enabledProviders: [AgentProvider] {
         AgentProvider.allCases.filter { provider in
-            states.contains { $0.provider == provider && $0.isEnabled }
+            provider != .opencode && states.contains { $0.provider == provider && $0.isEnabled }
         }
     }
 

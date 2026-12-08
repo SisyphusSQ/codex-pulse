@@ -35,6 +35,7 @@ type Config struct {
 	Grok          GrokRefresher
 	DSH           GrokRefresher
 	AGY           ProviderRefresher
+	OpenCode      ProviderRefresher
 	Controller    *providercontrol.Controller
 	Invalidation  InvalidationNotifier
 	Now           func() time.Time
@@ -90,6 +91,9 @@ func New(config Config) (*Orchestrator, error) {
 	}
 	if config.AGY != nil {
 		adapters[agentprovider.AGY] = config.AGY
+	}
+	if config.OpenCode != nil {
+		adapters[agentprovider.OpenCode] = config.OpenCode
 	}
 	return &Orchestrator{
 		adapters:      adapters,

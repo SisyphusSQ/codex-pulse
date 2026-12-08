@@ -33,6 +33,41 @@ func testSnapshot() reportingv1.SessionSnapshot {
 	c.ID = reportingv1.ContributionID("codex", "session", c, 0)
 	return reportingv1.SessionSnapshot{Provider: "codex", HomeID: "private-home-key", SessionID: "session", ProjectID: "project", Revision: 1, CollectedAtMS: 2000, Contributions: []reportingv1.Contribution{c}}
 }
+func TestOpenCodeQueueRetainedForOlderCenter(t *testing.T) {
+	ctx := t.Context()
+	state, _ := testState(t)
+	openCode := testSnapshot()
+	openCode.Provider = reportingv1.OpenCodeProvider
+	openCode.SourceKind = reportingv1.OpenCodeSource
+	openCode.SessionKind = "session"
+	openCode.ProjectID = "unknown"
+	openCode.Contributions = nil
+	if err := state.Enqueue(ctx, "center", "sweep", openCode); err != nil {
+		t.Fatal(err)
+	}
+	first, err := state.nextCompatible(ctx, "center", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := state.Enqueue(ctx, "center", "sweep", testSnapshot()); err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := state.nextCompatible(ctx, "center", false)
+	if err != nil || legacy.BatchID == first.BatchID {
+		t.Fatalf("legacy batch = %q, err = %v", legacy.BatchID, err)
+	}
+	if err := state.Ack(ctx, legacy, reportingv1.Receipt{Version: 1, BatchID: legacy.BatchID, ReceivedAtMS: 3000}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := state.nextCompatible(ctx, "center", false); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("OpenCode batch remains selectable: %v", err)
+	}
+	resumed, err := state.nextCompatible(ctx, "center", true)
+	if err != nil || resumed.BatchID != first.BatchID || string(resumed.Body) != string(first.Body) {
+		t.Fatalf("OpenCode retry changed: %v", err)
+	}
+}
+
 func TestDurableQueueOnlyAdvancesAfterMatchingReceipt(t *testing.T) {
 	ctx := context.Background()
 	s, path := testState(t)

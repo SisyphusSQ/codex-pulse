@@ -71,6 +71,75 @@ func (*paidCreditProbeSource) PaidCreditFacts(context.Context, int64) ([]FactsGr
 	return nil, nil
 }
 
+type legacyCenterSource struct{ paidCreditProbeSource }
+
+func (*legacyCenterSource) Status(_ context.Context, provider string, _ int64) (reportingv1.DeviceStatus, error) {
+	if provider == reportingv1.OpenCodeProvider || provider == "codex" {
+		return reportingv1.DeviceStatus{Provider: provider, Status: "ready", CollectedAtMS: new(int64(2000))}, nil
+	}
+	return reportingv1.DeviceStatus{Provider: provider, Status: "disabled"}, nil
+}
+
+func (*legacyCenterSource) Partition(_ context.Context, provider string) (string, error) {
+	if provider != "codex" {
+		return "", store.ErrReportingProviderDisabled
+	}
+	return "private-home-key", nil
+}
+
+func TestLegacyCenterRetainsOpenCodeRetryAndStillUploadsCodex(t *testing.T) {
+	ctx := t.Context()
+	state, _ := testState(t)
+	var sentCodex atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == "/api/v1/sync" {
+			_, _ = io.WriteString(w, `{"code":200,"data":{"paid_credits":true}}`)
+			return
+		}
+		var batch reportingv1.Batch
+		if err := json.NewDecoder(req.Body).Decode(&batch); err != nil {
+			t.Error(err)
+			return
+		}
+		if batchProvider(batch) == reportingv1.OpenCodeProvider {
+			t.Error("unsupported OpenCode batch was uploaded")
+		}
+		if batchProvider(batch) == "codex" {
+			sentCodex.Store(true)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"code": 200, "data": reportingv1.Receipt{Version: 1, BatchID: batch.ID, ReceivedAtMS: 3000}})
+	}))
+	defer server.Close()
+	cfg := credentialSettings{ID: 1, Endpoint: server.URL, ClientID: "collector", Credential: "synthetic", Enabled: true, AllowHTTP: true, IntervalSeconds: 60, State: "ready"}
+	if err := state.saveSettings(ctx, cfg); err != nil {
+		t.Fatal(err)
+	}
+	openCode := testSnapshot()
+	openCode.Provider = reportingv1.OpenCodeProvider
+	openCode.SourceKind = reportingv1.OpenCodeSource
+	openCode.SessionKind = "session"
+	openCode.ProjectID = "unknown"
+	openCode.Contributions = nil
+	if err := state.Enqueue(ctx, cfg.partition(), "sweep", openCode); err != nil {
+		t.Fatal(err)
+	}
+	item, err := state.next(ctx, cfg.partition())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := state.deferBatch(ctx, item, ErrBatchRejected); err != nil {
+		t.Fatal(err)
+	}
+	runtime := &Runtime{ctx: ctx, state: state, source: &legacyCenterSource{}, version: "test"}
+	if _, err := runtime.cycle(ctx, cfg); err != nil {
+		t.Fatal(err)
+	}
+	status, err := state.Status(ctx)
+	if err != nil || status.State != "opencode_center_unsupported" || status.PendingBatches != 1 || !sentCodex.Load() {
+		t.Fatalf("legacy status = %s, pending = %d, Codex sent = %t, err = %v", status.State, status.PendingBatches, sentCodex.Load(), err)
+	}
+}
+
 func TestPaidCreditCapabilityFailureRetriesWithoutRejectingDeviceStatus(t *testing.T) {
 	state, _ := testState(t)
 	var unavailable atomic.Bool

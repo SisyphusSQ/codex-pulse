@@ -47,6 +47,7 @@ type statisticsPriceGroup struct {
 	unknown                          bool
 }
 type statisticsAggregate struct {
+	hasUsage                                                  bool
 	codexRange                                                bool
 	input, cached, write, output, reasoning, tokens, reported decimalSum
 	eventCost                                                 big.Int
@@ -78,7 +79,10 @@ func statisticsDay(at int64, location *time.Location) time.Time {
 	return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, location)
 }
 func (g *statisticsAggregate) usage(row reporting_do.Usage, day, provider string) {
-	g.sessions[row.SessionKey] = true
+	g.hasUsage = true
+	if provider != "opencode" {
+		g.sessions[row.SessionKey] = true
+	}
 	g.input.add(row.InputTokens)
 	g.cached.add(row.CachedTokens)
 	g.write.add(row.CacheWriteTokens)
@@ -174,7 +178,7 @@ func (g *statisticsAggregate) finish(knownEmpty bool) (statistics_vo.StatisticsT
 		known = true
 	}
 	var amount *string
-	if known || (knownEmpty && len(g.sessions) == 0) {
+	if known || (knownEmpty && !g.hasUsage && len(g.sessions) == 0) {
 		amount = new(cost.String())
 	}
 	versions := make([]string, 0, len(g.versions))
@@ -200,7 +204,7 @@ func (g *statisticsAggregate) finish(knownEmpty bool) (statistics_vo.StatisticsT
 	if g.codexRange {
 		basis = "codex_model_version;cursor_range_sum;event_cost_sum"
 	}
-	return statistics_vo.StatisticsTotals{ReportedChargeStatus: reportedStatus, CostBasis: basis, PricingVersions: versions, CostStatus: status, InputTokens: g.input.text(knownEmpty && len(g.sessions) == 0), CachedTokens: g.cached.text(knownEmpty && len(g.sessions) == 0), CacheWriteTokens: g.write.text(knownEmpty && len(g.sessions) == 0), OutputTokens: g.output.text(knownEmpty && len(g.sessions) == 0), ReasoningTokens: g.reasoning.text(knownEmpty && len(g.sessions) == 0), TotalTokens: g.tokens.text(knownEmpty && len(g.sessions) == 0), CostMicroUSD: amount, ReportedChargeMicroUSD: g.reported.text(false), Sessions: int64(len(g.sessions)), Invocations: g.invocations}, unpriced
+	return statistics_vo.StatisticsTotals{ReportedChargeStatus: reportedStatus, CostBasis: basis, PricingVersions: versions, CostStatus: status, InputTokens: g.input.text(knownEmpty && !g.hasUsage && len(g.sessions) == 0), CachedTokens: g.cached.text(knownEmpty && !g.hasUsage && len(g.sessions) == 0), CacheWriteTokens: g.write.text(knownEmpty && !g.hasUsage && len(g.sessions) == 0), OutputTokens: g.output.text(knownEmpty && !g.hasUsage && len(g.sessions) == 0), ReasoningTokens: g.reasoning.text(knownEmpty && !g.hasUsage && len(g.sessions) == 0), TotalTokens: g.tokens.text(knownEmpty && !g.hasUsage && len(g.sessions) == 0), CostMicroUSD: amount, ReportedChargeMicroUSD: g.reported.text(false), Sessions: int64(len(g.sessions)), Invocations: g.invocations}, unpriced
 }
 func statisticsSlices(groups map[string]*statisticsAggregate, known bool) []statistics_vo.StatisticsSlice {
 	out := make([]statistics_vo.StatisticsSlice, 0, len(groups))

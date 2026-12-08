@@ -163,6 +163,9 @@ func (o *statisticsRead) projectViews() []statistics_vo.StatisticsProject {
 		conflicts[id] = conflicts[id] || m.Conflict
 	}
 	for _, p := range o.projects {
+		if !o.visibleProvider(p.Provider) {
+			continue
+		}
 		if o.q.ProjectID != "" && p.GroupID != o.q.ProjectID {
 			continue
 		}

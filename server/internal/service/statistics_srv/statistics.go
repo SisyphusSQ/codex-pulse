@@ -42,6 +42,7 @@ type statisticsRead struct {
 	total                                                             *statisticsAggregate
 	providers, models, days, sessions, hours, projectGroups, timeline map[string]*statisticsAggregate
 	providerSeen                                                      map[string]bool
+	openCodeCoverage                                                  map[string]struct{}
 	collected                                                         *int64
 	modelDays                                                         map[string]*statisticsAggregate
 	modelTotals                                                       map[string]*statisticsAggregate
@@ -82,7 +83,7 @@ func (s *Statistics) readProjection(ctx context.Context, q statistics_dto.Statis
 	}
 	for _, p := range projects {
 		out.projects[p.ID] = p
-		if (q.Provider == "" || q.Provider == p.Provider) && (q.ClientID == "" || q.ClientID == p.ClientID) && (q.ProjectID == "" || q.ProjectID == p.GroupID) && p.UpdatedAtMS > 0 {
+		if out.visibleProvider(p.Provider) && (q.Provider == "" || q.Provider == p.Provider) && (q.ClientID == "" || q.ClientID == p.ClientID) && (q.ProjectID == "" || q.ProjectID == p.GroupID) && p.UpdatedAtMS > 0 {
 			out.providerSeen[p.Provider] = true
 		}
 	}
@@ -98,6 +99,9 @@ func (s *Statistics) readProjection(ctx context.Context, q statistics_dto.Statis
 		return nil, err
 	}
 	for _, st := range out.status {
+		if !out.visibleProvider(st.Provider) {
+			continue
+		}
 		if st.CollectedAtMS != nil {
 			if out.collected == nil || *st.CollectedAtMS > *out.collected {
 				out.collected = st.CollectedAtMS
@@ -112,6 +116,9 @@ func (s *Statistics) readProjection(ctx context.Context, q statistics_dto.Statis
 		return nil, err
 	}
 	for _, m := range metadata {
+		if !out.visibleProvider(m.Provider) {
+			continue
+		}
 		out.metadata[m.ID] = m
 		if q.ClientID == "" && m.CollectedAtMS > 0 {
 			out.providerSeen[m.Provider] = true
@@ -141,6 +148,9 @@ func (s *Statistics) readProjection(ctx context.Context, q statistics_dto.Statis
 		machineSources, err = s.repository.MachineUsageSources(ctx, q)
 		if err == nil {
 			for _, src := range machineSources {
+				if !out.visibleProvider(src.Provider) {
+					continue
+				}
 				m := baseMeta[src.SessionKey]
 				m.ID = src.SessionKey
 				m.Provider = src.Provider
@@ -286,6 +296,18 @@ func usageFromContribution(key string, c reportingv1.Contribution) reporting_do.
 	}
 	return row
 }
+func (o *statisticsRead) visibleProvider(provider string) bool {
+	if provider != reportingv1.OpenCodeProvider {
+		return true
+	}
+	switch o.projection {
+	case "sessions", "session", "projects", "project":
+		return false
+	default:
+		return o.q.ProjectID == ""
+	}
+}
+
 func (o *statisticsRead) matches(m reporting_do.Session) bool {
 	if o.q.ProjectID != "" && o.projects[m.ProjectID].GroupID != o.q.ProjectID {
 		return false
@@ -308,6 +330,13 @@ func (o *statisticsRead) usage(row reporting_do.Usage) {
 	at := *row.ObservedAtMS
 	if at < o.q.StartAtMS || at >= o.q.EndAtMS {
 		return
+	}
+	if m.Provider == reportingv1.OpenCodeProvider && (!m.Complete || m.Conflict) {
+		// 汇总需要质量计数，但后台载体不进入产品的会话数量。
+		if o.openCodeCoverage == nil {
+			o.openCodeCoverage = make(map[string]struct{})
+		}
+		o.openCodeCoverage[row.SessionKey] = struct{}{}
 	}
 	o.providerSeen[m.Provider] = true
 	if o.dayKey == "" || at < o.dayStart || at >= o.dayEnd {
@@ -345,7 +374,7 @@ func (o *statisticsRead) usage(row reporting_do.Usage) {
 		return
 	}
 	groups := []*statisticsAggregate{o.total}
-	if o.projection == "all" || o.projection == "overview" || o.projection == "sessions" || o.projection == "session" || o.projection == "project" {
+	if m.Provider != reportingv1.OpenCodeProvider && (o.projection == "all" || o.projection == "overview" || o.projection == "sessions" || o.projection == "session" || o.projection == "project") {
 		groups = append(groups, sessionAggregate(o.sessions, row.SessionKey))
 	}
 	if o.projection == "all" || o.projection == "overview" || o.projection == "session" || o.projection == "project" {
@@ -354,7 +383,7 @@ func (o *statisticsRead) usage(row reporting_do.Usage) {
 	if o.projection == "all" || o.projection == "overview" || o.projection == "project" {
 		groups = append(groups, aggregateFor(o.models, valueString(row.Model, "unknown")))
 	}
-	if o.projection == "all" || o.projection == "overview" || o.projection == "projects" || o.projection == "project" {
+	if m.Provider != reportingv1.OpenCodeProvider && (o.projection == "all" || o.projection == "overview" || o.projection == "projects" || o.projection == "project") {
 		groups = append(groups, aggregateFor(o.projectGroups, o.projects[m.ProjectID].GroupID))
 	}
 	if o.projection == "all" || o.projection == "overview" {
@@ -395,7 +424,7 @@ func (o *statisticsRead) coverage(now time.Time) statistics_vo.StatisticsCoverag
 			c.Stale = true
 		}
 	}
-	for key := range o.total.sessions {
+	countCoverage := func(key string) {
 		m := o.metadata[key]
 		if !m.Complete {
 			c.PartialSessions++
@@ -403,6 +432,12 @@ func (o *statisticsRead) coverage(now time.Time) statistics_vo.StatisticsCoverag
 		if m.Conflict {
 			c.ConflictedSessions++
 		}
+	}
+	for key := range o.total.sessions {
+		countCoverage(key)
+	}
+	for key := range o.openCodeCoverage {
+		countCoverage(key)
 	}
 	if c.KnownProviders > 0 {
 		c.State = "known"
@@ -426,8 +461,18 @@ func (o *statisticsRead) trend() []statistics_vo.StatisticsDay {
 	}
 	return out
 }
-func (o *statisticsRead) summary(now time.Time) statistics_vo.StatisticsSummary {
+func (o *statisticsRead) totals() statistics_vo.StatisticsTotals {
 	totals, _ := o.total.finish(len(o.providerSeen) > 0)
+	if o.q.Provider == reportingv1.OpenCodeProvider ||
+		(len(o.providerSeen) == 1 && o.providerSeen[reportingv1.OpenCodeProvider]) {
+		totals.CostMicroUSD = nil
+		totals.CostStatus = "unknown"
+	}
+	return totals
+}
+
+func (o *statisticsRead) summary(now time.Time) statistics_vo.StatisticsSummary {
+	totals := o.totals()
 	models := statisticsSlices(o.models, len(o.providerSeen) > 0)
 	// Cursor 按整个请求范围一次舍入。模型构成单独舍入的差值明确列出，不能改动事实或报成另一模型。
 	if totals.CostMicroUSD != nil {
@@ -497,7 +542,7 @@ func (s *Statistics) summary(ctx context.Context, q statistics_dto.StatisticsQue
 		result.Heatmap = annual.trend()
 		result.HeatmapRange = statisticsRange(h)
 		result.HeatmapCoverage = annual.coverage(now)
-		annualTotals, _ := annual.total.finish(len(annual.providerSeen) > 0)
+		annualTotals := annual.totals()
 		result.HeatmapTotals = annualTotals
 		result.HeatmapActivity = statisticsActivity(result.Heatmap, annualTotals.TotalTokens)
 		return nil

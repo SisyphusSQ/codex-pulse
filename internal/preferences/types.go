@@ -5,7 +5,8 @@ const (
 	preferencesSchemaV3             = 3
 	preferencesSchemaV4             = 4
 	preferencesSchemaV5             = 5
-	CurrentPreferencesSchemaVersion = 6
+	preferencesSchemaV6             = 6
+	CurrentPreferencesSchemaVersion = 7
 	DefaultDataStoreKey             = "default"
 )
 
@@ -22,11 +23,12 @@ type ProviderPreference struct {
 }
 
 type ProviderPreferences struct {
-	Codex  ProviderPreference `json:"codex"`
-	Cursor ProviderPreference `json:"cursor"`
-	Grok   ProviderPreference `json:"grok"`
-	DSH    ProviderPreference `json:"dsh"`
-	AGY    ProviderPreference `json:"agy"`
+	Codex    ProviderPreference `json:"codex"`
+	Cursor   ProviderPreference `json:"cursor"`
+	Grok     ProviderPreference `json:"grok"`
+	DSH      ProviderPreference `json:"dsh"`
+	AGY      ProviderPreference `json:"agy"`
+	OpenCode ProviderPreference `json:"opencode"`
 }
 
 type UpdateChannel string
@@ -153,20 +155,21 @@ type HomeSwitchAudit struct {
 // Snapshot 是权威私有 preferences domain contract，与 SQLite model 和 RPC/UI DTO 隔离。
 // v4 允许省略 codex_home；JSON 解码拒绝显式 null。
 type Snapshot struct {
-	SchemaVersion int                     `json:"schema_version"`
-	Revision      uint64                  `json:"revision"`
-	Onboarding    OnboardingPreferences   `json:"onboarding"`
-	CodexHome     *CodexHomePreferences   `json:"codex_home,omitempty"`
-	Providers     ProviderPreferences     `json:"providers"`
-	Online        OnlinePreferences       `json:"online"`
-	CodexAccounts CodexAccountPreferences `json:"codex_accounts"`
-	Refresh       RefreshPreferences      `json:"refresh"`
-	Updates       UpdatePreferences       `json:"updates"`
-	UI            UIPreferences           `json:"ui"`
-	DetachedHomes []CodexHomePreferences  `json:"detached_homes,omitempty"`
-	PendingSwitch *HomeSwitchJournal      `json:"pending_switch,omitempty"`
-	PendingResume *HomeResumeJournal      `json:"pending_resume,omitempty"`
-	LastSwitch    *HomeSwitchAudit        `json:"last_switch,omitempty"`
+	OpenCodeDatabasePaths []string                `json:"opencode_database_paths,omitempty"`
+	SchemaVersion         int                     `json:"schema_version"`
+	Revision              uint64                  `json:"revision"`
+	Onboarding            OnboardingPreferences   `json:"onboarding"`
+	CodexHome             *CodexHomePreferences   `json:"codex_home,omitempty"`
+	Providers             ProviderPreferences     `json:"providers"`
+	Online                OnlinePreferences       `json:"online"`
+	CodexAccounts         CodexAccountPreferences `json:"codex_accounts"`
+	Refresh               RefreshPreferences      `json:"refresh"`
+	Updates               UpdatePreferences       `json:"updates"`
+	UI                    UIPreferences           `json:"ui"`
+	DetachedHomes         []CodexHomePreferences  `json:"detached_homes,omitempty"`
+	PendingSwitch         *HomeSwitchJournal      `json:"pending_switch,omitempty"`
+	PendingResume         *HomeResumeJournal      `json:"pending_resume,omitempty"`
+	LastSwitch            *HomeSwitchAudit        `json:"last_switch,omitempty"`
 }
 
 func DefaultRefreshPreferences() RefreshPreferences {
@@ -191,11 +194,12 @@ func DefaultUIPreferences() UIPreferences {
 
 func DefaultProviderPreferences() ProviderPreferences {
 	return ProviderPreferences{
-		Codex:  ProviderPreference{Intent: ProviderIntentAuto},
-		Cursor: ProviderPreference{Intent: ProviderIntentAuto},
-		Grok:   ProviderPreference{Intent: ProviderIntentAuto},
-		DSH:    ProviderPreference{Intent: ProviderIntentAuto},
-		AGY:    ProviderPreference{Intent: ProviderIntentAuto},
+		Codex:    ProviderPreference{Intent: ProviderIntentAuto},
+		Cursor:   ProviderPreference{Intent: ProviderIntentAuto},
+		Grok:     ProviderPreference{Intent: ProviderIntentAuto},
+		DSH:      ProviderPreference{Intent: ProviderIntentAuto},
+		AGY:      ProviderPreference{Intent: ProviderIntentAuto},
+		OpenCode: ProviderPreference{Intent: ProviderIntentAuto},
 	}
 }
 

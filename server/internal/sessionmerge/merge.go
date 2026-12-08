@@ -58,6 +58,10 @@ func enrichable(a, b reportingv1.SessionSnapshot) bool {
 		if !ok {
 			continue
 		}
+		if a.Provider == reportingv1.OpenCodeProvider && previous.Model != nil && c.Model != nil &&
+			*previous.Model != "" && *c.Model != "" && *previous.Model != *c.Model {
+			return false
+		}
 		if previous.CostStatus == "known" && c.CostStatus == "known" && !samePricedContribution(previous, c) {
 			return false
 		}

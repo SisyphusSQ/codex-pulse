@@ -20,6 +20,7 @@ struct QuotaUsageView: View {
 		case .grok: "Grok 额度与用量"
 		case .dsh: "DSH 用量"
 		case .agy: "Antigravity 额度与用量"
+		case .opencode: "OpenCode 2"
 		case .codex, .none: "Codex 额度与用量"
 		}
 	}
@@ -30,6 +31,7 @@ struct QuotaUsageView: View {
 		case .grok: "跟踪 credits 周期、Token 趋势、上报费用和 xAI 参考价"
 		case .dsh: "跟踪本机 Session、Token 趋势与模型 API 公价估算"
 		case .agy: "跟踪多配额池双窗状态、消耗节奏、Token 趋势与 API 参考价"
+		case .opencode: ""
 		case .codex, .none: "跟踪当前账号额度、Token 趋势、API 折算成本和参考价格"
 		}
 	}
@@ -443,7 +445,7 @@ private struct QuotaContentView: View {
 		switch provider {
 		case .cursor: "额度窗口"
 		case .grok: "额度窗口"
-		case .dsh: "额度不可用"
+		case .dsh, .opencode: "额度不可用"
 		case .agy: "多池额度状态"
 		case .codex: "当前账号额度"
 		}
@@ -520,6 +522,7 @@ private struct UsageContentView: View {
 		switch provider {
 		case .cursor: "文档价目估算 \(costText(value))"
 		case .grok: "xAI 参考价估算 \(costText(value))"
+		case .opencode: "—"
 		case .dsh, .agy: "模型 API 公价估算 \(costText(value))"
 		case .codex: "API 折算成本 \(costText(value))"
 		}
@@ -910,6 +913,7 @@ private struct PricingCatalogView: View {
 
 	private var referencePriceTitle: String {
 		switch catalogProvider {
+		case .opencode: return "OpenCode 2"
 		case .dsh: return "DSH 模型 API 参考价 · \(response.currency) / 100 万 Token"
 		case .cursor:
 			return "Cursor 模型参考价 · \(response.currency) / 100 万 Token"
@@ -924,6 +928,7 @@ private struct PricingCatalogView: View {
 
 	private var referencePriceNotice: String {
 		switch catalogProvider {
+		case .opencode: return ""
 		case .dsh: return AppLocalizationRegistry.shared.current.text("dsh.pricing.reference-notice")
 		case .cursor:
 			return "来自 Cursor 官方 Models & Pricing。实际费用优先使用 Dashboard 上报值；Grok 4.6 在 2026-08-12 至 2026-08-19 的限时折扣仅用于对应时间内的费用估算。"
@@ -942,6 +947,7 @@ private struct PricingCatalogView: View {
 		case .grok: "xAI 官方价格"
 		case .dsh: "DeepSeek 官方价格"
 		case .agy: "Antigravity 参考价格"
+		case .opencode: "OpenCode 2"
 		case .codex: "OpenAI 官方价格"
 		}
 	}

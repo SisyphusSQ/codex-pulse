@@ -212,6 +212,9 @@ public struct DashboardSummaryPresentation: Equatable, Sendable {
         }
 
         public func usageCoverageNote(localization: AppLocalization) -> String? {
+            if provider == .opencode {
+                return localization.textValue(coverage == .partial ? "OpenCodePartialUnpriced" : "OpenCodeUnpriced")
+            }
             guard provider == .dsh else { return nil }
             if let missingUsageRequestCount, missingUsageRequestCount > 0 {
                 return localization.quantity("dsh.missing_usage", count: missingUsageRequestCount)
@@ -226,7 +229,9 @@ public struct DashboardSummaryPresentation: Equatable, Sendable {
         }
 
         public func costDetails(localization: AppLocalization) -> CostDetails {
-            var estimatedText = Self.costText(estimatedCost, localization: localization)
+            var estimatedText = provider == .opencode
+                ? localization.textValue("OpenCodeUnpricedLabel")
+                : Self.costText(estimatedCost, localization: localization)
             if costState == .partial, estimatedCost.isKnown {
                 estimatedText = localization.format(
                     "dashboard.cost.partial_estimate",
@@ -358,15 +363,19 @@ public struct DashboardSummaryPresentation: Equatable, Sendable {
         case .unavailable: "unavailable"
         }
 
+        let omitUnknownDays = provider == .opencode && state == .partial
         var total: Int64 = 0
         var totalIsKnown = true
-        let points: [TokenActivityDayInput] = response.activity.map { point in
+        let points: [TokenActivityDayInput] = response.activity.compactMap { point in
             let metric: Codexpulse_Core_V1_NumericValue
             if let provider {
                 metric = point.shares.first(where: { $0.provider == provider.rawValue })?.totalTokens
                     ?? Codexpulse_Core_V1_NumericValue()
             } else {
                 metric = point.totalTokens
+            }
+            if omitUnknownDays && !metric.hasValue {
+                return nil
             }
             if metric.hasValue && metric.value >= 0 {
                 let addition = total.addingReportingOverflow(metric.value)
@@ -381,7 +390,7 @@ public struct DashboardSummaryPresentation: Equatable, Sendable {
             return TokenActivityDayInput(key: point.key, tokens: metric)
         }
         var expectedTotal: Codexpulse_Core_V1_NumericValue?
-        if totalIsKnown {
+        if totalIsKnown && (!omitUnknownDays || !points.isEmpty) {
             var numeric = Codexpulse_Core_V1_NumericValue()
             numeric.value = total
             numeric.unit = "tokens"

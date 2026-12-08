@@ -8,11 +8,13 @@ import (
 )
 
 const (
-	Codex  = "codex"
-	Cursor = "cursor"
-	Grok   = "grok"
-	DSH    = "dsh"
-	AGY    = "agy"
+	Codex         = "codex"
+	Cursor        = "cursor"
+	Grok          = "grok"
+	DSH           = "dsh"
+	AGY           = "agy"
+	OpenCode      = "opencode"
+	OpenCodeLocal = "opencode_local"
 )
 
 var ErrInvalidProvider = errors.New("agent provider is invalid")
@@ -29,7 +31,7 @@ type Descriptor struct {
 
 var descriptors = [...]Descriptor{
 	{ID: Codex}, {ID: Cursor, CanRefreshQuota: true}, {ID: Grok, CanRefreshQuota: true},
-	{ID: DSH}, {ID: AGY, CanRefreshQuota: true},
+	{ID: DSH}, {ID: AGY, CanRefreshQuota: true}, {ID: OpenCode},
 }
 
 // IDs returns the stable provider order used by discovery and global refresh.

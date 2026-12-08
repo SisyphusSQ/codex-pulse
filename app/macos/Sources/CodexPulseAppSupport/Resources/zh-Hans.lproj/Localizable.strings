@@ -519,3 +519,10 @@
 "dsh.overview.no-estimate" = "缺少模型价格或请求计价信息";
 "dsh.overview.no-recorded-total" = "暂无可确认的 Token 数";
 "dsh.overview.usage-unavailable" = "用量暂时不可用";
+
+"OpenCodeDatabasePathLabel" = "OpenCode 2 数据库路径";
+"OpenCodeDatabasePathHint" = "每行一个绝对路径。留空时使用自动发现。";
+"OpenCodeUnpriced" = "OpenCode 2 用量未计价。";
+"OpenCodePartialUnpriced" = "仅展示已采集用量 · OpenCode 2 未计价。";
+"DashboardAllClientSubtitle" = "查看各客户端已记录的 Token、已计价成本和可用额度";
+"OpenCodeUnpricedLabel" = "未计价";

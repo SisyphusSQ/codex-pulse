@@ -77,14 +77,15 @@ func TestOrchestratorReturnsStableProviderOrderAndPartialResults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Refresh() error = %v", err)
 	}
-	if receipt.Trigger != TriggerManual || len(receipt.Providers) != 5 {
+	if receipt.Trigger != TriggerManual || len(receipt.Providers) != 6 {
 		t.Fatalf("receipt = %#v", receipt)
 	}
 	if receipt.Providers[0].Provider != agentprovider.Codex ||
 		receipt.Providers[1].Provider != agentprovider.Cursor ||
 		receipt.Providers[2].Provider != agentprovider.Grok ||
 		receipt.Providers[3].Provider != agentprovider.DSH ||
-		receipt.Providers[4].Provider != agentprovider.AGY {
+		receipt.Providers[4].Provider != agentprovider.AGY ||
+		receipt.Providers[5].Provider != agentprovider.OpenCode {
 		t.Fatalf("provider order = %#v", receipt.Providers)
 	}
 	if receipt.Providers[0].Status != StatusFailed ||
@@ -423,7 +424,7 @@ func TestOrchestratorSkipsDisabledProviderWithoutCallingAdapter(t *testing.T) {
 	if grok.calls.Load() != 1 || codex.calls.Load() != 1 {
 		t.Fatalf("sibling adapter calls cursor=%d grok=%d codex=%d", cursor.calls.Load(), grok.calls.Load(), codex.calls.Load())
 	}
-	if len(receipt.Providers) != 5 ||
+	if len(receipt.Providers) != 6 ||
 		receipt.Providers[1].Provider != agentprovider.Cursor ||
 		receipt.Providers[1].Status != StatusSkippedDisabled ||
 		receipt.Providers[4].Provider != agentprovider.AGY ||
