@@ -403,9 +403,6 @@ func (r *Runtime) cycle(ctx context.Context, cfg credentialSettings) (again bool
 	if err != nil {
 		return false, err
 	}
-	for _, err := range sourceErrors {
-		deferred = err
-	}
 	unavailableProviders := map[string]bool{}
 	missing := false
 	retryRequired := false
@@ -451,12 +448,16 @@ func (r *Runtime) cycle(ctx context.Context, cfg credentialSettings) (again bool
 	openCodeUnsupported := false
 	if !caps.OpenCodeSummary {
 		if capsErr == nil && (hasPaidCredits || hasAGYAccountUsage) {
+			delete(sourceErrors, reportingv1.OpenCodeProvider)
 			openCodeStatus, err := r.source.Status(ctx, reportingv1.OpenCodeProvider, cfg.HistoryStartAtMS)
 			openCodeUnsupported = err == nil && openCodeStatus.CollectedAtMS != nil && openCodeStatus.Status != "disabled"
 		}
 		sessionProviders = slices.DeleteFunc(slices.Clone(providers), func(provider string) bool {
 			return provider == reportingv1.OpenCodeProvider
 		})
+	}
+	for _, err := range sourceErrors {
+		deferred = err
 	}
 	providers = slices.DeleteFunc(slices.Clone(providers), func(provider string) bool {
 		return provider == reportingv1.OpenCodeProvider
