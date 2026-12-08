@@ -26,7 +26,7 @@ func TestReadOpenCodeWALUsesFiveBucketsAndForkBoundary(t *testing.T) {
 		  ('compact_session','2.4.5',NULL,NULL,30,0,0,0,0);
 		INSERT INTO session_message VALUES
 		  ('assistant','parent','assistant',1,100,110,'{"time":{"created":100,"completed":110},"model":{"providerID":"cloud","id":"test"},"tokens":{"input":100,"output":40,"reasoning":5,"cache":{"read":20,"write":10}}}'),
-		  ('zero','child','assistant',2,200,210,'{"time":{"created":200,"completed":210},"tokens":{"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}}'),
+		  ('zero','child','assistant',2,200,210,'{"time":{"created":200,"completed":210},"model":{"providerID":"test","id":"file:/private/example"},"tokens":{"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}}'),
 		  ('fork_1','child','assistant',1,100,110,'{"time":{"created":100,"completed":110},"tokens":{"input":100,"output":40,"reasoning":5,"cache":{"read":20,"write":10}}}'),
 		  ('before_own','before_child','assistant',1,250,260,'{"time":{"created":250,"completed":260},"tokens":{"input":1,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}}'),
 		  ('compact','compact_session','compaction',1,500,510,'{"time":{"created":500},"tokens":{"input":14,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}}'),
@@ -49,6 +49,9 @@ func TestReadOpenCodeWALUsesFiveBucketsAndForkBoundary(t *testing.T) {
 		case opaqueID("zero"):
 			if !fact.Known || fact.TotalTokens() != 0 {
 				t.Fatalf("recorded zero became unknown: %#v", fact)
+			}
+			if fact.ModelID != "" || fact.ModelProvider != "" {
+				t.Fatalf("model path reached the persisted fact: %#v", fact)
 			}
 		case opaqueID("failed"):
 			if fact.Known {

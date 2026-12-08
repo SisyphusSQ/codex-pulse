@@ -49,12 +49,19 @@ func TestOpenCodeExportRetainsPartialSourceAndConfirmDeletes(t *testing.T) {
 		t.Fatal("range boundary changed contribution identity")
 	}
 
+	fact.SourceID = first.ID
+	fact.ModelID = "file:/private/example"
+	write(first, []OpenCodeUsage{fact}, true)
 	first.State = "unavailable"
 	write(first, nil, false)
 	write(second, nil, true)
 	page = read(false, 1)
 	if page.Sessions[0].Complete || len(page.Sessions[0].Contributions) != 1 {
 		t.Fatal("partial scan erased last-good contribution")
+	}
+	retained := page.Sessions[0].Contributions[0]
+	if retained.Model != nil || retained.TotalTokens == nil || *retained.TotalTokens != 175 {
+		t.Fatalf("cached label was not redacted without changing usage: %#v", retained)
 	}
 	cursor := page.Next
 	first.State = "complete"

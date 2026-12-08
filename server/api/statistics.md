@@ -11,7 +11,7 @@
 | `start_at_ms/end_at_ms` | UTC 毫秒的 `[start,end)`；必须成对，不能与日期参数混用；非负且最多 3660 日 |
 | `start_date/end_date_exclusive` | `YYYY-MM-DD`，指定时区中的自然日，末日不包含；默认最近 30 个自然日，包括今天 |
 | `time_zone` | UTC 或 IANA，默认 Asia/Shanghai；嵌入 tzdata，拒绝依赖部署主机的 Local |
-| `provider` | codex/cursor/grok/dsh/agy；省略代表已知 Provider 合计 |
+| `provider` | codex/cursor/grok/dsh/agy/opencode；省略代表已知 Provider 合计。OpenCode 仅出现在汇总查询和采集状态中 |
 | `client_id` | 采集客户端 UUID；使用该来源自己的实际快照，跨账期沿用接收层仲裁；不把其他来源扩充的中心事实算给该机器 |
 | `project_id` | 中心项目关联组的 64 位十六进制 ID；设备筛选同时按本设备项目身份匹配 |
 | `model` | 精确模型名；`unknown` 表示无模型归因。工具/技能计数已停用 |

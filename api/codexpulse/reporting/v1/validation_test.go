@@ -32,6 +32,29 @@ func TestStableContributionIdentitySeparatesRepeatedEventsAndIgnoresPriceMetadat
 	}
 }
 
+func TestOpenCodeModelRejectsPathsButKeepsModelRoutes(t *testing.T) {
+	batch := validBatch()
+	snapshot := &batch.Sessions[0]
+	snapshot.Provider, snapshot.SourceKind = OpenCodeProvider, OpenCodeSource
+	snapshot.SessionKind, snapshot.ProjectID = "session", "unknown"
+	fact := &snapshot.Contributions[0]
+	fact.CachedTokens, fact.CacheWriteTokens = new(int64(0)), new(int64(0))
+	fact.OutputTokens, fact.ReasoningTokens = new(int64(0)), new(int64(0))
+	fact.Model = new("provider / namespace/model:tag")
+	if err := batch.Validate(); err != nil {
+		t.Fatalf("model route rejected: %v", err)
+	}
+	for _, label := range []string{
+		"/private/example", "provider / /private/example", "provider / file:/private/example",
+		"provider / C:/private/example", `provider / \\machine\share\model`, "provider / https://localhost/model",
+	} {
+		fact.Model = new(label)
+		if err := batch.Validate(); !errors.Is(err, ErrInvalid) {
+			t.Errorf("OpenCode model %q accepted: %v", label, err)
+		}
+	}
+}
+
 func TestProtocolPreservesUnknownZeroAndLargeInteger(t *testing.T) {
 	batch := validBatch()
 	batch.Sessions[0].Contributions[0].TotalTokens = new(int64(9007199254740993))

@@ -8,6 +8,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
+	reportingv1 "github.com/SisyphusSQ/codex-pulse/api/codexpulse/reporting/v1"
 	storeschema "github.com/SisyphusSQ/codex-pulse/internal/store/schema"
 )
 
@@ -59,6 +60,9 @@ func (usage OpenCodeUsage) ReportingModel() string {
 		return ""
 	}
 	name := usage.ModelProvider + " / " + usage.ModelID
+	if reportingv1.OpenCodeModelContainsPath(name) {
+		return ""
+	}
 	if len(name) > 128 {
 		digest := sha256.Sum256([]byte(name))
 		return name[:63] + "-" + hex.EncodeToString(digest[:])

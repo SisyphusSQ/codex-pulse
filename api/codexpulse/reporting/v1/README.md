@@ -139,4 +139,4 @@ TOO-769 调整：容量算法和结果仅在中心，Core 不增加预测 RPC。
 
 ## OpenCode 2 汇总
 
-`opencode / opencode_local` 使用既有 Session 和 Contribution。后台 Session 使用脱敏标识及空标题，`project_id` 为 `unknown`。输入包含缓存读写，输出包含推理，总量为输入加输出。已知 Token 的价格字段保留空值和 `unpriced`。未确认计数保留 NULL。该来源只提供用量和设备采集状态，中心继续按来源修订与 canonical 仲裁发布。采集端读取 `GET /api/v1/sync` 的 `opencode_summary_v1` 后发送此来源。
+`opencode / opencode_local` 使用既有 Session 和 Contribution。后台 Session 使用脱敏标识及空标题，`project_id` 为 `unknown`。模型可使用 `provider / namespace/model`；发现文件路径或 URL 时，采集端保留用量并将模型归为未知，中心拒绝携带这种模型值的批次。输入包含缓存读写，输出包含推理，总量为输入加输出。已知 Token 的价格字段保留空值和 `unpriced`。未确认计数保留 NULL。该来源只提供用量和设备采集状态，中心继续按来源修订与 canonical 仲裁发布。采集端读取 `GET /api/v1/sync` 的 `opencode_summary_v1` 后发送此来源。

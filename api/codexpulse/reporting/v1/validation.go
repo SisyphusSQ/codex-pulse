@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -13,6 +14,7 @@ import (
 
 var ErrVersion = errors.New("unsupported reporting version")
 var ErrInvalid = errors.New("invalid reporting facts")
+var openCodeModelPath = regexp.MustCompile(`(?i)^(?:/|~/|[a-z]:/|file:/)|\\|://`)
 
 func provider(value string) bool {
 	return ValidProvider(value)
@@ -282,7 +284,8 @@ func InvocationID(provider, session string, i Invocation, ordinal int64) string 
 
 func validOpenCodeContribution(c Contribution) bool {
 	if c.CostStatus != "unpriced" || c.PricingMode != "" || c.PricingVersion != nil ||
-		c.Rates != nil || c.CostMicroUSD != nil || c.ReportedChargeMicroUSD != nil {
+		c.Rates != nil || c.CostMicroUSD != nil || c.ReportedChargeMicroUSD != nil ||
+		(c.Model != nil && OpenCodeModelContainsPath(*c.Model)) {
 		return false
 	}
 	if c.TotalTokens == nil {
@@ -296,4 +299,14 @@ func validOpenCodeContribution(c Contribution) bool {
 	return *c.InputTokens <= *c.TotalTokens && *c.OutputTokens == *c.TotalTokens-*c.InputTokens &&
 		*c.CachedTokens <= *c.InputTokens && *c.CacheWriteTokens <= *c.InputTokens-*c.CachedTokens &&
 		*c.ReasoningTokens <= *c.OutputTokens
+}
+
+// OpenCodeModelContainsPath checks a model label or a joined route and model.
+func OpenCodeModelContainsPath(value string) bool {
+	for label := range strings.SplitSeq(value, " / ") {
+		if openCodeModelPath.MatchString(strings.TrimSpace(label)) {
+			return true
+		}
+	}
+	return false
 }

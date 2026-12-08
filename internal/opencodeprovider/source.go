@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"regexp"
 
+	reportingv1 "github.com/SisyphusSQ/codex-pulse/api/codexpulse/reporting/v1"
 	"github.com/SisyphusSQ/codex-pulse/internal/platformfs"
 	basequery "github.com/SisyphusSQ/codex-pulse/internal/query"
 	"github.com/SisyphusSQ/codex-pulse/internal/store"
@@ -17,7 +18,6 @@ var (
 	errUnsupportedSchema = errors.New("unsupported opencode database schema")
 	identityPattern      = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$`)
 	modelPattern         = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:/+@-]{0,127}$`)
-	drivePathPattern     = regexp.MustCompile(`^[a-zA-Z]:/`)
 )
 
 type session struct {
@@ -179,7 +179,7 @@ func readSessions(ctx context.Context, tx *sql.Tx) (map[string]*session, error) 
 }
 
 func validModelLabel(value string) bool {
-	return modelPattern.MatchString(value) && !drivePathPattern.MatchString(value)
+	return modelPattern.MatchString(value) && !reportingv1.OpenCodeModelContainsPath(value)
 }
 
 func nativeVersion(version string) bool {
