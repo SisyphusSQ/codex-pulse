@@ -1,5 +1,14 @@
 ## Unreleased
 
+## v0.21.0 - 2026-12-08
+
+#### feature:
+1. [TOO-771] 在 macOS 和中心现有汇总中加入 OpenCode 2 的来源、日趋势、模型和活动用量。按原生 SQLite 五桶读数采集，部分覆盖保持可见，费用标为未计价。
+2. [TOO-771] 通过 Reporting v1 增量发布 OpenCode 用量，支持中断续传、确认删除及跨设备事实去重。中心概览和用量保留来源、日期、时区及设备的筛选范围。
+
+#### note:
+1. [TOO-771] 本机 SQLite 升至 v44，偏好升至 v7。中心 schema 保持 v13，本版无新增 DDL。先更新中心，再更新 macOS App 与内嵌 Helper。Windows 专属余项和英文 Web 延期。
+
 ## v0.20.0 - 2026-12-07
 
 #### feature:
