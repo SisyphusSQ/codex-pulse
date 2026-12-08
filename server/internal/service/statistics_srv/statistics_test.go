@@ -477,6 +477,7 @@ func TestOpenCodeSummaryDeduplicatesCollectorsWithoutExposingCarriers(t *testing
 	}}
 	fixStatisticsIDs(&value)
 	centerfixture.SendSnapshot(t, reporting, clients[0], value)
+	value.Contributions[0].Model = new("route / other-model")
 	centerfixture.SendSnapshot(t, reporting, clients[1], value)
 	value.SessionID = "independent-session"
 	fixStatisticsIDs(&value)
@@ -493,6 +494,9 @@ func TestOpenCodeSummaryDeduplicatesCollectorsWithoutExposingCarriers(t *testing
 	decimal(t, summary.Totals.OutputTokens, "90")
 	if summary.Totals.CostMicroUSD != nil || summary.Totals.Sessions != 0 || len(summary.TopSessions) != 0 {
 		t.Fatalf("carrier escaped summary or acquired a price: %#v", summary)
+	}
+	if summary.Coverage.ConflictedSessions != 1 {
+		t.Fatalf("OpenCode coverage lost the cross-device conflict: %#v", summary.Coverage)
 	}
 	query.ClientID = clients[0].ID
 	own, err := stats.Summary(ctx, admin, query)

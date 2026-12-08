@@ -42,6 +42,7 @@ type statisticsRead struct {
 	total                                                             *statisticsAggregate
 	providers, models, days, sessions, hours, projectGroups, timeline map[string]*statisticsAggregate
 	providerSeen                                                      map[string]bool
+	openCodeCoverage                                                  map[string]struct{}
 	collected                                                         *int64
 	modelDays                                                         map[string]*statisticsAggregate
 	modelTotals                                                       map[string]*statisticsAggregate
@@ -330,6 +331,13 @@ func (o *statisticsRead) usage(row reporting_do.Usage) {
 	if at < o.q.StartAtMS || at >= o.q.EndAtMS {
 		return
 	}
+	if m.Provider == reportingv1.OpenCodeProvider && (!m.Complete || m.Conflict) {
+		// 汇总需要质量计数，但后台载体不进入产品的会话数量。
+		if o.openCodeCoverage == nil {
+			o.openCodeCoverage = make(map[string]struct{})
+		}
+		o.openCodeCoverage[row.SessionKey] = struct{}{}
+	}
 	o.providerSeen[m.Provider] = true
 	if o.dayKey == "" || at < o.dayStart || at >= o.dayEnd {
 		start := statisticsDay(at, o.q.Location)
@@ -416,7 +424,7 @@ func (o *statisticsRead) coverage(now time.Time) statistics_vo.StatisticsCoverag
 			c.Stale = true
 		}
 	}
-	for key := range o.total.sessions {
+	countCoverage := func(key string) {
 		m := o.metadata[key]
 		if !m.Complete {
 			c.PartialSessions++
@@ -424,6 +432,12 @@ func (o *statisticsRead) coverage(now time.Time) statistics_vo.StatisticsCoverag
 		if m.Conflict {
 			c.ConflictedSessions++
 		}
+	}
+	for key := range o.total.sessions {
+		countCoverage(key)
+	}
+	for key := range o.openCodeCoverage {
+		countCoverage(key)
 	}
 	if c.KnownProviders > 0 {
 		c.State = "known"
