@@ -66,11 +66,16 @@ func (e *Exporter) source(ctx context.Context, provider string, start int64) (st
 	}
 	s := store.ReportingSource{StartAtMS: start, Partition: partition, HomeID: e.state.HomeID("provider", provider, partition)}
 	if provider == reportingv1.OpenCodeProvider {
-		ids, visible := opencodeprovider.ReportingLocations(prefs.OpenCodeDatabasePaths)
+		prior, err := e.repository.OpenCodeSources(ctx)
+		if err != nil {
+			return s, err
+		}
+		ids, visible, incomplete := opencodeprovider.ReportingLocations(prefs.OpenCodeDatabasePaths, prior)
 		if !visible {
 			return s, store.ErrReportingSource
 		}
 		s.OpenCodeSourceIDs = ids
+		s.OpenCodeIncomplete = incomplete
 		s.Partition = reportingv1.Key(ids...)
 		s.HomeID = e.state.HomeID("provider", provider, s.Partition)
 	}
@@ -111,6 +116,12 @@ func (e *Exporter) Page(ctx context.Context, provider, after string, start int64
 	if err != nil || later.HomeID != before.HomeID {
 		return ExportPage{}, store.ErrReportingSource
 	}
+	if later.OpenCodeIncomplete {
+		page.Authority = false
+		for i := range page.Sessions {
+			page.Sessions[i].Complete = false
+		}
+	}
 	return ExportPage{Sessions: page.Sessions, Next: page.Next, Authority: page.Authority}, nil
 }
 
@@ -135,6 +146,9 @@ func (e *Exporter) Status(ctx context.Context, provider string, start int64) (re
 	}
 	if err != nil || source.HomeID != later.HomeID {
 		return reportingv1.DeviceStatus{Provider: provider, Status: "source_unavailable"}, nil
+	}
+	if later.OpenCodeIncomplete && status.Status == "ready" {
+		status.Status = "partial"
 	}
 	return status, nil
 }

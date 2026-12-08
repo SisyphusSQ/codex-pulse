@@ -26,6 +26,7 @@ type ReportingPage struct {
 }
 type ReportingSource struct {
 	OpenCodeSourceIDs                 []string
+	OpenCodeIncomplete                bool
 	HomeID, Path, DeviceID, Partition string
 	Inode                             int64
 	StartAtMS                         int64

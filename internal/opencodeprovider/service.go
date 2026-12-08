@@ -27,22 +27,25 @@ func New(repository *store.Repository, preferences providercontrol.PreferencesRe
 	return &Service{repository: repository, preferences: preferences}
 }
 
-// ReportingLocations returns safe partition IDs and whether all required files
-// are currently visible. A missing default is optional when explicit paths exist.
-func ReportingLocations(configured []string) ([]string, bool) {
+// ReportingLocations keeps previously collected databases in the reporting scope
+// while they are unavailable. Freshness gates authoritative export separately.
+func ReportingLocations(configured []string, prior []store.OpenCodeSource) (ids []string, visible, incomplete bool) {
 	paths := locations(configured)
-	ids := make([]string, 0, len(paths))
-	visible := false
+	ids = make([]string, 0, len(paths))
 	for _, location := range paths {
-		if location.info != nil {
-			visible = true
+		index := slices.IndexFunc(prior, func(source store.OpenCodeSource) bool { return source.ID == location.id })
+		collected := index >= 0 && prior[index].LastSuccessAtMS > 0
+		signature, available := platformfs.SQLiteWALSignature(location.path)
+		if !available && !collected && !slices.Contains(configured, location.path) {
+			continue
 		}
-		if location.info != nil || slices.Contains(configured, location.path) {
-			ids = append(ids, location.id)
-		}
+		ids = append(ids, location.id)
+		visible = visible || available
+		fresh := available && collected && signature == prior[index].Signature
+		incomplete = incomplete || !fresh
 	}
 	slices.Sort(ids)
-	return ids, visible
+	return ids, visible, incomplete
 }
 
 type databaseLocation struct {

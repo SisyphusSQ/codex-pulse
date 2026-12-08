@@ -19,7 +19,7 @@ func exportReportingOpenCode(db *gorm.DB, source ReportingSource, after string, 
 	if len(sources) == 0 {
 		return ErrReportingSource
 	}
-	page.Authority = len(sources) == len(source.OpenCodeSourceIDs) &&
+	page.Authority = !source.OpenCodeIncomplete && len(sources) == len(source.OpenCodeSourceIDs) &&
 		!slices.ContainsFunc(sources, func(s OpenCodeSource) bool { return s.State != "complete" })
 	var collected int64
 	var generationParts []string
@@ -95,7 +95,7 @@ func (r *Repository) reportingOpenCodeStatus(ctx context.Context, source Reporti
 			return err
 		}
 		status.Status = "ready"
-		if len(sources) != len(source.OpenCodeSourceIDs) {
+		if source.OpenCodeIncomplete || len(sources) != len(source.OpenCodeSourceIDs) {
 			status.Status = "partial"
 		}
 		for _, entry := range sources {
