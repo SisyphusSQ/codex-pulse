@@ -43,4 +43,8 @@ SQMC05 macOS 和 SQDT02 Windows 使用同一 SHA-256 的 90,093 Token 白名单�
 
 在 SQMC04 环回隔离 SeekDB 1.4.1.0，当前 Server 从空库初始化并通过 `db check`，读回 schema v13。SQMC05、SQDT02 的当前 Helper 用同一白名单代次分别上报。Windows 首次等待发布时，探针在第二组事实确认前超时，设备视图先读到 16,016 Token。用原运行目录及原配对恢复后，Windows 待发清零。认证 API 读回两个设备及全局均为 90,093 Token，五桶、日期及模型小计与独立 SQL 一致，费用为 NULL，两设备的 OpenCode 覆盖状态均为 `partial`。每设备在隔离库有两条 `opencode_local` 来源会话。验证结束后关闭隔离实例。
 
+同代次在 SQMC05 开发版 App 与 mode `0700` 私有 runtime 复验。App 和 Helper 的环境、Helper 的 socket、数据库与偏好参数、已保存 Codex Home 的 canonical path、卷 UUID 和 inode 均一致。实际汇总切换当天、近 7 天和近 30 天后回到近 7 天，趋势显示 `Asia/Shanghai` 的 12 月 2 日至 12 月 8 日，混合汇总中的 OpenCode 仍为 9.01 万、两个模型、未计价。停用后保存、正常退出并重启，OpenCode 仍停用，旧来源继续可用；重新启用、重启并读回 `auto` 后，汇总恢复相同用量与模型。
+
+在同一代次覆核活动图时，macOS 的 OpenCode 筛选曾因其他日期的未知占位把已记录活动小计显示为 `--`。修复后，中英文浅色界面均显示约 90,093 Token 的年度小计和 1 个活跃日，并保留部分覆盖提示及未知日期。Swift 回归覆盖已知日与未知日并存，以及整段未知时不写成零。WinUI、中心 Web 实际渲染和深色矩阵仍待验收。
+
 聚焦 fixture 覆盖五桶、WAL、fork 边界、压缩、同 ID 修订、已知零／缺失、同机副本、源部分故障、确认删除、历史裁剪、旧中心队列续传、多机相同事实与独立等值会话。Go 和 Swift 客户端的受影响测试、中心服务聚焦测试、架构、Go 与 Swift 协议生成一致性均已检查。完整 UI 状态矩阵仍待验收。提交收尾沿用开发验证。

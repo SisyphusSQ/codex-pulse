@@ -2478,6 +2478,29 @@ private func testDashboardSummaryPresentationPreservesCoverageAndDisplayRange() 
         "summary activity must preserve the independent 365-day range and fill known-zero days"
     )
 
+    var partialOpenCode = response
+    partialOpenCode.activityProviderCoverage[0].provider = "opencode"
+    partialOpenCode.activityProviderCoverage[0].coverageState = "partial"
+    partialOpenCode.activity[0].shares[0].provider = "opencode"
+    var unknownDay = activityPoint
+    unknownDay.key = "2026-03-04"
+    unknownDay.shares[0].provider = "opencode"
+    unknownDay.shares[0].totalTokens.clearValue()
+    partialOpenCode.activity.insert(unknownDay, at: 0)
+    let openCodeActivity = DashboardSummaryPresentation(partialOpenCode).tokenActivity(provider: .opencode)
+    try expect(
+        openCodeActivity.availability == .partial
+            && openCodeActivity.totalTokens == 42
+            && openCodeActivity.days.first(where: { $0.dateKey == "2026-03-04" })?.tokens == nil
+            && openCodeActivity.days.last?.tokens == 42,
+        "an unknown OpenCode day must not suppress the observed activity subtotal or become zero"
+    )
+    partialOpenCode.activity = [unknownDay]
+    try expect(
+        DashboardSummaryPresentation(partialOpenCode).tokenActivity(provider: .opencode).totalTokens == nil,
+        "an entirely unknown OpenCode activity range must not report zero"
+    )
+
     var malformed = response
     malformed.meta = completeMeta()
     malformed.coverage.tokenState = "complete"

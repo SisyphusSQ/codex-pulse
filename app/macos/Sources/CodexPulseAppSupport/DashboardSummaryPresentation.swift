@@ -363,15 +363,19 @@ public struct DashboardSummaryPresentation: Equatable, Sendable {
         case .unavailable: "unavailable"
         }
 
+        let omitUnknownDays = provider == .opencode && state == .partial
         var total: Int64 = 0
         var totalIsKnown = true
-        let points: [TokenActivityDayInput] = response.activity.map { point in
+        let points: [TokenActivityDayInput] = response.activity.compactMap { point in
             let metric: Codexpulse_Core_V1_NumericValue
             if let provider {
                 metric = point.shares.first(where: { $0.provider == provider.rawValue })?.totalTokens
                     ?? Codexpulse_Core_V1_NumericValue()
             } else {
                 metric = point.totalTokens
+            }
+            if omitUnknownDays && !metric.hasValue {
+                return nil
             }
             if metric.hasValue && metric.value >= 0 {
                 let addition = total.addingReportingOverflow(metric.value)
@@ -386,7 +390,7 @@ public struct DashboardSummaryPresentation: Equatable, Sendable {
             return TokenActivityDayInput(key: point.key, tokens: metric)
         }
         var expectedTotal: Codexpulse_Core_V1_NumericValue?
-        if totalIsKnown {
+        if totalIsKnown && (!omitUnknownDays || !points.isEmpty) {
             var numeric = Codexpulse_Core_V1_NumericValue()
             numeric.value = total
             numeric.unit = "tokens"
