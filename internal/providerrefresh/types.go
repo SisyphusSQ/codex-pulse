@@ -36,6 +36,7 @@ const (
 	ComponentDSHLocal          = "local_logs"
 	ComponentAGYLocal          = "local_trajectories"
 	ComponentAGYQuota          = "online_quota"
+	ComponentOpenCodeLocal     = "local_database"
 
 	ReasonNotDue        = "not_due"
 	ReasonNoCredentials = "no_credentials"
@@ -188,11 +189,12 @@ func DisabledProvider(provider string, components ...string) ProviderResult {
 }
 
 var providerComponents = map[string][]string{
-	agentprovider.Codex:  {ComponentCodexLocal, ComponentCodexQuota, ComponentCodexResetCredits},
-	agentprovider.Cursor: {ComponentCursorLocal, ComponentCursorDashboard, ComponentCursorGrokBot},
-	agentprovider.Grok:   {ComponentGrokLocal, ComponentGrokBilling},
-	agentprovider.DSH:    {ComponentDSHLocal},
-	agentprovider.AGY:    {ComponentAGYLocal, ComponentAGYQuota},
+	agentprovider.Codex:    {ComponentCodexLocal, ComponentCodexQuota, ComponentCodexResetCredits},
+	agentprovider.Cursor:   {ComponentCursorLocal, ComponentCursorDashboard, ComponentCursorGrokBot},
+	agentprovider.Grok:     {ComponentGrokLocal, ComponentGrokBilling},
+	agentprovider.DSH:      {ComponentDSHLocal},
+	agentprovider.AGY:      {ComponentAGYLocal, ComponentAGYQuota},
+	agentprovider.OpenCode: {ComponentOpenCodeLocal},
 }
 
 func ComponentsFor(provider string) []string {

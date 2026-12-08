@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -28,6 +29,11 @@ type UsageQuery interface {
 
 type QuotaQuery interface {
 	QuotaCurrent(context.Context, agentprovider.Scope, int64) (runtimeinfo.QuotaCurrentResponse, error)
+}
+
+type OpenCodeUsageQuery interface {
+	UsageQuery
+	HasHistory(context.Context) bool
 }
 
 type usageCacheKey struct {
@@ -71,6 +77,7 @@ type cachedQuota struct {
 
 type Service struct {
 	usage     UsageQuery
+	openCode  OpenCodeUsageQuery
 	quota     QuotaQuery
 	now       func() time.Time
 	providers providercontrol.StateReader
@@ -98,6 +105,10 @@ func New(usage UsageQuery, quota QuotaQuery, now func() time.Time) (*Service, er
 		usageInFlight: make(map[usageFlightKey]*usageFlightCall),
 		quotaCache:    make(map[string]cachedQuota),
 	}, nil
+}
+
+func (service *Service) BindOpenCode(usage OpenCodeUsageQuery) {
+	service.openCode = usage
 }
 
 func (service *Service) BindStates(reader providercontrol.StateReader) {
@@ -172,6 +183,12 @@ func (service *Service) DashboardSummary(ctx context.Context, request Request) (
 	if service.providers != nil {
 		providers = append([]string(nil), service.providers.EnabledProviders()...)
 		controlGen = service.providers.Generation()
+		if service.openCode != nil && !slices.Contains(providers, agentprovider.OpenCode) {
+			state, err := service.providers.ProviderState(agentprovider.OpenCode)
+			if err == nil && state.Effective == providercontrol.EffectiveUnavailable && service.openCode.HasHistory(ctx) {
+				providers = append(providers, agentprovider.OpenCode)
+			}
+		}
 	}
 	usageGen, quotaGen := service.generations()
 	if len(providers) == 0 {
@@ -206,9 +223,11 @@ func (service *Service) DashboardSummary(ctx context.Context, request Request) (
 				usageGen,
 				controlGen,
 			)
-			fetched[index].quota, fetched[index].quotaErr = service.loadQuota(
-				ctx, provider, evaluatedAt, quotaGen, controlGen,
-			)
+			if provider != agentprovider.OpenCode {
+				fetched[index].quota, fetched[index].quotaErr = service.loadQuota(
+					ctx, provider, evaluatedAt, quotaGen, controlGen,
+				)
+			}
 		}(index, provider)
 	}
 	wait.Wait()
@@ -313,7 +332,11 @@ func (service *Service) loadUsage(
 
 		go func() {
 			defer cancel()
-			response, err := service.usage.UsageCost(flightCtx, request)
+			reader := service.usage
+			if request.Provider.Provider == agentprovider.OpenCode && service.openCode != nil {
+				reader = service.openCode
+			}
+			response, err := reader.UsageCost(flightCtx, request)
 			if err == nil {
 				err = validateUsageResponse(provider, expectedRange, response)
 			}
@@ -538,7 +561,9 @@ func assembleSummary(
 	quotas := make([]QuotaCard, 0, len(fetched))
 	for _, item := range fetched {
 		slices = append(slices, mapProviderSlice(item))
-		quotas = append(quotas, mapQuotaCard(item))
+		if item.provider != agentprovider.OpenCode {
+			quotas = append(quotas, mapQuotaCard(item))
+		}
 	}
 	totals, coverage, err := aggregateTotals(slices)
 	if err != nil {
