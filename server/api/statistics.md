@@ -101,4 +101,4 @@ annual、usage/totals、当前范围构成/活动/高消耗会话、source-usage
 
 ### OpenCode 2 采集用量
 
-现有汇总支持 `provider=opencode`。全局按 canonical 来源用量事实汇总，设备筛选读取该设备自己的采集快照。已记录用量进入来源、日桶、年度活动与模型汇总，价格保持未计价。OpenCode 2 的后台 Session carrier 仅用于身份匹配和来源修订，会话榜、会话明细、项目和额度查询保持原有范围。
+现有汇总支持 `provider=opencode`。全局按 canonical 来源用量事实汇总，设备筛选读取该设备自己的采集快照。已记录用量进入来源、日桶、年度活动与模型汇总。只有 OpenCode 2 的统计范围保持费用为 NULL，确认空范围仍可返回 0 Token。OpenCode 2 的后台 Session carrier 仅用于身份匹配和来源修订，会话榜、会话明细、项目和额度查询保持原有范围。

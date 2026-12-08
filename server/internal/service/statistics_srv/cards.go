@@ -24,7 +24,7 @@ func (s *Statistics) annual(ctx context.Context, q statistics_dto.StatisticsQuer
 		if err != nil {
 			return err
 		}
-		totals, _ := read.total.finish(len(read.providerSeen) > 0)
+		totals := read.totals()
 		out = statistics_vo.AnnualStatistics{Heatmap: read.trend(), HeatmapRange: statisticsRange(q), HeatmapCoverage: read.coverage(s.now()), HeatmapTotals: totals}
 		out.HeatmapActivity = statisticsActivity(out.Heatmap, totals.TotalTokens)
 		return nil

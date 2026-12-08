@@ -447,8 +447,18 @@ func (o *statisticsRead) trend() []statistics_vo.StatisticsDay {
 	}
 	return out
 }
-func (o *statisticsRead) summary(now time.Time) statistics_vo.StatisticsSummary {
+func (o *statisticsRead) totals() statistics_vo.StatisticsTotals {
 	totals, _ := o.total.finish(len(o.providerSeen) > 0)
+	if o.q.Provider == reportingv1.OpenCodeProvider ||
+		(len(o.providerSeen) == 1 && o.providerSeen[reportingv1.OpenCodeProvider]) {
+		totals.CostMicroUSD = nil
+		totals.CostStatus = "unknown"
+	}
+	return totals
+}
+
+func (o *statisticsRead) summary(now time.Time) statistics_vo.StatisticsSummary {
+	totals := o.totals()
 	models := statisticsSlices(o.models, len(o.providerSeen) > 0)
 	// Cursor 按整个请求范围一次舍入。模型构成单独舍入的差值明确列出，不能改动事实或报成另一模型。
 	if totals.CostMicroUSD != nil {
@@ -518,7 +528,7 @@ func (s *Statistics) summary(ctx context.Context, q statistics_dto.StatisticsQue
 		result.Heatmap = annual.trend()
 		result.HeatmapRange = statisticsRange(h)
 		result.HeatmapCoverage = annual.coverage(now)
-		annualTotals, _ := annual.total.finish(len(annual.providerSeen) > 0)
+		annualTotals := annual.totals()
 		result.HeatmapTotals = annualTotals
 		result.HeatmapActivity = statisticsActivity(result.Heatmap, annualTotals.TotalTokens)
 		return nil

@@ -504,4 +504,40 @@ func TestOpenCodeSummaryDeduplicatesCollectorsWithoutExposingCarriers(t *testing
 	if err != nil || len(sessions.Items) != 0 {
 		t.Fatalf("carrier escaped through session list: %#v, %v", sessions, err)
 	}
+	tombstone := value
+	tombstone.SessionID = "opencode-session"
+	tombstone.Revision = 2
+	tombstone.CollectedAtMS++
+	tombstone.Deleted = true
+	tombstone.Contributions = []reportingv1.Contribution{}
+	if _, err := reporting.Accept(ctx, clients[0], reportingv1.Batch{
+		Version: reportingv1.Version, ID: uuid.New().String(),
+		Sessions: []reportingv1.SessionSnapshot{tombstone},
+		Status: []reportingv1.DeviceStatus{{
+			Provider: reportingv1.OpenCodeProvider, Version: "dev", Status: "ready",
+			CollectedAtMS: new(tombstone.CollectedAtMS),
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	empty, err := stats.Usage(ctx, admin, query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decimal(t, empty.Totals.TotalTokens, "0")
+	if empty.Totals.CostMicroUSD != nil || empty.Totals.CostStatus != "unknown" {
+		t.Fatalf("empty OpenCode range acquired a price: %#v", empty.Totals)
+	}
+	query.ClientID = ""
+	retained, err := stats.Usage(ctx, admin, query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decimal(t, retained.Totals.TotalTokens, "350")
+	centerfixture.SendSnapshot(t, reporting, clients[1], tombstone)
+	independent, err := stats.Usage(ctx, admin, query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decimal(t, independent.Totals.TotalTokens, "175")
 }
