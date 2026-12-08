@@ -6,7 +6,7 @@ import {getUsage} from '../api/usage';
 import type {UsageModel} from '../api/usage';
 import {decimalSorter} from '../components/sorting';
 import type {Slice,Totals} from '../api/statistics';
-import {tokens,dollars,integer,providerLabel,providerOrder} from '../format';
+import {tokens,dollars,integer,providerLabel,summaryProviderOrder} from '../format';
 import {initialFilter,StatsFilters} from '../components/StatsFilters';
 import {CacheHitRateCell} from '../components/CacheHitRate';
 import {CoverageNotice} from '../components/CoverageNotice';
@@ -20,7 +20,7 @@ function estimatedLabel(provider:string){return provider==='codex'?'API 折算�
 function totalDetails(t:Totals){return [{key:'input',label:'输入 Token',children:tokens(t.input_tokens)},{key:'cached',label:'缓存读取 Token',children:tokens(t.cached_tokens)},{key:'write',label:'缓存写入 Token',children:tokens(t.cache_write_tokens)},{key:'output',label:'输出 Token',children:tokens(t.output_tokens)},{key:'reasoning',label:'独立 reasoning Token',children:tokens(t.reasoning_tokens)},{key:'version',label:'历史价格版本',children:t.pricing_versions.length?t.pricing_versions.join('、'):'未提供价格证据'}];}
 export default function Usage(){
  const [params]=useSearchParams();
- const [filter,setFilter]=useState(()=>({...initialFilter(),provider:(providerOrder as readonly string[]).includes(params.get('provider')??'')?params.get('provider')!:'',model:params.get('model')??''}));
+ const [filter,setFilter]=useState(()=>({...initialFilter(),provider:(summaryProviderOrder as readonly string[]).includes(params.get('provider')??'')?params.get('provider')!:'',model:params.get('model')??''}));
  const [metric,setMetric]=useState<Metric>('tokens');const [chosen,setChosen]=useState<string[]|null>(null);
  const query=useQuery({queryKey:['usage',filter],queryFn:({signal})=>getUsage(filter,signal),refetchInterval:60_000});const data=query.data;
  const available=data?.models??[];
@@ -47,11 +47,13 @@ export default function Usage(){
  {title:'模型',width:230,render:(_,r)=><><Typography.Text strong>{r.model==='unknown'?'模型未归因':r.model}</Typography.Text><div className="metric-note">{providerLabel(r.provider)}</div></>},
  {title:'输入',align:'right',...decimalSorter<UsageModel>(r=>r.totals.input_tokens),render:(_,r)=>tokens(r.totals.input_tokens)},{title:'缓存读取',align:'right',...decimalSorter<UsageModel>(r=>r.totals.cached_tokens),render:(_,r)=>tokens(r.totals.cached_tokens)},{title:'缓存命中率',align:'right',render:(_,r)=><CacheHitRateCell value={r.cache_hit_rate} />},
  {title:'输出',align:'right',...decimalSorter<UsageModel>(r=>r.totals.output_tokens),render:(_,r)=>tokens(r.totals.output_tokens)},{title:'总 Token',align:'right',...decimalSorter<UsageModel>(r=>r.totals.total_tokens,true),render:(_,r)=>tokens(r.totals.total_tokens)},
- {title:'估算成本',align:'right',...decimalSorter<UsageModel>(r=>r.totals.cost_micro_usd),render:(_,r)=><>{dollars(r.totals.cost_micro_usd)}{r.totals.cost_status==='partial'&&<div className="metric-note">已知小计</div>}</>},
+ {title:'估算成本',align:'right',...decimalSorter<UsageModel>(r=>r.totals.cost_micro_usd),render:(_,r)=>r.provider==='opencode'?'未计价':<>{dollars(r.totals.cost_micro_usd)}{r.totals.cost_status==='partial'&&<div className="metric-note">已知小计</div>}</>},
  {title:'上报费用',align:'right',...decimalSorter<UsageModel>(r=>r.totals.reported_charge_micro_usd),render:(_,r)=>dollars(r.totals.reported_charge_micro_usd)},
  ]} /><Typography.Text type="secondary">模型与范围、每日趋势的金额可能存在微美元舍入差额：模型 {dollars(data.model_cost_rounding_delta_micro_usd)}；趋势 {dollars(data.trend_cost_rounding_delta_micro_usd)}。计算保留完整精度。</Typography.Text></Card>
  <Collapse ghost size="small" items={[{key:'formula',label:'成本计算口径与历史价格',children:<><Descriptions size="small" column={1} items={[{key:'versions',label:'本范围价格版本',children:data.totals.pricing_versions.join('、')||'未取得'},{key:'basis',label:'统计范围',children:'中心已接受事实；全局去重，来源筛选读取该来源自己的快照'}]} /><Typography.Paragraph>Codex：非缓存输入×输入价 + 缓存输入×缓存价 +（输出+独立reasoning）×输出价，按每百万Token费率折算。当前Mac基础文本估算不推断长上下文、Fast或缓存写入价格。Cursor缓存读取/写入分别计价；Grok参考价与完整上报费用分别保留。DSH按实际模型路由和请求开始时间估算美元费用：DeepSeek使用官方峰谷价，北京时间工作日09–12、14–18为峰时，周末、中国法定节假日和其他时段为谷时；openai-codex使用OpenAI Standard基础文本历史价。DSH未缓存输入、缓存读取和输出分别计价，推理已包含在输出中，不重复累加。Antigravity（AGY）按版本化公开 API 参考目录（agy-api-2026-11-25）与请求时间所属阶段单价估算美元费用，未缓存输入、缓存读取与输出分别计价，思考 Token 包含在输出内不重复计费，未收录模型保持未定价。公价估算不代表订阅实际扣费或剩余额度；缺少价格、时间或计数保留未知。更新参考目录不会覆盖历史成本。</Typography.Paragraph></>}]} />
  </>}
- <div className="overview-links"><Link to="/pricing">查看模型价目表</Link><Link to="/projects">项目明细</Link><Link to="/sessions">会话明细</Link></div><div className="metric-note">全局用量独立于额度账号；无可靠账号归因的历史保留在全局 / 采集来源。</div>
+ {filter.provider==='opencode'
+ ? <div className="metric-note">OpenCode 2 仅提供已记录用量汇总，费用未计价。</div>
+ : <div className="overview-links"><Link to="/pricing">查看模型价目表</Link><Link to="/projects">项目明细</Link><Link to="/sessions">会话明细</Link></div>}<div className="metric-note">全局用量独立于额度账号；无可靠账号归因的历史保留在全局 / 采集来源。</div>
  </section>;
 }

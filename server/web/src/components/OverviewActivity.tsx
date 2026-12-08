@@ -15,7 +15,9 @@ import {usageDecimal,usageTokens,usageInteger} from './usageDisplay';
 const Chart=lazy(()=>import('./Chart'));
 export function sessionsTarget(filter:StatsFilter,id?:string){const params=new URLSearchParams({...statsParams(filter),sort:'tokens',direction:'desc',...(id?{selected:id}:{})});return `/sessions?${params}`;}
 function ActivityCard({data,filter,onDay}:{data:Activity;filter:StatsFilter;onDay(date:string):void}){
- const [metric,setMetric]=useState<'tokens'|'sessions'>('tokens');
+ const [selectedMetric,setMetric]=useState<'tokens'|'sessions'>('tokens');
+ const openCodeOnly=filter.provider==='opencode';
+ const metric=openCodeOnly?'tokens':selectedMetric;
  const {rootRef,showTip,hideTip,tooltip}=useHeatmapTip();
  const {token}=theme.useToken();
  const hourly=data.activity_granularity==='hour';
@@ -24,7 +26,7 @@ function ActivityCard({data,filter,onDay}:{data:Activity;filter:StatsFilter;onDa
  const weekdayHourMap=useMemo(()=>{const map=new Map<string,Activity['weekday_hours'][number]>();for(const r of data.weekday_hours)map.set(`${r.weekday}:${r.hour}`,r);return map;},[data.weekday_hours]);
  const max=useMemo(()=>{const known=data.weekday_hours.flatMap(r=>{const v=metric==='tokens'?r.tokens:r.session_count;return v===null?[]:[Number(v)];});return Math.max(1,...known);},[data.weekday_hours,metric]);
  const weekdayNames=['周一','周二','周三','周四','周五','周六','周日'];
- return <Card title="活动分布" extra={<Segmented aria-label="活动分布指标" size="small" value={metric} onChange={v=>setMetric(v as typeof metric)} options={[{value:'tokens',label:'Token 消耗'},{value:'sessions',label:'会话数量'}]}/>}> <div className="metric-note">{filter.start_date} · {hourly?'按小时':'按天，点击日期查看小时'} · {filter.time_zone}</div>
+ return <Card title="活动分布" extra={!openCodeOnly&&<Segmented aria-label="活动分布指标" size="small" value={metric} onChange={v=>setMetric(v as typeof metric)} options={[{value:'tokens',label:'Token 消耗'},{value:'sessions',label:'会话数量'}]}/>}> <div className="metric-note">{filter.start_date} · {hourly?'按小时':'按天，点击日期查看小时'} · {filter.time_zone}</div>
  <Suspense fallback={<LoadingState/>}><Chart option={option} label={hourly?'每小时用量':'每日用量，点击查看小时'} height={240} onClick={hourly?undefined:index=>{const r=rows[index];if(r)onDay(dayjs(r.start_at_ms).tz(filter.time_zone).format('YYYY-MM-DD'));}}/></Suspense>
  <div className="weekday-title"><strong>星期与小时分布</strong></div>
  <div className="weekday-heatmap-wrap" ref={rootRef} onMouseLeave={hideTip}><div className="weekday-scroll" onScroll={hideTip}><div className="weekday-heatmap"><span/>{Array.from({length:24},(_,hour)=><span className="weekday-hour" key={`h:${hour}`}>{hour%3===0?hour:''}</span>)}{[1,2,3,4,5,6,0].flatMap((weekday,index)=>[<span key={`d:${weekday}`} className="weekday-name">{weekdayNames[index]}</span>,...Array.from({length:24},(_,hour)=>{const row=weekdayHourMap.get(`${weekday}:${hour}`),value=metric==='tokens'?row?.tokens??(!row||row.sessions===0?'0':null):row?.session_count??String(row?.sessions??0);const label=`${weekdayNames[index]} ${hour}时 · ${value===null?'—':metric==='tokens'?`${tokens(value)} Token`:`${integer(value)} 个会话`}`;return <span key={`${weekday}:${hour}`} tabIndex={0} aria-label={label} className={`activity-cell weekday-cell ${value===null?'unknown':Number(value)===0?'none':`level-${1+Math.min(3,Math.floor(Number(value)/max*4))}`}`} onMouseEnter={event=>showTip(event.currentTarget,label)} onFocus={event=>showTip(event.currentTarget,label)} onClick={event=>showTip(event.currentTarget,label)} onBlur={hideTip} onKeyDown={event=>{if(event.key==='Escape')hideTip();}}/>;})])}</div></div>{tooltip}</div><div className="weekday-legend" aria-label="星期小时热力图色阶"><span>少</span>{['none','level-1','level-2','level-3','level-4'].map(level=><span key={level} className={`activity-cell ${level}`}/>)}多</div></Card>;
@@ -45,7 +47,7 @@ export function MachineUsage({filter,onSelect}:{filter:StatsFilter;onSelect(clie
  ]}/></>}</Card>;
 }
 
-export function OverviewActivity({data,filter,onDay}:{data:Summary;filter:StatsFilter;onDay(date:string):void}){return <div className="overview-activity-grid"><ActivityCard data={data} filter={filter} onDay={onDay}/><TopCard data={data} filter={filter}/></div>;}
+export function OverviewActivity({data,filter,onDay}:{data:Summary;filter:StatsFilter;onDay(date:string):void}){if(filter.provider==='opencode')return <ActivityCard data={data} filter={filter} onDay={onDay}/>;return <div className="overview-activity-grid"><ActivityCard data={data} filter={filter} onDay={onDay}/><TopCard data={data} filter={filter}/></div>;}
 function ActivityQuery({filter,onDay}:{filter:StatsFilter;onDay(date:string):void}){
  const query=useQuery({queryKey:['statistics','activity',filter],queryFn:({signal})=>getActivity(filter,signal),refetchInterval:60_000});
  return <section>{query.isPending?<Card title="活动分布"><LoadingState/></Card>:!query.data?<Card title="活动分布"><ErrorState error={query.error} retry={()=>void query.refetch()}/></Card>:<><ActivityCard data={query.data} filter={filter} onDay={onDay}/></>}</section>;
@@ -54,4 +56,4 @@ function TopQuery({filter}:{filter:StatsFilter}){
  const query=useQuery({queryKey:['statistics','top-sessions',filter],queryFn:({signal})=>getTopSessions(filter,signal),refetchInterval:60_000});
  return <section>{query.isPending?<Card title="高消耗会话"><LoadingState/></Card>:!query.data?<Card title="高消耗会话"><ErrorState error={query.error} retry={()=>void query.refetch()}/></Card>:<><TopCard data={query.data} filter={filter}/></>}</section>;
 }
-export function IndependentOverviewActivity({filter,onDay}:{filter:StatsFilter;onDay(date:string):void}){return <div className="overview-activity-grid"><ActivityQuery filter={filter} onDay={onDay}/><TopQuery filter={filter}/></div>;}
+export function IndependentOverviewActivity({filter,onDay}:{filter:StatsFilter;onDay(date:string):void}){if(filter.provider==='opencode')return <ActivityQuery filter={filter} onDay={onDay}/>;return <div className="overview-activity-grid"><ActivityQuery filter={filter} onDay={onDay}/><TopQuery filter={filter}/></div>;}

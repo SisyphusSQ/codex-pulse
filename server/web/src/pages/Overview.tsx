@@ -148,10 +148,10 @@ export default function Overview() {
         {!totals && usage.isPending ? <LoadingState label="正在读取范围用量…" /> : usage.error && !totals ? <ErrorState error={usage.error} retry={() => void usage.refetch()} /> : totals && <div className="metric-grid overview-kpis">
         <div><Statistic title="当前范围 Token 总量" value={usageDecimal(totals,'total_tokens')??'—'} formatter={() => usageTokens(usageDecimal(totals,'total_tokens'))} /><div className="metric-note">输入 {usageTokens(usageDecimal(totals,'input_tokens'))} · 输出 {usageTokens(usageDecimal(totals,'output_tokens'))}</div></div>
         <div><Statistic title={filter.provider==='agy'?'当前范围模型 API 公价估算':'当前范围 API 等价成本'} value={usageDecimal(totals,'cost_micro_usd')??'—'} formatter={() => <UsageCost value={usageDecimal(totals,'cost_micro_usd')} status={totals.cost_status}/>} />{filter.provider==='agy'&&<div className="metric-note">按版本化公开 API 参考价估算 · 非订阅实际扣费</div>}</div>
-        <div><Statistic title="活跃会话" value={totals.sessions} formatter={() => integer(totals.sessions)} /></div>
+        {filter.provider!=='opencode'&&<div><Statistic title="活跃会话" value={totals.sessions} formatter={() => integer(totals.sessions)} /></div>}
       </div>}</Card>
 
-      <DeferredSection title="活动分布与高消耗会话" height={530}><IndependentOverviewActivity filter={filter} onDay={date=>setFilter({...filter,start_date:date,end_date_exclusive:dayjs(date).add(1,'day').format('YYYY-MM-DD')})}/></DeferredSection>
+      <DeferredSection title={filter.provider==='opencode'?'活动分布':'活动分布与高消耗会话'} height={530}><IndependentOverviewActivity filter={filter} onDay={date=>setFilter({...filter,start_date:date,end_date_exclusive:dayjs(date).add(1,'day').format('YYYY-MM-DD')})}/></DeferredSection>
       {showMachineUsage && <DeferredSection title="各机器采集的 Codex 用量" height={280}><MachineUsage filter={filter} onSelect={client_id=>setFilter({...filter,client_id})}/></DeferredSection>}
       <DeferredSection title="模型用量趋势" height={400}>
         <OverviewUsageTrend filter={filter} usage={usage} />
@@ -170,7 +170,9 @@ export default function Overview() {
           <DeferredSection title="模型分布" height={360}><BreakdownQuery filter={filter} kind="models" distribution/></DeferredSection>
         </div>
 
-        <div className="overview-links"><Link to="/quota">查看账号额度与节奏</Link><Link to="/projects">项目明细</Link><Link to={sessionsTarget(filter)}>会话明细</Link></div>
+        {filter.provider==='opencode'
+          ? <div className="metric-note">OpenCode 2 仅提供已记录用量汇总，费用未计价。</div>
+          : <div className="overview-links"><Link to="/quota">查看账号额度与节奏</Link><Link to="/projects">项目明细</Link><Link to={sessionsTarget(filter)}>会话明细</Link></div>}
 
   </section>;
 }

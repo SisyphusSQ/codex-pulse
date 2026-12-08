@@ -7,22 +7,24 @@ dayjs.extend(utc);dayjs.extend(timezone);dayjs.locale('zh-cn');
 export { dayjs };
 
 export const providerOrder = ['codex', 'cursor', 'grok', 'dsh', 'agy'] as const;
+export const summaryProviderOrder = [...providerOrder, 'opencode'] as const;
 export type ProviderID = (typeof providerOrder)[number];
-export const providerNames: Record<string, string> = { codex: 'Codex', cursor: 'Cursor', grok: 'Grok', dsh: 'DSH', agy: 'Antigravity' };
-export const providerColors: Record<string, string> = { codex: '#2678f5', cursor: '#3e9e82', grok: '#d3a34b', dsh: '#299caa', agy: '#6c5ce7' };
-export const providerTagColors: Record<string, string> = { codex: 'blue', cursor: 'green', grok: 'gold', dsh: 'cyan', agy: 'purple' };
+export const providerNames: Record<string, string> = { codex: 'Codex', cursor: 'Cursor', grok: 'Grok', dsh: 'DSH', agy: 'Antigravity', opencode: 'OpenCode 2' };
+export const providerColors: Record<string, string> = { codex: '#2678f5', cursor: '#3e9e82', grok: '#d3a34b', dsh: '#299caa', agy: '#6c5ce7', opencode: '#ba566e' };
+export const providerTagColors: Record<string, string> = { codex: 'blue', cursor: 'green', grok: 'gold', dsh: 'cyan', agy: 'purple', opencode: 'magenta' };
 export function providerLabel(provider: string | null | undefined): string {
   if (!provider) return '未知平台';
   return providerNames[provider] ?? provider;
 }
-export function providerOptions(): { value: string; label: string }[] {
-  return [{ value: '', label: '全部平台' }, ...providerOrder.map(value => ({ value, label: providerNames[value] }))];
+export function providerOptions(summary = false): { value: string; label: string }[] {
+  return [{ value: '', label: '全部平台' }, ...(summary ? summaryProviderOrder : providerOrder).map(value => ({ value, label: providerNames[value] }))];
 }
 export function providerTagColor(provider: string | null | undefined): string | undefined {
   return provider ? providerTagColors[provider] : undefined;
 }
 
 const sourceKindLabels: Record<string, string> = {
+  opencode_local: 'OpenCode 2 本地',
   light_index: '轻量索引',
   strict_index: '完整索引',
   cursor_local: 'Cursor 本地',

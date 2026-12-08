@@ -116,7 +116,7 @@ describe('overview facts',()=>{
     for(const title of ['平台 / 模型明细','采集来源','平台分布','模型分布'])expect(screen.getByText(title)).toBeInTheDocument();
     expect(screen.queryByText('工具与技能')).not.toBeInTheDocument();
   });
-  it('supports 5-way provider filtering for Antigravity and labels AGY cost as API reference estimate',async()=>{
+  it('includes OpenCode 2 while filtering for Antigravity and labels AGY cost as API reference estimate',async()=>{
     const fixture=summaryFixture();
     fixture.providers=[{key:'agy',name:'agy',totals:fixture.totals}];
     fixture.models=[{key:'agy:gemini-4-carbon',name:'gemini-4-carbon',totals:fixture.totals}];
@@ -133,7 +133,7 @@ describe('overview facts',()=>{
     const user=userEvent.setup();
     await user.click(screen.getByRole('combobox',{name:'Provider'}));
     const options=[...document.querySelectorAll('.ant-select-item-option-content')].map(el=>el.textContent);
-    expect(options).toEqual(['全部平台','Codex','Cursor','Grok','DSH','Antigravity']);
+    expect(options).toEqual(['全部平台','Codex','Cursor','Grok','DSH','Antigravity','OpenCode 2']);
   });
 });
 
