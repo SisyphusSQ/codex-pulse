@@ -33,6 +33,7 @@ func checkTokens(expr string) string {
 // MySQL / seekdb 会给谓词加括号；seekdb 还会把 BETWEEN 展开为两个比较。
 // 仅从受控 DDL 构造这些渲染形式，不剥除实际 CHECK 上可能改变优先级的括号。
 var managedCheckPredicate = regexp.MustCompile(`\b[a-z_]+ (?:= '[^']*'|> [0-9]+|IS (?:NOT )?NULL|BETWEEN [0-9]+ AND [0-9]+)`)
+var managedCheckLiteral = regexp.MustCompile("'(?:''|[^'])*'")
 
 func matchesMySQLCheck(want, actual string) bool {
 	got := checkTokens(actual)
@@ -46,8 +47,14 @@ func matchesMySQLCheck(want, actual string) bool {
 		})
 		// DDL 的 CHECK (...) 外层可能由 metadata 的展示层省略。
 		for _, allowed := range []string{want, rendered} {
-			if got == checkTokens(allowed) || got == checkTokens(allowed[1:len(allowed)-1]) {
-				return true
+			// MySQL information_schema can serialize the delimiters of an introduced string as backslash-quote.
+			escaped := managedCheckLiteral.ReplaceAllStringFunc(allowed, func(literal string) string {
+				return `_utf8mb4\'` + literal[1:len(literal)-1] + `\'`
+			})
+			for _, form := range []string{allowed, escaped} {
+				if got == checkTokens(form) || got == checkTokens(form[1:len(form)-1]) {
+					return true
+				}
 			}
 		}
 	}

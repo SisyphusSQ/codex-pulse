@@ -53,7 +53,7 @@ func ParseQuery(values url.Values) (quota_dto.Query, error) {
 		return q, utils.ErrBadParamInput
 	}
 	q.Provider, q.AccountKey, q.ClientID = values.Get("provider"), values.Get("account_key"), values.Get("client_id")
-	if q.Provider != "" && !reportingv1.ValidProvider(q.Provider) {
+	if q.Provider != "" && (q.Provider == reportingv1.OpenCodeProvider || !reportingv1.ValidProvider(q.Provider)) {
 		return q, utils.ErrBadParamInput
 	}
 	if q.AccountKey != "" {

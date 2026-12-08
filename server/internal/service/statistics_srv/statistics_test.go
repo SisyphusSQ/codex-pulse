@@ -462,3 +462,46 @@ func TestAnnualTotalsStayIndependentAndKeepHistoricalCost(t *testing.T) {
 		t.Fatal("selected range contains annual tokens")
 	}
 }
+
+func TestOpenCodeSummaryDeduplicatesCollectorsWithoutExposingCarriers(t *testing.T) {
+	stats, reporting, admin, clients := statisticsFixture(t)
+	value := reportingv1.SessionSnapshot{
+		Provider: reportingv1.OpenCodeProvider, SourceKind: reportingv1.OpenCodeSource,
+		HomeID: "local", SessionID: "opencode-session", SessionKind: "session",
+		ProjectID: "unknown", Complete: true, Revision: 1, CollectedAtMS: 2000,
+	}
+	value.Contributions = []reportingv1.Contribution{{
+		ObservedAtMS: new(int64(1000)), Model: new("route / model"),
+		InputTokens: new(int64(130)), CachedTokens: new(int64(20)), CacheWriteTokens: new(int64(10)),
+		OutputTokens: new(int64(45)), ReasoningTokens: new(int64(5)), TotalTokens: new(int64(175)), CostStatus: "unpriced",
+	}}
+	fixStatisticsIDs(&value)
+	centerfixture.SendSnapshot(t, reporting, clients[0], value)
+	centerfixture.SendSnapshot(t, reporting, clients[1], value)
+	value.SessionID = "independent-session"
+	fixStatisticsIDs(&value)
+	centerfixture.SendSnapshot(t, reporting, clients[1], value)
+
+	ctx := t.Context()
+	query := statisticsTestQuery(t, url.Values{"provider": {reportingv1.OpenCodeProvider}})
+	summary, err := stats.Summary(ctx, admin, query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decimal(t, summary.Totals.TotalTokens, "350")
+	decimal(t, summary.Totals.InputTokens, "260")
+	decimal(t, summary.Totals.OutputTokens, "90")
+	if summary.Totals.CostMicroUSD != nil || summary.Totals.Sessions != 0 || len(summary.TopSessions) != 0 {
+		t.Fatalf("carrier escaped summary or acquired a price: %#v", summary)
+	}
+	query.ClientID = clients[0].ID
+	own, err := stats.Summary(ctx, admin, query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decimal(t, own.Totals.TotalTokens, "175")
+	sessions, err := stats.Sessions(ctx, admin, query)
+	if err != nil || len(sessions.Items) != 0 {
+		t.Fatalf("carrier escaped through session list: %#v, %v", sessions, err)
+	}
+}

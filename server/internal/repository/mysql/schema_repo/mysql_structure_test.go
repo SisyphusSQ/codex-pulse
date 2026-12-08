@@ -163,6 +163,13 @@ func TestSubscriptionChecksResumeAtEachDDLBoundary(t *testing.T) {
 	if ready, _, err := planMySQLTable(want, old, want.order, schema.Version); err != nil || len(ready) != 0 {
 		t.Fatalf("restored seekdb check did not pass: %v, %v", ready, err)
 	}
+	const mysql84 = "(((`date_kind` = _utf8mb4\\'\\') and (`renewal_day` is null) and (`membership_date` is null)) or ((`date_kind` = _utf8mb4\\'monthly_renewal\\') and (`renewal_day` is not null) and (`renewal_day` between 1 and 31) and (`membership_date` is null)) or ((`date_kind` = _utf8mb4\\'membership_expiry\\') and (`renewal_day` is null) and (`membership_date` is not null)))"
+
+	old.checks[date] = mysqlCheck{clause: mysql84, enforced: true}
+	if ready, _, err := planMySQLTable(want, old, want.order, schema.Version); err != nil || len(ready) != 0 {
+		t.Fatalf("MySQL 8.4 check did not pass: %v, %v", ready, err)
+	}
+
 	for _, bad := range []mysqlCheck{
 		{clause: observed, enforced: false},
 		{clause: strings.Replace(observed, "or ((", "and ((", 1), enforced: true},
