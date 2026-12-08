@@ -360,6 +360,7 @@ type SettingsProviderSnapshot struct {
 }
 
 type SettingsSnapshot struct {
+	OpenCodeSources     *OpenCodeSourceSettings       `json:"opencodeSources,omitempty"`
 	SchemaVersion       int                           `json:"schemaVersion"`
 	Revision            string                        `json:"revision"`
 	OnboardingCompleted bool                          `json:"onboardingCompleted"`
@@ -370,6 +371,10 @@ type SettingsSnapshot struct {
 	Updates             SettingsUpdateSnapshot        `json:"updates"`
 	UI                  SettingsUISnapshot            `json:"ui"`
 	Providers           []SettingsProviderSnapshot    `json:"providers"`
+}
+
+type OpenCodeSourceSettings struct {
+	DatabasePaths []string `json:"databasePaths,omitempty"`
 }
 
 type EditableValueType string

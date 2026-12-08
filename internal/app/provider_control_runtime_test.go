@@ -174,11 +174,12 @@ func TestProviderDisableCancelsAndDrainsAccountRead(t *testing.T) {
 	}()
 	<-started
 	result, err := controller.Apply(ctx, preferences.ProviderPreferences{
-		Codex:  preferences.ProviderPreference{Intent: preferences.ProviderIntentAuto},
-		Cursor: preferences.ProviderPreference{Intent: preferences.ProviderIntentDisabled},
-		Grok:   preferences.ProviderPreference{Intent: preferences.ProviderIntentAuto},
-		DSH:    preferences.ProviderPreference{Intent: preferences.ProviderIntentAuto},
-		AGY:    preferences.ProviderPreference{Intent: preferences.ProviderIntentAuto},
+		Codex:    preferences.ProviderPreference{Intent: preferences.ProviderIntentAuto},
+		Cursor:   preferences.ProviderPreference{Intent: preferences.ProviderIntentDisabled},
+		Grok:     preferences.ProviderPreference{Intent: preferences.ProviderIntentAuto},
+		DSH:      preferences.ProviderPreference{Intent: preferences.ProviderIntentAuto},
+		AGY:      preferences.ProviderPreference{Intent: preferences.ProviderIntentAuto},
+		OpenCode: preferences.ProviderPreference{Intent: preferences.ProviderIntentAuto},
 	})
 	if err != nil || !result.Applied {
 		t.Fatalf("Apply(disable cursor) = %#v, %v", result, err)

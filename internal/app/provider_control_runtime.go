@@ -371,8 +371,9 @@ func (runtime *applicationControlRuntime) UpdateSettings(
 		agyOnlineEnabled = *request.Online.AGYOnlineEnabled
 	}
 	update := preferences.SettingsUpdate{
-		ExpectedRevision: expectedRevision,
-		Providers:        requestProviders(request.Providers, current.Providers),
+		OpenCodeDatabasePaths: request.OpenCodeDatabasePaths,
+		ExpectedRevision:      expectedRevision,
+		Providers:             requestProviders(request.Providers, current.Providers),
 		Online: preferences.OnlinePreferences{
 			QuotaEnabled:           request.Online.QuotaEnabled,
 			ResetCreditsEnabled:    request.Online.ResetCreditsEnabled,

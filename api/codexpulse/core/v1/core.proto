@@ -1313,6 +1313,11 @@ message SettingsUISnapshot {
   string overview_range = 3;
 }
 
+// Explicit local database paths. Only the private Helper transport carries them.
+message OpenCodeSourceSettings {
+  repeated string database_paths = 1;
+}
+
 message SettingsSnapshot {
   int32 schema_version = 1;
   string revision = 2;
@@ -1324,6 +1329,7 @@ message SettingsSnapshot {
   SettingsUISnapshot ui = 8;
   repeated SettingsProviderSnapshot providers = 9;
   SettingsCodexAccountsSnapshot codex_accounts = 10;
+  OpenCodeSourceSettings opencode_sources = 11;
 }
 
 message SettingsResponse {
@@ -1372,6 +1378,7 @@ message UpdateSettingsRequest {
   SettingsUIUpdate ui = 5;
   repeated SettingsProviderUpdate providers = 6;
   SettingsCodexAccountsUpdate codex_accounts = 7;
+  OpenCodeSourceSettings opencode_sources = 8;
 }
 
 message SettingsUpdateReceipt {

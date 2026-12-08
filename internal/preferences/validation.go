@@ -16,7 +16,8 @@ var (
 func validatePreferences(snapshot Snapshot) error {
 	if snapshot.SchemaVersion != CurrentPreferencesSchemaVersion || snapshot.Revision == 0 ||
 		snapshot.Onboarding.Version != CurrentOnboardingVersion || !snapshot.Onboarding.Completed ||
-		!validProviderPreferences(snapshot.Providers) || !validRefreshPreferences(snapshot.Refresh) ||
+		!validProviderPreferences(snapshot.Providers) || !ValidOpenCodeDatabasePaths(snapshot.OpenCodeDatabasePaths) ||
+		!validRefreshPreferences(snapshot.Refresh) ||
 		!validUpdatePreferences(snapshot.Updates) || !validUIPreferences(snapshot.UI) {
 		return ErrInvalidPreferences
 	}
@@ -50,7 +51,16 @@ func validProviderPreferences(value ProviderPreferences) bool {
 	return validProviderIntent(value.Codex.Intent) &&
 		validProviderIntent(value.Cursor.Intent) &&
 		validProviderIntent(value.Grok.Intent) && validProviderIntent(value.DSH.Intent) &&
-		validProviderIntent(value.AGY.Intent)
+		validProviderIntent(value.AGY.Intent) && validProviderIntent(value.OpenCode.Intent)
+}
+
+func ValidOpenCodeDatabasePaths(paths []string) bool {
+	for _, path := range paths {
+		if !filepath.IsAbs(path) || filepath.Clean(path) != path || strings.ContainsRune(path, 0) {
+			return false
+		}
+	}
+	return true
 }
 
 func validDetachedHomes(

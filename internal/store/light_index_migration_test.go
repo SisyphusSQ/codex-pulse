@@ -16,8 +16,8 @@ import (
 func TestApplicationSchemaVersionIncludesLightUsageSummaryIndex(t *testing.T) {
 	t.Parallel()
 
-	if applicationSchemaVersion != applicationSchemaV42Version {
-		t.Fatalf("applicationSchemaVersion = %d, want %d", applicationSchemaVersion, applicationSchemaV42Version)
+	if applicationSchemaVersion != applicationSchemaV44Version {
+		t.Fatalf("applicationSchemaVersion = %d, want %d", applicationSchemaVersion, applicationSchemaV44Version)
 	}
 	database := openTestDatabase(t)
 	seedApplicationSchemaV16(t, database)
@@ -38,7 +38,7 @@ func TestApplicationSchemaVersionIncludesLightUsageSummaryIndex(t *testing.T) {
 		t.Fatalf("run(v16->v21) error = %v", err)
 	}
 	if report.FromVersion != 16 || report.TargetVersion != applicationSchemaVersion ||
-		!equalInts(report.AppliedVersions, []int{17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42}) || backupVersions != [2]int{16, applicationSchemaVersion} {
+		!equalInts(report.AppliedVersions, []int{17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44}) || backupVersions != [2]int{16, applicationSchemaVersion} {
 		t.Fatalf("migration report = %#v backup=%v", report, backupVersions)
 	}
 	assertMigrationVersionAndHistory(t, database, applicationSchemaVersion, applicationSchemaVersion)
@@ -226,7 +226,7 @@ func TestApplicationSchemaV31AddsLightTokenCounterCheckpoints(t *testing.T) {
 		t.Fatalf("run(v30->v31) error = %v", err)
 	}
 	if report.FromVersion != 30 || report.TargetVersion != applicationSchemaVersion ||
-		!equalInts(report.AppliedVersions, []int{31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42}) || backupVersions != [2]int{30, applicationSchemaVersion} {
+		!equalInts(report.AppliedVersions, []int{31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44}) || backupVersions != [2]int{30, applicationSchemaVersion} {
 		t.Fatalf("migration report = %#v backup=%v", report, backupVersions)
 	}
 	assertMigrationVersionAndHistory(t, database, applicationSchemaVersion, applicationSchemaVersion)
@@ -288,11 +288,11 @@ func TestApplicationSchemaV40ToV41UpgradesLightTokenSummaryIndexAndAppendStage(t
 	if err != nil {
 		t.Fatalf("run(v40->v41) error = %v", err)
 	}
-	if report.FromVersion != 40 || report.TargetVersion != applicationSchemaV42Version ||
-		!equalInts(report.AppliedVersions, []int{41, 42}) || backupVersions != [2]int{40, 42} {
+	if report.FromVersion != 40 || report.TargetVersion != applicationSchemaVersion ||
+		!equalInts(report.AppliedVersions, []int{41, 42, 43, 44}) || backupVersions != [2]int{40, applicationSchemaVersion} {
 		t.Fatalf("v40->v41 report = %#v backup=%v", report, backupVersions)
 	}
-	assertMigrationVersionAndHistory(t, database, applicationSchemaV42Version, applicationSchemaV42Version)
+	assertMigrationVersionAndHistory(t, database, applicationSchemaVersion, applicationSchemaVersion)
 
 	if err := database.View(t.Context(), func(_ context.Context, connection *gorm.DB) error {
 		if connection.Migrator().HasIndex("light_token_timed", "idx_light_token_timed_observed") {

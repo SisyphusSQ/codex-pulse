@@ -72,6 +72,11 @@ func NewController(reader PreferencesReader, probes ProbeSet) (*Controller, erro
 			return ProbeResult{State: DiscoveryMissing, ReasonCode: ReasonNotFound}
 		}
 	}
+	if probes.OpenCode == nil {
+		probes.OpenCode = func(context.Context, []string) ProbeResult {
+			return ProbeResult{State: DiscoveryMissing, ReasonCode: ReasonNotFound}
+		}
+	}
 	controller := &Controller{
 		preferences: reader, probes: probes,
 		providers: make(map[string]*providerRuntime, len(providerOrder)),
@@ -176,15 +181,15 @@ func (controller *Controller) RefreshDiscovery(ctx context.Context, _ string) ([
 		}
 	}()
 
-	intents, homes, rev, err := controller.loadIntents(ctx)
+	snapshot, err := controller.preferences.LoadPreferences(ctx)
 	if err != nil {
 		return nil, err
 	}
-	probes := controller.runProbes(ctx, homes)
+	probes := controller.runProbes(ctx, snapshot, snapshot.Providers)
 	// 探测完成后复读最新偏好，防止探测期间落盘的 Disabled 意图被旧快照覆盖复活。
-	if latestIntents, _, latestRev, latestErr := controller.loadIntents(ctx); latestErr == nil && latestRev >= rev {
-		intents = latestIntents
-		rev = latestRev
+	if latest, latestErr := controller.preferences.LoadPreferences(ctx); latestErr == nil && latest.Revision > snapshot.Revision {
+		snapshot = latest
+		probes = controller.runProbes(ctx, snapshot, snapshot.Providers)
 	}
 	var drains []disableDrain
 	controller.mu.Lock()
@@ -192,10 +197,10 @@ func (controller *Controller) RefreshDiscovery(ctx context.Context, _ string) ([
 		controller.mu.Unlock()
 		return nil, ErrSealed
 	}
-	if rev > controller.lastRevision {
-		controller.lastRevision = rev
+	if snapshot.Revision > controller.lastRevision {
+		controller.lastRevision = snapshot.Revision
 	}
-	drains, _ = controller.applyTransitionsLocked(intents, probes)
+	drains, _ = controller.applyTransitionsLocked(snapshot.Providers, probes)
 	controller.mu.Unlock()
 	controller.transitionMu.Unlock()
 	transitionHeld = false
@@ -230,11 +235,11 @@ func (controller *Controller) Apply(ctx context.Context, update preferences.Prov
 		}
 	}()
 
-	_, homes, rev, err := controller.loadIntents(ctx)
+	snapshot, err := controller.preferences.LoadPreferences(ctx)
 	if err != nil {
 		return TransitionResult{}, err
 	}
-	probes := controller.runProbes(ctx, homes)
+	probes := controller.runProbes(ctx, snapshot, update)
 	var drains []disableDrain
 	reconcilePending := false
 	controller.mu.Lock()
@@ -242,8 +247,8 @@ func (controller *Controller) Apply(ctx context.Context, update preferences.Prov
 		controller.mu.Unlock()
 		return TransitionResult{}, ErrSealed
 	}
-	if rev > controller.lastRevision {
-		controller.lastRevision = rev
+	if snapshot.Revision > controller.lastRevision {
+		controller.lastRevision = snapshot.Revision
 	}
 	drains, reconcilePending = controller.applyTransitionsLocked(update, probes)
 	controller.mu.Unlock()
@@ -265,14 +270,20 @@ func (controller *Controller) Apply(ctx context.Context, update preferences.Prov
 
 func (controller *Controller) runProbes(
 	ctx context.Context,
-	homes *preferences.CodexHomePreferences,
+	snapshot preferences.Snapshot,
+	intents preferences.ProviderPreferences,
 ) map[string]ProbeResult {
+	openCode := ProbeResult{State: DiscoveryUnchecked, ReasonCode: ReasonUnchecked}
+	if intents.OpenCode.Intent != preferences.ProviderIntentDisabled {
+		openCode = controller.probes.OpenCode(ctx, snapshot.OpenCodeDatabasePaths)
+	}
 	return map[string]ProbeResult{
-		agentprovider.Codex:  controller.probes.Codex(ctx, homes),
-		agentprovider.Cursor: controller.probes.Cursor(ctx),
-		agentprovider.Grok:   controller.probes.Grok(ctx),
-		agentprovider.DSH:    controller.probes.DSH(ctx),
-		agentprovider.AGY:    controller.probes.AGY(ctx),
+		agentprovider.Codex:    controller.probes.Codex(ctx, snapshot.CodexHome),
+		agentprovider.Cursor:   controller.probes.Cursor(ctx),
+		agentprovider.Grok:     controller.probes.Grok(ctx),
+		agentprovider.DSH:      controller.probes.DSH(ctx),
+		agentprovider.AGY:      controller.probes.AGY(ctx),
+		agentprovider.OpenCode: openCode,
 	}
 }
 
@@ -501,16 +512,6 @@ func WriteWithCommit(ctx context.Context, write func() error) error {
 	return write()
 }
 
-func (controller *Controller) loadIntents(
-	ctx context.Context,
-) (preferences.ProviderPreferences, *preferences.CodexHomePreferences, uint64, error) {
-	snapshot, err := controller.preferences.LoadPreferences(ctx)
-	if err != nil {
-		return preferences.ProviderPreferences{}, nil, 0, err
-	}
-	return snapshot.Providers, snapshot.CodexHome, snapshot.Revision, nil
-}
-
 func (controller *Controller) prepareDisableLocked(
 	runtime *providerRuntime,
 	intent preferences.ProviderIntent,
@@ -668,6 +669,8 @@ func intentOf(value preferences.ProviderPreferences, provider string) preference
 		return value.DSH.Intent
 	case agentprovider.AGY:
 		return value.AGY.Intent
+	case agentprovider.OpenCode:
+		return value.OpenCode.Intent
 	default:
 		return ""
 	}
@@ -675,7 +678,8 @@ func intentOf(value preferences.ProviderPreferences, provider string) preference
 
 func preferencesIntentValid(value preferences.ProviderPreferences) bool {
 	return validIntent(value.Codex.Intent) && validIntent(value.Cursor.Intent) &&
-		validIntent(value.Grok.Intent) && validIntent(value.DSH.Intent) && validIntent(value.AGY.Intent)
+		validIntent(value.Grok.Intent) && validIntent(value.DSH.Intent) && validIntent(value.AGY.Intent) &&
+		validIntent(value.OpenCode.Intent)
 }
 
 func validIntent(value preferences.ProviderIntent) bool {

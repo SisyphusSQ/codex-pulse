@@ -16,8 +16,8 @@ func TestQuotaHistoryAssociationMigrationCreatesReversibleLinkOnly(t *testing.T)
 	if err := NewRepository(database).EnsureApplicationSchema(context.Background()); err != nil {
 		t.Fatalf("EnsureApplicationSchema() error = %v", err)
 	}
-	if applicationSchemaVersion != applicationSchemaV42Version {
-		t.Fatalf("applicationSchemaVersion = %d, want %d", applicationSchemaVersion, applicationSchemaV42Version)
+	if applicationSchemaVersion != applicationSchemaV44Version {
+		t.Fatalf("applicationSchemaVersion = %d, want %d", applicationSchemaVersion, applicationSchemaV44Version)
 	}
 	assertMigrationVersionAndHistory(t, database, applicationSchemaVersion, int64(applicationSchemaVersion))
 	var observationCount int64

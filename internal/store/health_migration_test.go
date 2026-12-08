@@ -15,8 +15,8 @@ import (
 
 func TestApplicationSchemaV14CreatesHealthEvaluatorEventAllowlist(t *testing.T) {
 	t.Parallel()
-	if applicationSchemaVersion != applicationSchemaV42Version {
-		t.Fatalf("applicationSchemaVersion = %d, want %d", applicationSchemaVersion, applicationSchemaV42Version)
+	if applicationSchemaVersion != applicationSchemaV44Version {
+		t.Fatalf("applicationSchemaVersion = %d, want %d", applicationSchemaVersion, applicationSchemaV44Version)
 	}
 	const wantChecksum = "684650b2128c1aeb7db65433d6f6e3349111fff714804e694dfa98c097ed11af"
 	if got := applicationSchemaChecksum(14); got != wantChecksum {

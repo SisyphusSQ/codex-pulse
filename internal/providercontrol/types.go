@@ -98,11 +98,12 @@ type PreferencesReader interface {
 }
 
 type ProbeSet struct {
-	Codex  func(context.Context, *preferences.CodexHomePreferences) ProbeResult
-	Cursor func(context.Context) ProbeResult
-	Grok   func(context.Context) ProbeResult
-	DSH    func(context.Context) ProbeResult
-	AGY    func(context.Context) ProbeResult
+	Codex    func(context.Context, *preferences.CodexHomePreferences) ProbeResult
+	Cursor   func(context.Context) ProbeResult
+	Grok     func(context.Context) ProbeResult
+	DSH      func(context.Context) ProbeResult
+	AGY      func(context.Context) ProbeResult
+	OpenCode func(context.Context, []string) ProbeResult
 }
 
 func NormalizeProvider(value string) (string, error) {
