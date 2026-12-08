@@ -255,9 +255,22 @@ func (s *State) Enqueue(ctx context.Context, partition, sweep string, value repo
 		return tx.Model(&fullSync{}).Where("partition = ? AND state = ?", partition, "running").Update("exported_sessions", gorm.Expr("exported_sessions+1")).Error
 	})
 }
-func (s *State) next(ctx context.Context, partition string, priority ...int) (out queued, err error) {
+func (s *State) next(ctx context.Context, partition string, priority ...int) (queued, error) {
+	return s.nextCompatible(ctx, partition, true, priority...)
+}
+
+func (s *State) nextCompatible(ctx context.Context, partition string, openCodeSupported bool, priority ...int) (out queued, err error) {
 	err = s.db.View(ctx, func(_ context.Context, db *gorm.DB) error {
 		query := db.Where("partition = ?", partition).Where("batch_id NOT IN (SELECT batch_id FROM reporting_batch_retries WHERE next_attempt_at_ms > ?)", time.Now().UnixMilli())
+		if !openCodeSupported {
+			query = query.Where(`NOT EXISTS (
+				SELECT 1 FROM reporting_checkpoints c
+				WHERE c.partition = reporting_outbox.partition AND c.source_key = reporting_outbox.source_key AND c.provider = ?
+			) AND NOT EXISTS (
+				SELECT 1 FROM json_each(CAST(reporting_outbox.body AS TEXT), '$.status') AS st
+				WHERE json_extract(st.value, '$.provider') = ?
+			)`, reportingv1.OpenCodeProvider, reportingv1.OpenCodeProvider)
+		}
 		if len(priority) > 0 {
 			query = query.Where("priority <= ?", priority[0])
 		}

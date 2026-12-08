@@ -6,7 +6,7 @@ import (
 )
 
 func TestProviderRegistryConsistency(t *testing.T) {
-	want := []string{"codex", "cursor", "grok", "dsh", "agy"}
+	want := []string{"codex", "cursor", "grok", "dsh", "agy", "opencode"}
 	if got := ProviderIDs(); !slices.Equal(got, want) {
 		t.Fatalf("ProviderIDs() = %v, want %v", got, want)
 	}
@@ -22,7 +22,7 @@ func TestProviderRegistryConsistency(t *testing.T) {
 		if _, ok := LookupProvider(spec.ID); !ok {
 			t.Fatalf("LookupProvider(%q) = false", spec.ID)
 		}
-		if !AllowedSourceKind(spec.ID, "") {
+		if spec.ID != OpenCodeProvider && !AllowedSourceKind(spec.ID, "") {
 			t.Fatalf("provider %q must allow empty source_kind", spec.ID)
 		}
 		if spec.SupportsLifecycleCapsule {

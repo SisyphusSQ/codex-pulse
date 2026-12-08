@@ -25,6 +25,7 @@ type ReportingPage struct {
 	Authority bool
 }
 type ReportingSource struct {
+	OpenCodeSourceIDs                 []string
 	HomeID, Path, DeviceID, Partition string
 	Inode                             int64
 	StartAtMS                         int64
@@ -42,6 +43,8 @@ func (r *Repository) ReportingPage(ctx context.Context, provider string, source 
 		switch provider {
 		case "codex":
 			return exportReportingCodex(db, source, after, &page)
+		case reportingv1.OpenCodeProvider:
+			return exportReportingOpenCode(db, source, after, &page)
 		case "cursor", "grok", "dsh", "agy":
 			return exportReportingAgent(db, provider, source, after, &page)
 		default:
@@ -472,7 +475,10 @@ func (r *Repository) ReportingPartition(ctx context.Context, provider string) (k
 
 // ReportingStatus reads coverage independently of online/pairing state.
 func (r *Repository) ReportingStatus(ctx context.Context, provider string, source ReportingSource) (status reportingv1.DeviceStatus, err error) {
-	if provider != "codex" && provider != "cursor" && provider != "grok" && provider != "dsh" && provider != "agy" {
+	if provider == reportingv1.OpenCodeProvider {
+		return r.reportingOpenCodeStatus(ctx, source)
+	}
+	if !reportingv1.ValidProvider(provider) {
 		return status, ErrReportingSource
 	}
 	status = reportingv1.DeviceStatus{Provider: provider, Status: "source_unavailable"}

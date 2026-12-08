@@ -3,6 +3,7 @@ package reporting
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"time"
 
@@ -361,6 +362,7 @@ func (r *Runtime) cycle(ctx context.Context, cfg credentialSettings) (again bool
 	}
 	defer client.Close()
 	var deferred error
+	var caps syncCapabilities
 	drain := func(limit int, priority ...int) error {
 		started := time.Now()
 		for range limit {
@@ -368,7 +370,7 @@ func (r *Runtime) cycle(ctx context.Context, cfg credentialSettings) (again bool
 				deferred = ErrBatchDeferred
 				break
 			}
-			item, err := r.state.next(ctx, cfg.partition(), priority...)
+			item, err := r.state.nextCompatible(ctx, cfg.partition(), caps.OpenCodeSummary, priority...)
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				break
 			}
@@ -431,7 +433,6 @@ func (r *Runtime) cycle(ctx context.Context, cfg credentialSettings) (again bool
 			record("codex", err)
 		}
 	}
-	var caps syncCapabilities
 	var capsErr error
 	_, hasPaidCredits := r.source.(interface {
 		PaidCreditFacts(context.Context, int64) ([]FactsGroup, error)
@@ -446,6 +447,20 @@ func (r *Runtime) cycle(ctx context.Context, cfg credentialSettings) (again bool
 			returnErr = capsErr
 		}
 	}
+	sessionProviders := providers
+	openCodeUnsupported := false
+	if !caps.OpenCodeSummary {
+		if capsErr == nil && (hasPaidCredits || hasAGYAccountUsage) {
+			openCodeStatus, err := r.source.Status(ctx, reportingv1.OpenCodeProvider, cfg.HistoryStartAtMS)
+			openCodeUnsupported = err == nil && openCodeStatus.CollectedAtMS != nil && openCodeStatus.Status != "disabled"
+		}
+		sessionProviders = slices.DeleteFunc(slices.Clone(providers), func(provider string) bool {
+			return provider == reportingv1.OpenCodeProvider
+		})
+	}
+	providers = slices.DeleteFunc(slices.Clone(providers), func(provider string) bool {
+		return provider == reportingv1.OpenCodeProvider
+	})
 	if source, ok := r.source.(interface {
 		PaidCreditFacts(context.Context, int64) ([]FactsGroup, error)
 	}); ok && capsErr == nil && caps.PaidCredits {
@@ -524,7 +539,17 @@ func (r *Runtime) cycle(ctx context.Context, cfg credentialSettings) (again bool
 		unavailableProviders[provider] = unavailableProviders[provider] || unavailable
 		record(provider, err)
 	}
-	for _, provider := range providers {
+	for _, provider := range sessionProviders {
+		if provider == reportingv1.OpenCodeProvider {
+			facts, err := r.source.Status(ctx, provider, cfg.HistoryStartAtMS)
+			if err != nil {
+				record(provider, err)
+				continue
+			}
+			if facts.CollectedAtMS == nil || facts.Status == "disabled" {
+				continue
+			}
+		}
 		more, unavailable, err := r.exportSessions(ctx, cfg, provider, now)
 		again = again || more
 		missing = missing || unavailable
@@ -533,6 +558,9 @@ func (r *Runtime) cycle(ctx context.Context, cfg credentialSettings) (again bool
 	}
 	if missing {
 		cfg.State = "partial"
+	}
+	if openCodeUnsupported {
+		cfg.State = "opencode_center_unsupported"
 	}
 	status, err := r.state.Status(ctx)
 	if err != nil {
@@ -566,7 +594,25 @@ func (r *Runtime) cycle(ctx context.Context, cfg credentialSettings) (again bool
 			facts.FullSyncState = status.FullSyncState
 			statuses = append(statuses, facts)
 		}
-		if _, err := r.state.EnqueueFactGroups(ctx, cfg.partition(), []FactsGroup{{Key: reportingv1.Key("device-status"), Batch: reportingv1.Batch{Status: statuses}}}, -2); err != nil {
+		groups := []FactsGroup{{Key: reportingv1.Key("device-status"), Batch: reportingv1.Batch{Status: statuses}}}
+		if caps.OpenCodeSummary {
+			fact, err := r.source.Status(ctx, reportingv1.OpenCodeProvider, cfg.HistoryStartAtMS)
+			if err != nil {
+				record(reportingv1.OpenCodeProvider, err)
+			} else {
+				fact.Provider = reportingv1.OpenCodeProvider
+				fact.Version = r.version
+				fact.SyncCheckedAtMS = &now
+				fact.PendingBatches = status.PendingBatches
+				fact.SyncState = "ready"
+				if fact.Status == "partial" || fact.Status == "source_unavailable" {
+					fact.SyncState = fact.Status
+				}
+				fact.FullSyncState = status.FullSyncState
+				groups = append(groups, FactsGroup{Key: reportingv1.Key("device-status", fact.Provider), Batch: reportingv1.Batch{Status: []reportingv1.DeviceStatus{fact}}})
+			}
+		}
+		if _, err := r.state.EnqueueFactGroups(ctx, cfg.partition(), groups, -2); err != nil {
 			return false, err
 		}
 		cursor.NextDueAtMS = now + cfg.IntervalSeconds*1000
@@ -590,8 +636,11 @@ func (r *Runtime) cycle(ctx context.Context, cfg credentialSettings) (again bool
 	if err != nil {
 		return false, ErrUnavailable
 	}
-	again = again || pending.PendingBatches > 0
-	if returnErr == nil && !again {
+	if pending.PendingBatches > 0 {
+		_, eligible := r.state.nextCompatible(ctx, cfg.partition(), caps.OpenCodeSummary)
+		again = again || eligible == nil
+	}
+	if returnErr == nil && !again && !openCodeUnsupported && pending.PendingBatches == 0 {
 		if err := r.state.finishFullSync(ctx, cfg.partition()); err != nil {
 			return false, ErrUnavailable
 		}

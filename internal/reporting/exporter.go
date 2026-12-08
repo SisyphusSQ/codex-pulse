@@ -7,6 +7,7 @@ import (
 	"time"
 
 	reportingv1 "github.com/SisyphusSQ/codex-pulse/api/codexpulse/reporting/v1"
+	"github.com/SisyphusSQ/codex-pulse/internal/opencodeprovider"
 	"github.com/SisyphusSQ/codex-pulse/internal/preferences"
 	"github.com/SisyphusSQ/codex-pulse/internal/store"
 )
@@ -46,6 +47,8 @@ func (e *Exporter) source(ctx context.Context, provider string, start int64) (st
 		intent = prefs.Providers.DSH.Intent
 	case "agy":
 		intent = prefs.Providers.AGY.Intent
+	case reportingv1.OpenCodeProvider:
+		intent = prefs.Providers.OpenCode.Intent
 	case "grok":
 		intent = prefs.Providers.Grok.Intent
 	default:
@@ -62,6 +65,15 @@ func (e *Exporter) source(ctx context.Context, provider string, start int64) (st
 		return store.ReportingSource{}, err
 	}
 	s := store.ReportingSource{StartAtMS: start, Partition: partition, HomeID: e.state.HomeID("provider", provider, partition)}
+	if provider == reportingv1.OpenCodeProvider {
+		ids, visible := opencodeprovider.ReportingLocations(prefs.OpenCodeDatabasePaths)
+		if !visible {
+			return s, store.ErrReportingSource
+		}
+		s.OpenCodeSourceIDs = ids
+		s.Partition = reportingv1.Key(ids...)
+		s.HomeID = e.state.HomeID("provider", provider, s.Partition)
+	}
 	if provider == "codex" {
 		if prefs.CodexHome == nil {
 			return s, store.ErrReportingSource
