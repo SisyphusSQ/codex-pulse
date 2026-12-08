@@ -269,6 +269,8 @@ struct OverviewStateView: View {
             loading("准备启动…")
         case .loading(let message):
             loading(message)
+        case .readyWithoutProvider:
+            NoEnabledProviderView { model.navigate(to: .settings) }
         case .overview(let overview):
             overviewContent(overview)
         case .partial(let overview):

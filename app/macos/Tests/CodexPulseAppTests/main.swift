@@ -3620,6 +3620,7 @@ private actor StateRecorder {
         case .starting: phases.append("starting")
         case .handshaking: phases.append("handshaking")
         case .loadingOverview: phases.append("loading_overview")
+        case .readyWithoutProvider: phases.append("ready_without_provider")
         case .normal: phases.append("normal")
         case .partial: phases.append("partial")
         case .recovery: phases.append("recovery")
@@ -8337,6 +8338,28 @@ private func testProviderSwitchDiscardsInFlightOverview() async throws {
         model.selectedProvider == .codex && model.presentation?.provider == .codex,
         "a cancelled Cursor response must not overwrite the restored Codex context"
     )
+    _ = await model.shutdown()
+}
+
+@MainActor
+private func testOpenCodeOnlyStartupReachesReadyWithoutProviderOverview() async throws {
+    let core = FakeCore(bootstrap: makeNormalBootstrap(), responses: makeResponses())
+    await core.setSettingsResponses([
+        makeSettingsResponse(revision: "opencode-only", quotaEnabled: false,
+                             providers: [makeProviderSnapshot(.opencode)]),
+    ], updateFailure: false)
+    let model = AppModel(
+        runtime: AppRuntime(supervisor: FakeSupervisor(), clientFactory: { _ in core }),
+        providerDefaults: .standard,
+        persistsProviderSelection: false
+    )
+    model.start()
+    try await waitUntil("OpenCode-only runtime ready") {
+        await MainActor.run { model.state == .readyWithoutProvider }
+    }
+    let quotaRequests = await core.recordedQuotaRequests()
+    try expect(model.selectedProvider == nil && quotaRequests.isEmpty,
+               "OpenCode-only startup must not select a provider overview or request quota")
     _ = await model.shutdown()
 }
 
@@ -14231,6 +14254,7 @@ struct CodexPulseAppTestMain {
 		try await testPageProviderSwitchDoesNotReloadIndependentCursorStatus()
 		try await testCodexStatusRequestsRemainIndependentFromCursorPage()
 		try await testProviderSwitchDiscardsInFlightOverview()
+		try await testOpenCodeOnlyStartupReachesReadyWithoutProviderOverview()
 		try await testRuntimeCursorSwitchRequestsMonthlyOverviewAndIndependentTodaySummary()
 		try await testGrokProviderDoesNotExposeOrRequestInvocationStatistics()
 		try await testCursorProviderDoesNotExposeOrRequestInvocationStatistics()

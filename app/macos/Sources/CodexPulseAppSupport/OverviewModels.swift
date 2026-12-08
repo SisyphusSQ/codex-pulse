@@ -356,6 +356,7 @@ public enum CoreConnectionState: Sendable {
     case starting
     case handshaking
     case loadingOverview
+    case readyWithoutProvider
     case normal(OverviewSnapshot)
     case partial(OverviewSnapshot, [AppNotice])
     case recovery(Codexpulse_Core_V1_MigrationRecoverySnapshot)
@@ -3232,6 +3233,7 @@ public struct CursorOverviewSummaryPresentation: Equatable, Sendable {
 public enum AppViewState: Equatable, Sendable {
     case idle
     case loading(String)
+    case readyWithoutProvider
     case overview(OverviewPresentation)
     case partial(OverviewPresentation)
     case stale(OverviewPresentation, AppNotice)
@@ -3251,6 +3253,7 @@ public enum AppViewState: Equatable, Sendable {
         case .starting: self = .loading(localization.textValue("正在启动核心组件…"))
         case .handshaking: self = .loading(localization.textValue("正在连接核心组件…"))
         case .loadingOverview: self = .loading(localization.textValue("正在加载概览…"))
+        case .readyWithoutProvider: self = .readyWithoutProvider
         case .normal(let snapshot):
             let presentation = snapshot.presentation(for: localization)
             self = presentation.isPartial ? .partial(presentation) : .overview(presentation)

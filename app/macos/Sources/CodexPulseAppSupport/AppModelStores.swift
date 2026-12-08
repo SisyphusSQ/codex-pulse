@@ -41,7 +41,7 @@ public enum StatusBarFallbackPhase: Equatable, Sendable {
             self = .recovery
         case .unavailable:
             self = .unavailable
-        case .overview, .partial, .stale:
+        case .readyWithoutProvider, .overview, .partial, .stale:
             self = .ready
         case .idle, .cancelled, .shuttingDown, .stopped:
             self = .idle
