@@ -4,7 +4,7 @@ import {useIsFetching, useQueryClient} from '@tanstack/react-query';
 import {refreshQueriesWithFeedback, useFeedbackQuery as useQuery} from '../components/QueryNotifications';
 import { Link,useSearchParams } from 'react-router-dom';
 import type { EChartsCoreOption } from 'echarts/core';
-import { getDevices, getAnnual, getBreakdown, type StatsFilter, type Decimal, type Slice } from '../api/statistics';
+import { getDevices, getAnnual, getBreakdown, statsParams, type StatsFilter, type Decimal, type Slice } from '../api/statistics';
 import { getUsage, type Usage } from '../api/usage';
 import { usageChartOption } from '../components/ModelTrend';
 import { SourceTable } from '../components/SourceTable';
@@ -104,23 +104,29 @@ function BreakdownQuery({filter,kind,distribution=false}:{filter:StatsFilter;kin
 export default function Overview() {
   const queryClient = useQueryClient();
   const machineFetching = useIsFetching({ queryKey: ['statistics', 'source-usage'] }) > 0;
-  const [params]=useSearchParams();
-  const [filter, setFilter] = useState(()=>({...initialFilter([1,7,30,90].includes(Number(params.get('days')))?Number(params.get('days')):1),...Object.fromEntries([...params].filter(([key])=>['start_date','end_date_exclusive','time_zone','provider','client_id'].includes(key)))}));
+  const [params,setParams]=useSearchParams();
+  const [filter, setFilter] = useState(()=>initialFilter([1,7,30,90].includes(Number(params.get('days')))?Number(params.get('days')):1,params));
+  function changeFilter(value: StatsFilter) {
+    setFilter(value);
+    setParams(statsParams(value),{replace:true});
+  }
   const [breakdown,setBreakdown]=useState<'providers'|'models'>('providers');
   const usage = useQuery({ queryKey: ['usage', filter], queryFn: ({ signal }) => getUsage(filter, signal), refetchInterval: 60_000 });
   const { start_date: _start, end_date_exclusive: _end, ...annualFilter } = filter;
   const query = useQuery({ queryKey: ['statistics', 'annual', annualFilter], queryFn: ({ signal }) => getAnnual(filter, signal), refetchInterval: 300_000 });
   const showMachineUsage = !filter.provider || filter.provider === 'codex';
+  const openCodeOnly = filter.provider === 'opencode';
   const data=query.data;
   const totals=usage.data?.totals;
-  const annualEmpty = data ? data.heatmap_totals ? emptyUsage(data.heatmap_totals) : data.heatmap.every(day=>emptyUsage(day.totals)) && (data.heatmap_activity.total_tokens===null || data.heatmap_activity.total_tokens==='0') : false;
+  const coverage=usage.data?.coverage;
+  const annualEmpty = data ? data.heatmap_totals ? emptyUsage(data.heatmap_totals, data.heatmap_coverage) : data.heatmap.every(day=>emptyUsage(day.totals, data.heatmap_coverage)) && (data.heatmap_activity.total_tokens===null || data.heatmap_activity.total_tokens==='0') : false;
   const annualValue = (value: Decimal) => value ?? (annualEmpty ? '0' : null);
-  const annualTokens = data?.heatmap_totals ? usageDecimal(data.heatmap_totals,'total_tokens') : annualValue(data?.heatmap_activity.total_tokens??null);
-  const annualCost = data?.heatmap_totals ? usageDecimal(data.heatmap_totals,'cost_micro_usd') : annualValue(null);
+  const annualTokens = data?.heatmap_totals ? usageDecimal(data.heatmap_totals,'total_tokens',data.heatmap_coverage) : annualValue(data?.heatmap_activity.total_tokens??null);
+  const annualCost = data?.heatmap_totals ? usageDecimal(data.heatmap_totals,'cost_micro_usd',data.heatmap_coverage) : annualValue(null);
   const sources=useQuery({queryKey:['devices','status'],queryFn:({signal})=>getDevices(signal)});
   const devices=(sources.data??[]).filter(d=>d.revoked_at_ms===null&&(!filter.client_id||d.id===filter.client_id)).map(d=>({...d,providers:d.providers.filter(p=>!filter.provider||p.provider===filter.provider)}));
   return <section className="overview-page">
-    <StatsFilters value={filter} onChange={v=>{setFilter(v);}} refresh={() => {void refreshQueriesWithFeedback(queryClient,{queryKey:['statistics'],type:'active'});void refreshQueriesWithFeedback(queryClient,{queryKey:['usage'],type:'active'});}} busy={query.isFetching||usage.isFetching||machineFetching} />
+    <StatsFilters value={filter} onChange={changeFilter} refresh={() => {void refreshQueriesWithFeedback(queryClient,{queryKey:['statistics'],type:'active'});void refreshQueriesWithFeedback(queryClient,{queryKey:['usage'],type:'active'});}} busy={query.isFetching||usage.isFetching||machineFetching} />
     {query.isPending ? <SectionPlaceholder title="全年活动" height={300} /> : query.error && !data ? <Card title="全年活动"><ErrorState error={query.error} retry={() => void query.refetch()} /></Card> : data && <>
 
       <Card className="overview-activity" title="全年活动" extra={<div className="annual-actions">{data.heatmap_coverage.stale && <span className="metric-note">采集陈旧</span>}<Popover trigger="click" placement="bottomRight" content={<div className="evidence-popover">
@@ -134,30 +140,30 @@ export default function Overview() {
         </div>}><Button type="text" size="small">年度活动统计</Button></Popover></div>}>
         <div className="annual-totals" aria-label="年度用量汇总">
           <div><Statistic title="近 365 天 Token 总量" value={annualTokens??'—'} formatter={()=>usageTokens(annualTokens)} /></div>
-          <div><Statistic title={filter.provider==='agy'?'近 365 天模型 API 公价估算':'近 365 天 API 等价成本'} value={annualCost??'—'} formatter={()=><UsageCost value={annualCost} status={data.heatmap_totals?.cost_status}/>} /></div>
+          <div><Statistic title={filter.provider==='agy'?'近 365 天模型 API 公价估算':'近 365 天 API 等价成本'} value={annualCost??'—'} formatter={()=>openCodeOnly?'未计价':<UsageCost value={annualCost} status={data.heatmap_totals?.cost_status}/>} /></div>
           <div><Statistic title="单日 Token 使用峰值" value={annualValue(data.heatmap_activity.peak_daily_tokens)??'—'} formatter={()=>usageTokens(annualValue(data.heatmap_activity.peak_daily_tokens))} /></div>
           <div><Statistic title="最长连续天数" value={annualValue(data.heatmap_activity.longest_streak_days)??'—'} formatter={()=>usageInteger(annualValue(data.heatmap_activity.longest_streak_days))} suffix={annualValue(data.heatmap_activity.longest_streak_days)===null?undefined:'天'} /></div>
           <div><Statistic title="当前连续天数" value={annualValue(data.heatmap_activity.current_streak_days)??'—'} formatter={()=>usageInteger(annualValue(data.heatmap_activity.current_streak_days))} suffix={annualValue(data.heatmap_activity.current_streak_days)===null?undefined:'天'} /></div>
         </div>
-        {data.heatmap.length ? <ActivityHeatmap days={data.heatmap} /> : <EmptyState description="年度活动暂时不可用" />}
+        {data.heatmap.length ? <ActivityHeatmap days={data.heatmap} emptyAsZero={!openCodeOnly} /> : <EmptyState description="年度活动暂时不可用" />}
         <div className="activity-scope"><span>{dayjs(data.heatmap_range.start_at_ms).tz(filter.time_zone).format('YYYY-MM-DD')} 至 {dayjs(data.heatmap_range.end_at_ms).tz(filter.time_zone).subtract(1, 'day').format('YYYY-MM-DD')}</span><span>{filter.time_zone}</span><span>{filter.provider ? providerLabel(filter.provider) : '全部客户端'}</span></div>
       </Card>
     </>}
       <Card className="summary-band" style={{ minHeight: 132 }}>
 
         {!totals && usage.isPending ? <LoadingState label="正在读取范围用量…" /> : usage.error && !totals ? <ErrorState error={usage.error} retry={() => void usage.refetch()} /> : totals && <div className="metric-grid overview-kpis">
-        <div><Statistic title="当前范围 Token 总量" value={usageDecimal(totals,'total_tokens')??'—'} formatter={() => usageTokens(usageDecimal(totals,'total_tokens'))} /><div className="metric-note">输入 {usageTokens(usageDecimal(totals,'input_tokens'))} · 输出 {usageTokens(usageDecimal(totals,'output_tokens'))}</div></div>
-        <div><Statistic title={filter.provider==='agy'?'当前范围模型 API 公价估算':'当前范围 API 等价成本'} value={usageDecimal(totals,'cost_micro_usd')??'—'} formatter={() => <UsageCost value={usageDecimal(totals,'cost_micro_usd')} status={totals.cost_status}/>} />{filter.provider==='agy'&&<div className="metric-note">按版本化公开 API 参考价估算 · 非订阅实际扣费</div>}</div>
-        {filter.provider!=='opencode'&&<div><Statistic title="活跃会话" value={totals.sessions} formatter={() => integer(totals.sessions)} /></div>}
+        <div><Statistic title="当前范围 Token 总量" value={usageDecimal(totals,'total_tokens',coverage)??'—'} formatter={() => usageTokens(usageDecimal(totals,'total_tokens',coverage))} /><div className="metric-note">输入 {usageTokens(usageDecimal(totals,'input_tokens',coverage))} · 输出 {usageTokens(usageDecimal(totals,'output_tokens',coverage))}</div></div>
+        <div><Statistic title={filter.provider==='agy'?'当前范围模型 API 公价估算':'当前范围 API 等价成本'} value={usageDecimal(totals,'cost_micro_usd',coverage)??'—'} formatter={() => openCodeOnly?'未计价':<UsageCost value={usageDecimal(totals,'cost_micro_usd',coverage)} status={totals.cost_status}/>} />{filter.provider==='agy'&&<div className="metric-note">按版本化公开 API 参考价估算 · 非订阅实际扣费</div>}</div>
+        {!openCodeOnly&&<div><Statistic title="活跃会话" value={totals.sessions} formatter={() => integer(totals.sessions)} /></div>}
       </div>}</Card>
 
-      <DeferredSection title={filter.provider==='opencode'?'活动分布':'活动分布与高消耗会话'} height={530}><IndependentOverviewActivity filter={filter} onDay={date=>setFilter({...filter,start_date:date,end_date_exclusive:dayjs(date).add(1,'day').format('YYYY-MM-DD')})}/></DeferredSection>
-      {showMachineUsage && <DeferredSection title="各机器采集的 Codex 用量" height={280}><MachineUsage filter={filter} onSelect={client_id=>setFilter({...filter,client_id})}/></DeferredSection>}
+      <DeferredSection title={filter.provider==='opencode'?'活动分布':'活动分布与高消耗会话'} height={530}><IndependentOverviewActivity filter={filter} onDay={date=>changeFilter({...filter,start_date:date,end_date_exclusive:dayjs(date).add(1,'day').format('YYYY-MM-DD')})}/></DeferredSection>
+      {showMachineUsage && <DeferredSection title="各机器采集的 Codex 用量" height={280}><MachineUsage filter={filter} onSelect={client_id=>changeFilter({...filter,client_id})}/></DeferredSection>}
       <DeferredSection title="模型用量趋势" height={400}>
         <OverviewUsageTrend filter={filter} usage={usage} />
       </DeferredSection>
         <div className="overview-support">
-          <DeferredSection title="平台 / 模型明细" height={360}><Card title="平台 / 模型明细" extra={<div className="overview-chart-controls"><Segmented size="small" aria-label="用量明细维度" value={breakdown} options={[{value:'providers',label:'平台'},{value:'models',label:'模型'}]} onChange={value=>setBreakdown(value as 'providers'|'models')} /><Link to="/usage/models">查看用量</Link></div>}><BreakdownQuery filter={filter} kind={breakdown}/></Card></DeferredSection>
+          <DeferredSection title="平台 / 模型明细" height={360}><Card title="平台 / 模型明细" extra={<div className="overview-chart-controls"><Segmented size="small" aria-label="用量明细维度" value={breakdown} options={[{value:'providers',label:'平台'},{value:'models',label:'模型'}]} onChange={value=>setBreakdown(value as 'providers'|'models')} /><Link to={{pathname:'/usage/models',search:new URLSearchParams(statsParams(filter)).toString()}}>查看用量</Link></div>}><BreakdownQuery filter={filter} kind={breakdown}/></Card></DeferredSection>
           <Card title="采集来源" extra={<Link to="/usage/sources">查看全部{devices.length>3?` (${devices.length})`:''}</Link>}>
             {sources.isPending?<LoadingState label="正在读取采集证据…" />:sources.error&&!sources.data?<ErrorState error={sources.error} retry={()=>void sources.refetch()} />:<>
 

@@ -5,8 +5,8 @@ import {Link,useSearchParams} from 'react-router-dom';
 import {getUsage} from '../api/usage';
 import type {UsageModel} from '../api/usage';
 import {decimalSorter} from '../components/sorting';
-import type {Slice,Totals} from '../api/statistics';
-import {tokens,dollars,integer,providerLabel,summaryProviderOrder} from '../format';
+import {statsParams,type Slice,type StatsFilter,type Totals} from '../api/statistics';
+import {tokens,dollars,integer,providerLabel} from '../format';
 import {initialFilter,StatsFilters} from '../components/StatsFilters';
 import {CacheHitRateCell} from '../components/CacheHitRate';
 import {CoverageNotice} from '../components/CoverageNotice';
@@ -19,19 +19,23 @@ const key=(r:{provider:string;model:string})=>`${r.provider}:${r.model}`;
 function estimatedLabel(provider:string){return provider==='codex'?'API 折算成本':provider==='cursor'?'文档价目估算':provider==='grok'?'xAI 参考价估算':provider==='dsh'||provider==='agy'?'模型 API 公价估算':'参考价估算合计';}
 function totalDetails(t:Totals){return [{key:'input',label:'输入 Token',children:tokens(t.input_tokens)},{key:'cached',label:'缓存读取 Token',children:tokens(t.cached_tokens)},{key:'write',label:'缓存写入 Token',children:tokens(t.cache_write_tokens)},{key:'output',label:'输出 Token',children:tokens(t.output_tokens)},{key:'reasoning',label:'独立 reasoning Token',children:tokens(t.reasoning_tokens)},{key:'version',label:'历史价格版本',children:t.pricing_versions.length?t.pricing_versions.join('、'):'未提供价格证据'}];}
 export default function Usage(){
- const [params]=useSearchParams();
- const [filter,setFilter]=useState(()=>({...initialFilter(),provider:(summaryProviderOrder as readonly string[]).includes(params.get('provider')??'')?params.get('provider')!:'',model:params.get('model')??''}));
+ const [params,setParams]=useSearchParams();
+ const [filter,setFilter]=useState(()=>({...initialFilter(30,params),model:params.get('model')??''}));
  const [metric,setMetric]=useState<Metric>('tokens');const [chosen,setChosen]=useState<string[]|null>(null);
+ function changeFilter(value:StatsFilter){
+  const next={...value,model:value.model??''};
+  setFilter(next);setChosen(null);setParams(statsParams(next),{replace:true});
+ }
  const query=useQuery({queryKey:['usage',filter],queryFn:({signal})=>getUsage(filter,signal),refetchInterval:60_000});const data=query.data;
  const available=data?.models??[];
  const selection=chosen?.filter(v=>available.some(r=>key(r)===v))??available.slice(0,12).map(key);
  const option=useMemo(()=>data?usageChartOption(data,metric,selection):{},[data,metric,selection.join('\x00')]);
  return <section className="usage-page">
- <StatsFilters value={filter} onChange={v=>{setFilter({...v,model:v.model??''});setChosen(null);}} refresh={()=>void query.refetch()} busy={query.isFetching} extra={<Select className="model-filter" aria-label="用量模型" value={filter.model} showSearch={{optionFilterProp:'label'}} onChange={model=>{setFilter({...filter,model});setChosen(null);}} options={[{value:'',label:'全部模型'},...[...new Set(available.map(r=>r.model))].map(value=>({value,label:value==='unknown'?'模型未归因':value}))]} />} />
+ <StatsFilters value={filter} onChange={changeFilter} refresh={()=>void query.refetch()} busy={query.isFetching} extra={<Select className="model-filter" aria-label="用量模型" value={filter.model} showSearch={{optionFilterProp:'label'}} onChange={model=>changeFilter({...filter,model})} options={[{value:'',label:'全部模型'},...[...new Set(available.map(r=>r.model))].map(value=>({value,label:value==='unknown'?'模型未归因':value}))]} />} />
  {query.isPending?<LoadingState />:query.error&&!data?<ErrorState error={query.error} retry={()=>void query.refetch()} />:data&&<>
 
  <Card className="summary-band"><div className="metric-grid usage-kpis"><div><Statistic title="Token 总量" value={data.totals.total_tokens??'未知'} formatter={()=>tokens(data.totals.total_tokens)} /><div className="metric-note">输入 {tokens(data.totals.input_tokens)} · 输出 {tokens(data.totals.output_tokens)}</div></div>
- <div><Statistic title={estimatedLabel(filter.provider)} value={data.totals.cost_micro_usd??'未知'} formatter={()=>dollars(data.totals.cost_micro_usd)} /><div className="metric-note">{data.totals.cost_status==='partial'?'已知金额小计':'按历史费率计算'} · {filter.provider==='agy'?'模型 API 公价估算，非订阅实际扣费':'估算'}</div></div>
+ <div><Statistic title={estimatedLabel(filter.provider)} value={data.totals.cost_micro_usd??'未知'} formatter={()=>filter.provider==='opencode'?'未计价':dollars(data.totals.cost_micro_usd)} />{filter.provider!=='opencode'&&<div className="metric-note">{data.totals.cost_status==='partial'?'已知金额小计':'按历史费率计算'} · {filter.provider==='agy'?'模型 API 公价估算，非订阅实际扣费':'估算'}</div>}</div>
  <div><Statistic title={filter.provider==='cursor'?'Cursor 上报费用':filter.provider==='grok'?'Grok 上报费用':'来源上报费用'} value={data.totals.reported_charge_micro_usd??'未知'} formatter={()=>dollars(data.totals.reported_charge_micro_usd)} /><div className="metric-note">{filter.provider==='agy'?'Antigravity 仅提供模型 API 公价估算，无平台扣费账单':`${data.totals.reported_charge_status==='partial'?'已知上报金额小计':'数据源提供的金额'} · 与估算分开展示`}</div></div>
  <div><Statistic title="未定价记录" value={data.coverage.unpriced_facts} formatter={()=>integer(data.coverage.unpriced_facts)} /><div className="metric-note">缺失Token或价格不计作免费</div></div></div></Card>
  <CoverageNotice coverage={data.coverage} zone={filter.time_zone} />

@@ -16,6 +16,15 @@ it('shows estimated and reported separately, with full raw model filter',async()
  render(<QueryClientProvider client={createQueryClient()}><MemoryRouter initialEntries={['/quota?view=usage&provider=codex&model=gpt-6.1-sol']}><Usage /></MemoryRouter></QueryClientProvider>);
  await screen.findByText('API 折算成本');expect(screen.getByText('50.0%')).toBeInTheDocument();expect(screen.getByText('已知上报金额小计 · 与估算分开展示')).toBeInTheDocument();expect(screen.getAllByText('$123.46').length).toBeGreaterThan(0);expect(screen.getAllByText('$5.00').length).toBeGreaterThan(0);expect(fetcher.mock.calls.some(([u])=>String(u).includes('model=gpt-6.1-sol'))).toBe(true);expect(screen.getByText('缓存写入 Token')).toBeInTheDocument();
 });
+it('restores the OpenCode date and device deep link without a pricing claim',async()=>{
+ const value=data();value.totals={...value.totals,total_tokens:'90093',cost_micro_usd:null,reported_charge_micro_usd:null,cost_status:'unknown'};
+ fetcher.mockImplementation(async url=>new Response(JSON.stringify({code:200,data:String(url).includes('/devices/status')?[]:value})));
+ render(<QueryClientProvider client={createQueryClient()}><MemoryRouter initialEntries={['/usage/models?provider=opencode&client_id=collector-1&start_date=2026-12-01&end_date_exclusive=2026-12-09&time_zone=Asia%2FShanghai']}><Usage /></MemoryRouter></QueryClientProvider>);
+ expect(await screen.findByText('未计价')).toBeInTheDocument();
+ expect(screen.queryByText(/按历史费率计算/)).not.toBeInTheDocument();
+ const request=fetcher.mock.calls.map(([url])=>new URL(String(url),'http://localhost')).find(url=>url.pathname.endsWith('/statistics/usage'))!;
+ expect(Object.fromEntries(request.searchParams)).toMatchObject({provider:'opencode',client_id:'collector-1',start_date:'2026-12-01',end_date_exclusive:'2026-12-09',time_zone:'Asia/Shanghai'});
+});
 it('leaves unknown model day buckets empty',()=>{const d=data();d.trend.push({...d.trend[0],date:'2026-10-02'});const o=usageChartOption(d,'cost',['codex:gpt-6.1-sol']);const series=o.series as {data:(number|null)[];type:string;stack?:string}[];expect(series[0].data).toEqual([123.456789,null]);expect(series[0].type).toBe('bar');expect(series[0].stack).toBeUndefined();});
 
 it('stacks model bars while retaining zero, missing and partial costs',()=>{const d=data();d.models.push({...d.models[0],model:'other'});d.model_days.push({provider:'codex',model:'other',date:'2026-10-01',totals:{...d.totals,cost_micro_usd:'0'}});d.trend.push({...d.trend[0],date:'2026-10-02'});const o=usageChartOption(d,'cost',['codex:gpt-6.1-sol','codex:other']);const series=o.series as {type:string;stack:string;data:(number|null)[]}[];expect(series.every(s=>s.type==='bar'&&s.stack==='models')).toBe(true);expect(series[1].data).toEqual([0,null]);const tooltip=o.tooltip as {formatter(p:unknown):string};expect(tooltip.formatter([{seriesName:'Codex · gpt-6.1-sol',dataIndex:0,value:123.456789}])).toContain('已知小计');});

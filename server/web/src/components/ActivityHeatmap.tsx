@@ -5,7 +5,7 @@ import { dayjs } from '../format';
 import { usageDecimal, usageTokens } from './usageDisplay';
 
 // 参考掘金正值的 50/75/90 分位色阶；只决定颜色，日值与年度指标仍由 Server 提供。
-export function activityCalendar(days: Day[]) {
+export function activityCalendar(days: Day[], emptyAsZero = true) {
   if (!days.length) return { cells: [], months: [], weeks: 0 };
   const positives = days.flatMap(day => day.totals.total_tokens !== null && BigInt(day.totals.total_tokens) > 0n ? [BigInt(day.totals.total_tokens)] : []).sort((a,b) => a < b ? -1 : a > b ? 1 : 0);
   const thresholds = [50, 75, 90].map(percent => {
@@ -20,10 +20,10 @@ export function activityCalendar(days: Day[]) {
   const leading = first.day();
   const cells = days.map(day => {
     const offset = dayjs.utc(day.date).diff(first, 'day');
-    const display = usageDecimal(day.totals, 'total_tokens');
+    const display = emptyAsZero ? usageDecimal(day.totals, 'total_tokens') : day.totals.total_tokens;
     const value = display === null ? null : BigInt(display);
     const intensity = value === null ? 'unknown' : value === 0n ? 'none' : `level-${1 + thresholds.filter(threshold => value > threshold).length}`;
-    return { day, column: Math.floor((leading + offset) / 7) + 2, row: (leading + offset) % 7 + 2, intensity };
+    return { day, display, column: Math.floor((leading + offset) / 7) + 2, row: (leading + offset) % 7 + 2, intensity };
   });
   const weeks = cells.at(-1)!.column - 1;
   const months = cells.filter(cell => cell.day.date.endsWith('-01')).map(cell => ({ key: cell.day.date.slice(0,7), title: `${Number(cell.day.date.slice(5,7))}月`, column: cell.column }));
@@ -31,8 +31,8 @@ export function activityCalendar(days: Day[]) {
   return { cells, months, weeks };
 }
 
-export function ActivityHeatmap({ days }: { days: Day[] }) {
-  const calendar = useMemo(() => activityCalendar(days), [days]);
+export function ActivityHeatmap({ days, emptyAsZero = true }: { days: Day[]; emptyAsZero?: boolean }) {
+  const calendar = useMemo(() => activityCalendar(days, emptyAsZero), [days, emptyAsZero]);
   const [selected, setSelected] = useState<string | null>(null);
   const { rootRef, showTip, hideTip, tooltip } = useHeatmapTip();
   const scroll = useRef<HTMLDivElement>(null);
@@ -59,8 +59,8 @@ export function ActivityHeatmap({ days }: { days: Day[] }) {
       <div className="activity-calendar" role="group" aria-label="过去一年的每日 Token 热力图，方向键选择日期" style={{ '--activity-weeks': calendar.weeks } as CSSProperties}>
         {calendar.months.map(month => <span className="activity-month" key={month.key} style={{gridColumn:month.column,gridRow:1,justifySelf:month.column===calendar.weeks+1?'end':undefined}}>{month.title}</span>)}
         {['日','一','二','三','四','五','六'].map((label,row) => <span className="activity-weekday" key={row} style={{gridColumn:1,gridRow:row+2}}>{label}</span>)}
-        {calendar.cells.map(({day,column,row,intensity},index) => {
-          const detail = `${day.date} · Token：${usageTokens(usageDecimal(day.totals, 'total_tokens'))}`;
+        {calendar.cells.map(({day,display,column,row,intensity},index) => {
+          const detail = `${day.date} · Token：${usageTokens(display)}`;
           return <button key={day.date} type="button" className={`activity-cell ${intensity}`} style={{gridColumn:column,gridRow:row}} aria-label={detail} tabIndex={focused===day.date?0:-1}
             ref={element=>{if(element) buttons.current.set(day.date,element);else buttons.current.delete(day.date);}}
             onMouseEnter={event => showTip(event.currentTarget, detail)}

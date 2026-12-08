@@ -4,11 +4,18 @@ import { FilterOutlined, ReloadOutlined } from '@ant-design/icons';
 import {useFeedbackQuery as useQuery} from './QueryNotifications';
 import type { StatsFilter } from '../api/statistics';
 import { getDevices } from '../api/statistics';
-import { dayjs, providerLabel, providerOptions } from '../format';
+import { dayjs, providerLabel, providerOptions, summaryProviderOrder } from '../format';
 
-export function initialFilter(days=30): StatsFilter {
+export function initialFilter(days=30, params?: URLSearchParams): StatsFilter {
   const today=dayjs().tz('Asia/Shanghai');
-  return { start_date:today.subtract(days-1,'day').format('YYYY-MM-DD'),end_date_exclusive:today.add(1,'day').format('YYYY-MM-DD'),time_zone:'Asia/Shanghai',provider:'',client_id:'' };
+  const provider=params?.get('provider')??'';
+  return {
+    start_date:params?.get('start_date') || today.subtract(days-1,'day').format('YYYY-MM-DD'),
+    end_date_exclusive:params?.get('end_date_exclusive') || today.add(1,'day').format('YYYY-MM-DD'),
+    time_zone:params?.get('time_zone') || 'Asia/Shanghai',
+    provider:(summaryProviderOrder as readonly string[]).includes(provider)?provider:'',
+    client_id:params?.get('client_id')??'',
+  };
 }
 export function StatsFilters({ value, onChange, refresh, busy, extra }: { value: StatsFilter; onChange(value: StatsFilter): void; refresh(): void; busy: boolean; extra?: ReactNode }) {
   const devices=useQuery({ queryKey:['devices','status'],queryFn:({signal})=>getDevices(signal) });
