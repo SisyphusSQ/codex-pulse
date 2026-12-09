@@ -54,6 +54,7 @@ type threadListParams struct {
 	Limit          int    `json:"limit"`
 	SortKey        string `json:"sortKey"`
 	UseStateDBOnly bool   `json:"useStateDbOnly"`
+	Archived       bool   `json:"archived"`
 }
 
 type threadListResult struct {
@@ -90,32 +91,55 @@ func (lister *ThreadLister) List(ctx context.Context, confirmedHome string) (Thr
 	}
 
 	var output ThreadList
+	threadIndexes := make(map[string]int)
+	for _, archived := range []bool{false, true} {
+		if err := lister.list(ctx, canonicalHome, archived, &output, threadIndexes); err != nil {
+			return ThreadList{}, err
+		}
+	}
+	return output, nil
+}
+
+func (lister *ThreadLister) list(ctx context.Context, canonicalHome string, archived bool, output *ThreadList, threadIndexes map[string]int) error {
 	cursor := ""
 	seenCursors := make(map[string]struct{})
 	for {
 		if err := ctx.Err(); err != nil {
-			return ThreadList{}, err
+			return err
 		}
 		var response threadListResult
 		err := lister.rpc.Call(ctx, "thread/list", threadListParams{
-			Cursor: cursor, Limit: lister.pageSize, SortKey: "recency_at", UseStateDBOnly: true,
+			Cursor: cursor, Limit: lister.pageSize, SortKey: "recency_at", UseStateDBOnly: true, Archived: archived,
 		}, &response)
 		if err != nil {
-			return ThreadList{}, fmt.Errorf("list App Server threads: %w", err)
+			return fmt.Errorf("list App Server threads (archived=%t): %w", archived, err)
 		}
 		for _, thread := range response.Data {
 			ordinal := len(output.Threads)
+			index, seen := threadIndexes[thread.ID]
+			if seen {
+				ordinal = index
+			}
 			metadata, diagnostics, ok := normalizeThread(thread, canonicalHome, ordinal)
 			output.Diagnostics = append(output.Diagnostics, diagnostics...)
-			if ok {
-				output.Threads = append(output.Threads, metadata)
+			if !ok {
+				continue
 			}
+			// 归档发生在两次分页之间时，同一会话可同时出现，后读到的可用路径优先。
+			if seen {
+				if metadata.RolloutPath != nil {
+					output.Threads[index] = metadata
+				}
+				continue
+			}
+			threadIndexes[thread.ID] = ordinal
+			output.Threads = append(output.Threads, metadata)
 		}
 		if response.NextCursor == nil || *response.NextCursor == "" {
-			return output, nil
+			return nil
 		}
 		if _, exists := seenCursors[*response.NextCursor]; exists {
-			return ThreadList{}, errors.New("thread/list returned a repeated cursor")
+			return errors.New("thread/list returned a repeated cursor")
 		}
 		seenCursors[*response.NextCursor] = struct{}{}
 		cursor = *response.NextCursor

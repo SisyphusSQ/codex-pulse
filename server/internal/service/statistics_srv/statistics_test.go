@@ -465,13 +465,15 @@ func TestAnnualTotalsStayIndependentAndKeepHistoricalCost(t *testing.T) {
 
 func TestOpenCodeSummaryDeduplicatesCollectorsWithoutExposingCarriers(t *testing.T) {
 	stats, reporting, admin, clients := statisticsFixture(t)
+	now := time.Now().UTC()
+	stats.now = func() time.Time { return now }
 	value := reportingv1.SessionSnapshot{
 		Provider: reportingv1.OpenCodeProvider, SourceKind: reportingv1.OpenCodeSource,
 		HomeID: "local", SessionID: "opencode-session", SessionKind: "session",
-		ProjectID: "unknown", Complete: true, Revision: 1, CollectedAtMS: 2000,
+		ProjectID: "unknown", Complete: true, Revision: 1, CollectedAtMS: now.UnixMilli(),
 	}
 	value.Contributions = []reportingv1.Contribution{{
-		ObservedAtMS: new(int64(1000)), Model: new("route / model"),
+		ObservedAtMS: new(now.Add(-time.Minute).UnixMilli()), Model: new("route / model"),
 		InputTokens: new(int64(130)), CachedTokens: new(int64(20)), CacheWriteTokens: new(int64(10)),
 		OutputTokens: new(int64(45)), ReasoningTokens: new(int64(5)), TotalTokens: new(int64(175)), CostStatus: "unpriced",
 	}}
@@ -485,6 +487,7 @@ func TestOpenCodeSummaryDeduplicatesCollectorsWithoutExposingCarriers(t *testing
 
 	ctx := t.Context()
 	query := statisticsTestQuery(t, url.Values{"provider": {reportingv1.OpenCodeProvider}})
+	query.StartAtMS, query.EndAtMS = now.Add(-time.Hour).UnixMilli(), now.Add(time.Hour).UnixMilli()
 	summary, err := stats.Summary(ctx, admin, query)
 	if err != nil {
 		t.Fatal(err)

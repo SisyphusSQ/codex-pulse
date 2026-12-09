@@ -37,18 +37,21 @@ func TestThreadListerPaginatesStateDBWithoutPersistingPreview(t *testing.T) {
 			NextCursor: &next,
 		},
 		{Data: []threadRecord{{ID: "thread-2", Preview: "another private prompt", CWD: "/workspace/other", CreatedAt: 300, UpdatedAt: 400}}},
+		{Data: []threadRecord{{ID: "archived-thread", CreatedAt: 100, UpdatedAt: 200}}, NextCursor: &next},
+		{Data: []threadRecord{{ID: "thread-2", CreatedAt: 300, UpdatedAt: 400}}},
 	}}
 
 	result, err := NewThreadLister(rpc, ThreadListerOptions{PageSize: 1}).List(context.Background(), home)
 	if err != nil {
 		t.Fatalf("List() error = %v", err)
 	}
-	if len(result.Threads) != 2 || len(rpc.calls) != 2 {
+	if len(result.Threads) != 3 || len(rpc.calls) != 4 || result.Threads[2].SessionID != "archived-thread" {
 		t.Fatalf("result=%+v calls=%+v", result, rpc.calls)
 	}
 	for index, call := range rpc.calls {
 		if call.Method != "thread/list" || !call.Params.UseStateDBOnly || call.Params.Limit != 1 ||
-			call.Params.SortKey != "recency_at" || call.Params.Cursor != []string{"", next}[index] {
+			call.Params.SortKey != "recency_at" || call.Params.Cursor != []string{"", next, "", next}[index] ||
+			call.Params.Archived != (index >= 2) {
 			t.Fatalf("call %d = %+v", index, call)
 		}
 	}
@@ -135,6 +138,9 @@ type threadCall struct {
 func (rpc *fakeThreadRPC) Call(_ context.Context, method string, params any, result any) error {
 	typedParams := params.(threadListParams)
 	rpc.calls = append(rpc.calls, threadCall{Method: method, Params: typedParams})
+	if len(rpc.calls) > len(rpc.responses) {
+		return nil
+	}
 	response := rpc.responses[len(rpc.calls)-1]
 	reflect.ValueOf(result).Elem().Set(reflect.ValueOf(response))
 	return nil

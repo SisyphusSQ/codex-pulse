@@ -249,6 +249,11 @@ func (s *Reporting) acceptSession(ctx context.Context, p access_dto.Principal, s
 			return nil
 		}
 	}
+	cutoff := sessionmerge.UsageCutoff(s.now())
+	snapshot, err = protectSourceUsage(previous, snapshot, cutoff)
+	if err != nil {
+		return err
+	}
 	payload, err := json.Marshal(snapshot)
 	if err != nil {
 		return err
@@ -274,7 +279,7 @@ func (s *Reporting) acceptSession(ctx context.Context, p access_dto.Principal, s
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return err
 	}
-	plan, err := planSession(current, sources, old, found)
+	plan, err := planSession(current, sources, old, found, cutoff)
 	if err != nil {
 		return err
 	}
@@ -386,7 +391,8 @@ func (s *Reporting) rebuildSession(ctx context.Context, current reporting_do.Ses
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return false, err
 	}
-	plan, err := planSession(current, sources, old, found)
+	// 显式运维修复沿用 Cursor 对账的既有历史校正契约。
+	plan, err := planSession(current, sources, old, found, 0)
 	if err != nil || !apply {
 		return plan.Changed, err
 	}
@@ -435,7 +441,20 @@ func decodeSessionSources(stored []reporting_do.SessionSource) ([]reporting_dto.
 	return sources, nil
 }
 
-func planSession(current reporting_do.Session, sources []reporting_dto.SourceSnapshot, old reporting_do.CanonicalSnapshot, oldFound bool) (out reporting_dto.ProjectionPlan, err error) {
+// protectSourceUsage 保留来源自己的已接收事实。存储的 Digest 仍描述客户端原批次，
+// 以便旧客户端原样重试时继续收到确认。
+func protectSourceUsage(previous reporting_do.SessionSource, incoming reportingv1.SessionSnapshot, cutoff int64) (reportingv1.SessionSnapshot, error) {
+	if previous.ID == "" {
+		return incoming, nil
+	}
+	var snapshot reportingv1.SessionSnapshot
+	if err := json.Unmarshal([]byte(previous.Payload), &snapshot, json.RejectUnknownMembers(true)); err != nil {
+		return incoming, err
+	}
+	return sessionmerge.ProtectUsage(snapshot, incoming, cutoff), nil
+}
+
+func planSession(current reporting_do.Session, sources []reporting_dto.SourceSnapshot, old reporting_do.CanonicalSnapshot, oldFound bool, cutoff int64) (out reporting_dto.ProjectionPlan, err error) {
 	sessionKey := current.ID
 	var accepted *reporting_dto.SourceSnapshot
 	if oldFound {
@@ -452,6 +471,21 @@ func planSession(current reporting_do.Session, sources []reporting_dto.SourceSna
 		}
 	}
 	decision := sessionmerge.DecideSnapshot(sources, accepted)
+	if accepted != nil && cutoff != 0 {
+		if decision.Deleted && !current.Deleted {
+			deleted := accepted.Snapshot
+			deleted.Deleted, deleted.Contributions = true, nil
+			kept := sessionmerge.ProtectUsage(accepted.Snapshot, deleted, cutoff)
+			if !kept.Deleted {
+				decision.Deleted = false
+				decision.Source = *accepted
+				decision.Source.Snapshot = kept
+				decision.CorrectionFence = current.CorrectionFence
+			}
+		} else if !decision.Deleted {
+			decision.Source.Snapshot = sessionmerge.ProtectUsage(accepted.Snapshot, decision.Source.Snapshot, cutoff)
+		}
+	}
 	if decision.Deleted {
 		out.Session = current
 		out.Changed = !current.Deleted || current.Conflict

@@ -280,6 +280,7 @@ func (s *Reporting) ProcessPublication(ctx context.Context) (processed bool, err
 		return true, err
 	}
 	previousIndex := slices.IndexFunc(stored, func(row reporting_do.SessionSource) bool { return row.ID == job.SourceKey })
+	cutoff := sessionmerge.UsageCutoff(s.now())
 	hash, err := sourceDigest(snapshot)
 	if err != nil {
 		return true, err
@@ -302,6 +303,12 @@ func (s *Reporting) ProcessPublication(ctx context.Context) (processed bool, err
 	var manifest, generation string
 	// 旧修订只确认；不会回退来源、投影或 correction fence。
 	if !stale {
+		if previousIndex >= 0 {
+			snapshot, err = protectSourceUsage(stored[previousIndex], snapshot, cutoff)
+			if err != nil {
+				return true, err
+			}
+		}
 		payload, e := json.Marshal(snapshot)
 		if e != nil {
 			return true, e
@@ -321,7 +328,7 @@ func (s *Reporting) ProcessPublication(ctx context.Context) (processed bool, err
 	if err != nil {
 		return true, err
 	}
-	plan, err := planSession(current, sources, canonical, canonicalFound)
+	plan, err := planSession(current, sources, canonical, canonicalFound, cutoff)
 	if err != nil {
 		return true, err
 	}
