@@ -40,11 +40,11 @@ func (e *Exporter) ExportCodexWindowUsage(ctx context.Context, partition string,
 		}
 		evidenceSource := source
 		evidenceSource.StartAtMS = lower
-		evidence, err := e.repository.CapacityEvidence(ctx, "codex", identity.LocalScope, evidenceSource, now)
+		observationsByWindow, err := e.repository.CodexWindowObservations(ctx, identity.LocalScope, evidenceSource, now)
 		if err != nil {
 			return false, err
 		}
-		for key, observations := range evidence.Observations {
+		for key, observations := range observationsByWindow {
 			if !strings.HasSuffix(key, ":codex") {
 				continue
 			}
@@ -72,7 +72,7 @@ func (e *Exporter) ExportCodexWindowUsage(ctx context.Context, partition string,
 		return false, err
 	}
 	source.RecentAfterMS = cutoff
-	page, err := e.repository.ReportingPage(ctx, "codex", source, cursor.After)
+	page, err := e.repository.ReportingCodexAccountPage(ctx, source, cursor.After)
 	if err != nil {
 		return false, err
 	}

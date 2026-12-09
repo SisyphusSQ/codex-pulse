@@ -67,7 +67,7 @@ func (e *Exporter) ExportAccountUsage(ctx context.Context, partition string, his
 	var page store.ReportingPage
 	if cutoff <= now {
 		source.RecentAfterMS = cutoff
-		page, err = e.repository.ReportingPage(ctx, "codex", source, cursor.After)
+		page, err = e.repository.ReportingCodexAccountPage(ctx, source, cursor.After)
 		if err != nil {
 			return false, err
 		}
