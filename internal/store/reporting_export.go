@@ -55,17 +55,46 @@ func (r *Repository) ReportingPage(ctx context.Context, provider string, source 
 	return
 }
 
+// ReportingCodexAccountPage reads the same token facts and ordinals without
+// loading prices, project presentation, or throughput for each session.
+func (r *Repository) ReportingCodexAccountPage(ctx context.Context, source ReportingSource, after string) (page ReportingPage, err error) {
+	err = r.database.ViewSnapshot(ctx, func(_ context.Context, db *gorm.DB) error {
+		return exportReportingCodexTokens(db, source, after, &page, codexAccountExport)
+	})
+	return
+}
+
 func assignReportingIDs(s *reportingv1.SessionSnapshot) {
 	ordinals := make(map[string]int64)
 	for i := range s.Contributions {
-		c := &s.Contributions[i]
-		base := reportingv1.ContributionID(s.Provider, s.SessionID, *c, 0)
-		c.ID = reportingv1.ContributionID(s.Provider, s.SessionID, *c, ordinals[base])
-		ordinals[base]++
+		s.Contributions[i].ID = reportingContributionID(s.Provider, s.SessionID, s.Contributions[i], ordinals)
 	}
 }
 
+func reportingContributionID(provider, sessionID string, c reportingv1.Contribution, ordinals map[string]int64) string {
+	base := reportingv1.ContributionID(provider, sessionID, c, 0)
+	ordinal := ordinals[base]
+	ordinals[base]++
+	if ordinal == 0 {
+		return base
+	}
+	return reportingv1.ContributionID(provider, sessionID, c, ordinal)
+}
+
+type codexExportProjection uint8
+
+const (
+	codexSessionExport codexExportProjection = iota
+	codexAccountExport
+	codexCapacityExport
+)
+
 func exportReportingCodex(db *gorm.DB, source ReportingSource, after string, page *ReportingPage) error {
+	return exportReportingCodexTokens(db, source, after, page, codexSessionExport)
+}
+
+func exportReportingCodexTokens(db *gorm.DB, source ReportingSource, after string, page *ReportingPage, projection codexExportProjection) error {
+	includeSessionDetails := projection == codexSessionExport
 	var state struct {
 		HomePath, HomeDeviceID string
 		HomeInode              int64
@@ -104,20 +133,27 @@ func exportReportingCodex(db *gorm.DB, source ReportingSource, after string, pag
 	if err := query.Order("session_id").Limit(16).Find(&sessions).Error; err != nil {
 		return err
 	}
-	catalogs, err := loadLightPricingCatalogs(db, reportingv1.MaxTimestampMS)
-	if err != nil {
-		return err
+	var catalogs []lightPricingCatalog
+	var err error
+	if includeSessionDetails && len(sessions) != 0 {
+		catalogs, err = loadLightPricingCatalogs(db, reportingv1.MaxTimestampMS)
+		if err != nil {
+			return err
+		}
 	}
 	for _, row := range sessions {
-		s := reportingv1.SessionSnapshot{Provider: "codex", HomeID: source.HomeID, SessionID: row.SessionID, SessionKind: "session", SourceKind: "light_index", CreatedAtMS: &row.CreatedAtMS, LastActiveAtMS: row.RecencyAtMS, ProjectID: reportingv1.Key("project", row.CWD), ProjectName: filepath.Base(row.CWD), CollectedAtMS: state.UpdatedAtMS, Complete: row.ScanState == "complete", Contributions: []reportingv1.Contribution{}}
-		if row.CWD == "" {
-			s.ProjectID = "unknown"
-			s.ProjectName = "未归属项目"
-		} else if s.ProjectName == string(filepath.Separator) {
-			s.ProjectName = "根目录"
-		}
-		if row.ThreadName != nil {
-			s.Title = *row.ThreadName
+		s := reportingv1.SessionSnapshot{Provider: "codex", HomeID: source.HomeID, SessionID: row.SessionID, CreatedAtMS: &row.CreatedAtMS, CollectedAtMS: state.UpdatedAtMS, Complete: row.ScanState == "complete", Contributions: []reportingv1.Contribution{}}
+		if includeSessionDetails {
+			s.SessionKind, s.SourceKind, s.LastActiveAtMS = "session", "light_index", row.RecencyAtMS
+			s.ProjectID, s.ProjectName = reportingv1.Key("project", row.CWD), filepath.Base(row.CWD)
+			if row.CWD == "" {
+				s.ProjectID, s.ProjectName = "unknown", "未归属项目"
+			} else if s.ProjectName == string(filepath.Separator) {
+				s.ProjectName = "根目录"
+			}
+			if row.ThreadName != nil {
+				s.Title = *row.ThreadName
+			}
 		}
 		var scan struct {
 			Complete                                                      bool
@@ -195,9 +231,13 @@ func exportReportingCodex(db *gorm.DB, source ReportingSource, after string, pag
 		} else {
 			s.Complete = false
 		}
-		assignReportingIDs(&s)
-		if err := exportReportingThroughput(db, source, &s); err != nil {
-			return err
+		if projection != codexCapacityExport {
+			assignReportingIDs(&s)
+		}
+		if includeSessionDetails {
+			if err := exportReportingThroughput(db, source, &s); err != nil {
+				return err
+			}
 		}
 		s.Contributions = reportingRange(s.Contributions, source.StartAtMS)
 		if source.StartAtMS > 0 {

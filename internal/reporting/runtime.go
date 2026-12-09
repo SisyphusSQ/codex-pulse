@@ -498,14 +498,14 @@ func (r *Runtime) cycle(ctx context.Context, cfg credentialSettings) (again bool
 	if usage, ok := r.source.(interface {
 		ExportAccountUsage(context.Context, string, int64) (bool, error)
 	}); ok {
-		more, err := usage.ExportAccountUsage(ctx, cfg.partition(), cfg.HistoryStartAtMS)
+		more, err := r.periodicExport(ctx, cfg, now, "codex-account-usage", usage.ExportAccountUsage)
 		again = again || more
 		if !errors.Is(err, store.ErrReportingSource) {
 			record("codex", err)
 		}
 	}
 	if hasAGYAccountUsage && capsErr == nil && caps.MultiProviderAccountUsage {
-		more, err := agyUsage.ExportAGYAccountUsage(ctx, cfg.partition(), cfg.HistoryStartAtMS)
+		more, err := r.periodicExport(ctx, cfg, now, "agy-account-usage", agyUsage.ExportAGYAccountUsage)
 		again = again || more
 		if !errors.Is(err, store.ErrReportingSource) {
 			record("agy", err)
@@ -515,7 +515,7 @@ func (r *Runtime) cycle(ctx context.Context, cfg credentialSettings) (again bool
 		if usage, ok := r.source.(interface {
 			ExportCodexWindowUsage(context.Context, string, int64) (bool, error)
 		}); ok {
-			more, err := usage.ExportCodexWindowUsage(ctx, cfg.partition(), cfg.HistoryStartAtMS)
+			more, err := r.periodicExport(ctx, cfg, now, "codex-window-history-v2", usage.ExportCodexWindowUsage)
 			again = again || more
 			if !errors.Is(err, store.ErrReportingSource) {
 				record("codex", err)
@@ -527,7 +527,10 @@ func (r *Runtime) cycle(ctx context.Context, cfg credentialSettings) (again bool
 			ExportCapacityEvidence(context.Context, string, string, int64) error
 		}); ok {
 			for _, provider := range []string{"codex", "agy"} {
-				if err := exporter.ExportCapacityEvidence(ctx, cfg.partition(), provider, cfg.HistoryStartAtMS); !errors.Is(err, store.ErrReportingSource) {
+				_, err := r.periodicExport(ctx, cfg, now, "capacity:"+provider, func(ctx context.Context, partition string, start int64) (bool, error) {
+					return false, exporter.ExportCapacityEvidence(ctx, partition, provider, start)
+				})
+				if !errors.Is(err, store.ErrReportingSource) {
 					record(provider, err)
 				}
 			}
@@ -650,6 +653,27 @@ func (r *Runtime) cycle(ctx context.Context, cfg credentialSettings) (again bool
 		}
 	}
 	return again && !retryRequired, returnErr
+}
+
+// A fast wake for another exporter does not restart a finished sweep. Manual
+// sync and full sync reset these deadlines together with the existing cursors.
+func (r *Runtime) periodicExport(ctx context.Context, cfg credentialSettings, now int64, job string, export func(context.Context, string, int64) (bool, error)) (bool, error) {
+	cursor, err := r.state.cursor(ctx, cfg.partition(), "export-schedule", job)
+	if err != nil {
+		return false, ErrUnavailable
+	}
+	if cursor.NextDueAtMS > now {
+		return false, nil
+	}
+	more, err := export(ctx, cfg.partition(), cfg.HistoryStartAtMS)
+	if more || err != nil && !errors.Is(err, store.ErrReportingSource) {
+		return more, err
+	}
+	cursor.NextDueAtMS = time.Now().UnixMilli() + cfg.IntervalSeconds*1000
+	if saveErr := r.state.saveCursor(ctx, cursor); saveErr != nil {
+		return false, ErrUnavailable
+	}
+	return false, err
 }
 
 func (r *Runtime) exportFacts(ctx context.Context, cfg credentialSettings, provider string, now int64) (bool, bool, error) {

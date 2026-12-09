@@ -14,6 +14,17 @@ import (
 
 // CapacityEvidence 读取原始观测与活动索引；不使用节奏曲线压缩点或历史邮箱猜归属。
 func (r *Repository) CapacityEvidence(ctx context.Context, provider, account string, source ReportingSource, at int64) (quotaevidence.SourceEvidence, error) {
+	return r.codexCapacityEvidence(ctx, provider, account, source, at, true)
+}
+
+// CodexWindowObservations returns arbitrated quota observations using the same
+// account boundaries and gap detection as capacity evidence.
+func (r *Repository) CodexWindowObservations(ctx context.Context, account string, source ReportingSource, at int64) (map[string][]quotaevidence.Observation, error) {
+	evidence, err := r.codexCapacityEvidence(ctx, "codex", account, source, at, false)
+	return evidence.Observations, err
+}
+
+func (r *Repository) codexCapacityEvidence(ctx context.Context, provider, account string, source ReportingSource, at int64, includeFacts bool) (quotaevidence.SourceEvidence, error) {
 	out := quotaevidence.SourceEvidence{Facts: []quotaevidence.Fact{}, Coverage: []quotaevidence.Coverage{}, Observations: map[string][]quotaevidence.Observation{}}
 	if account == "" {
 		out.Reason = "identity_unknown"
@@ -39,9 +50,10 @@ func (r *Repository) CapacityEvidence(ctx context.Context, provider, account str
 			return nil
 		}
 		var state struct {
-			HomePath, HomeDeviceID, TokenScanState string
-			HomeInode                              int64
-			TokenScanFinishedAtMS                  *int64
+			Index                  codexCapacityIndex `gorm:"embedded"`
+			HomePath, HomeDeviceID string
+			HomeInode              int64
+			TokenScanFinishedAtMS  *int64
 		}
 		if err := db.Table("light_index_state").Where("state_id = 1").Take(&state).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -86,89 +98,21 @@ AND q.first_observed_at_ms BETWEEN ? AND ? GROUP BY q.account_scope,c.binding_ge
 			} else {
 				through = 0
 			}
-			out.Coverage = append(out.Coverage, quotaevidence.Coverage{FromMS: max(v.FromMS, source.HomeConfirmedAtMS), ThroughMS: through, AvailableAtMS: at, Epoch: strconv.FormatInt(v.BindingGeneration, 10), Complete: state.TokenScanState == "complete" && through >= v.FromMS})
+			out.Coverage = append(out.Coverage, quotaevidence.Coverage{FromMS: max(v.FromMS, source.HomeConfirmedAtMS), ThroughMS: through, Epoch: strconv.FormatInt(v.BindingGeneration, 10), Complete: state.Index.TokenScanState == "complete" && through >= v.FromMS})
 		}
-		after := ""
-		complete := true
-		gaps := map[string][]int64{}
-		for {
-			page := ReportingPage{}
-			if err := exportReportingCodex(db, source, after, &page); err != nil {
-				if errors.Is(err, ErrReportingSource) {
-					complete = false
-					break
-				}
-				return err
-			}
-			complete = complete && page.Authority
-			for _, s := range page.Sessions {
-				complete = complete && s.Complete
-				previous := int64(-1)
-				for _, c := range s.Contributions {
-					if c.ObservedAtMS == nil {
-						if c.TotalTokens != nil && *c.TotalTokens > 0 {
-							complete = false
-						}
-						continue
-					}
-					time := *c.ObservedAtMS
-					for _, cr := range out.Coverage {
-						if time < cr.FromMS || time > cr.ThroughMS {
-							continue
-						}
-						knownStart := previous >= cr.FromMS && previous <= time || s.CreatedAtMS != nil && *s.CreatedAtMS >= cr.FromMS && *s.CreatedAtMS <= time
-						if knownStart {
-							model := ""
-							if c.Model != nil {
-								model = attribution.NormalizeModel(*c.Model).Key
-							}
-							out.Facts = append(out.Facts, quotaevidence.Fact{ID: c.ID, Model: model, Pool: "codex", Epoch: cr.Epoch, AtMS: time, AvailableAtMS: s.CollectedAtMS, Usage: quotaevidence.Usage{Input: c.InputTokens, CacheRead: c.CachedTokens, CacheWrite: c.CacheWriteTokens, Output: c.OutputTokens, Reasoning: c.ReasoningTokens, Total: c.TotalTokens}})
-						} else if c.TotalTokens != nil && *c.TotalTokens > 0 || c.CachedTokens != nil && *c.CachedTokens > 0 {
-							// 跨身份的增量只切断其所在时刻，不能抹去之前已确认的区间。
-							gaps[cr.Epoch] = append(gaps[cr.Epoch], time)
-						}
-					}
-					previous = time
-					if len(out.Facts) > quotaevidence.MaxFacts {
-						return quotaevidence.ErrBudget
-					}
-				}
-			}
-			if page.Next == "" || page.Next == after {
-				break
-			}
-			after = page.Next
+		projection, err := r.projectCodexCapacity(db, source, state.Index, out.Coverage)
+		if err != nil {
+			return err
 		}
-		coverage := []quotaevidence.Coverage{}
-		for _, c := range out.Coverage {
-			times := gaps[c.Epoch]
-			slices.Sort(times)
-			for _, at := range slices.Compact(times) {
-				if at > c.FromMS+1 {
-					before := c
-					before.ThroughMS = at - 1
-					coverage = append(coverage, before)
-				}
-				c.FromMS = at
-			}
-			coverage = append(coverage, c)
+		out.Coverage = slices.Clone(projection.coverage)
+		for i := range out.Coverage {
+			out.Coverage[i].AvailableAtMS = at
 		}
-		out.Coverage = coverage
-		kept := out.Facts[:0]
-		for _, f := range out.Facts {
-			for _, c := range out.Coverage {
-				if f.Epoch == c.Epoch && f.AtMS > c.FromMS && f.AtMS <= c.ThroughMS {
-					kept = append(kept, f)
-					break
-				}
-			}
-		}
-		out.Facts = kept
-		if !complete {
-			for i := range out.Coverage {
-				out.Coverage[i].Complete = false
-			}
+		if !projection.complete {
 			out.Reason = "data_incomplete"
+		}
+		if includeFacts {
+			out.Facts = projection.facts
 		}
 		var observations []quotaObservationModel
 		if err := db.Where("account_scope = ? AND first_observed_at_ms >= ? AND first_observed_at_ms <= ? AND source = 'app_server'", account, source.StartAtMS, at).Order("first_observed_at_ms,observation_id").Limit(quotaevidence.MaxObservations + 1).Find(&observations).Error; err != nil {
@@ -213,4 +157,98 @@ AND q.first_observed_at_ms BETWEEN ? AND ? GROUP BY q.account_scope,c.binding_ge
 		return nil
 	})
 	return out, err
+}
+
+func scanCodexCapacity(db *gorm.DB, source ReportingSource, coverage []quotaevidence.Coverage) (codexCapacityProjection, error) {
+	facts := []quotaevidence.Fact{}
+	after := ""
+	complete := true
+	gaps := map[string][]int64{}
+	for {
+		page := ReportingPage{}
+		if err := exportReportingCodexTokens(db, source, after, &page, codexCapacityExport); err != nil {
+			if errors.Is(err, ErrReportingSource) {
+				complete = false
+				break
+			}
+			return codexCapacityProjection{}, err
+		}
+		complete = complete && page.Authority
+		for _, s := range page.Sessions {
+			complete = complete && s.Complete
+			previous := int64(-1)
+			ordinals := map[string]int64{}
+			for _, c := range s.Contributions {
+				if c.ObservedAtMS == nil {
+					if c.TotalTokens != nil && *c.TotalTokens > 0 {
+						complete = false
+					}
+					continue
+				}
+				time := *c.ObservedAtMS
+				id := ""
+				for _, cr := range coverage {
+					if time < cr.FromMS || time > cr.ThroughMS {
+						continue
+					}
+					// An identical contribution necessarily has the same time.
+					// Count every candidate at that time, including an unattributed
+					// predecessor, before deciding whether it can be published.
+					if id == "" {
+						id = reportingContributionID(s.Provider, s.SessionID, c, ordinals)
+					}
+					knownStart := previous >= cr.FromMS && previous <= time || s.CreatedAtMS != nil && *s.CreatedAtMS >= cr.FromMS && *s.CreatedAtMS <= time
+					if knownStart {
+						model := ""
+						if c.Model != nil {
+							model = attribution.NormalizeModel(*c.Model).Key
+						}
+						facts = append(facts, quotaevidence.Fact{ID: id, Model: model, Pool: "codex", Epoch: cr.Epoch, AtMS: time, AvailableAtMS: s.CollectedAtMS, Usage: quotaevidence.Usage{Input: c.InputTokens, CacheRead: c.CachedTokens, CacheWrite: c.CacheWriteTokens, Output: c.OutputTokens, Reasoning: c.ReasoningTokens, Total: c.TotalTokens}})
+					} else if c.TotalTokens != nil && *c.TotalTokens > 0 || c.CachedTokens != nil && *c.CachedTokens > 0 {
+						// 跨身份的增量只切断其所在时刻，不能抹去之前已确认的区间。
+						gaps[cr.Epoch] = append(gaps[cr.Epoch], time)
+					}
+				}
+				previous = time
+				if len(facts) > quotaevidence.MaxFacts {
+					return codexCapacityProjection{}, quotaevidence.ErrBudget
+				}
+			}
+		}
+		if page.Next == "" || page.Next == after {
+			break
+		}
+		after = page.Next
+	}
+	segments := []quotaevidence.Coverage{}
+	for _, c := range coverage {
+		times := gaps[c.Epoch]
+		slices.Sort(times)
+		for _, at := range slices.Compact(times) {
+			if at > c.FromMS+1 {
+				before := c
+				before.ThroughMS = at - 1
+				segments = append(segments, before)
+			}
+			c.FromMS = at
+		}
+		segments = append(segments, c)
+	}
+	coverage = segments
+	kept := facts[:0]
+	for _, f := range facts {
+		for _, c := range coverage {
+			if f.Epoch == c.Epoch && f.AtMS > c.FromMS && f.AtMS <= c.ThroughMS {
+				kept = append(kept, f)
+				break
+			}
+		}
+	}
+	facts = kept
+	if !complete {
+		for i := range coverage {
+			coverage[i].Complete = false
+		}
+	}
+	return codexCapacityProjection{facts: facts, coverage: coverage, complete: complete}, nil
 }
