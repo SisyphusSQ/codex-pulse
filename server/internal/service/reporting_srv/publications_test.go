@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 	"uuid"
 
 	"gorm.io/gorm"
@@ -63,6 +64,7 @@ func TestPublicationCancellationRestartAndImmutableFinalReceipt(t *testing.T) {
 		t.Fatal(err)
 	}
 	restarted := NewReporting(s.repository)
+	restarted.now = s.now
 	if _, err := restarted.Accept(t.Context(), clients[0], final); !errors.Is(err, ErrPublicationPending) {
 		t.Fatal("restart lost pending batch", err)
 	}
@@ -92,6 +94,7 @@ func TestPublicationCancellationRestartAndImmutableFinalReceipt(t *testing.T) {
 		t.Fatal("cleanup removed live payload", err)
 	}
 	// 小型完整纠正也必须通过后台发布，不能同步重写已有大投影。
+	s.now = func() time.Time { return time.UnixMilli(2001).Add(7 * 24 * time.Hour) }
 	full.Revision = 3
 	full.CollectedAtMS = 5000
 	full.Contributions = full.Contributions[:1]
@@ -108,8 +111,8 @@ func TestPublicationCancellationRestartAndImmutableFinalReceipt(t *testing.T) {
 	if _, err := s.Accept(t.Context(), clients[0], correction); err != nil {
 		t.Fatal(err)
 	}
-	if _, total := readSession(t, db); total != 100 {
-		t.Fatal("complete correction failed", total)
+	if _, total := readSession(t, db); total != 101 {
+		t.Fatal("queued correction changed protected history or kept superseded recent facts", total)
 	}
 }
 

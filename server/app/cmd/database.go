@@ -58,6 +58,7 @@ func databaseCommand() *cobra.Command {
 	}})
 	command.AddCommand(backupCommands()...)
 	command.AddCommand(reconcileCursorCommand())
+	command.AddCommand(restoreCodexArchiveCommand())
 	return command
 }
 

@@ -47,6 +47,32 @@ func (f *fakeSource) Page(_ context.Context, provider, after string, _ int64) (E
 	}
 	return ExportPage{Sessions: []reportingv1.SessionSnapshot{snap}, Next: snap.SessionID, Authority: true}, nil
 }
+
+func TestCompleteCodexSweepDoesNotDeleteUnlistedSessions(t *testing.T) {
+	ctx := t.Context()
+	state, _ := testState(t)
+	cfg := credentialSettings{ID: 1, Endpoint: "https://center.invalid", ClientID: "collector", IntervalSeconds: 60}
+	if err := state.saveSettings(ctx, cfg); err != nil {
+		t.Fatal(err)
+	}
+	missing := testSnapshot()
+	missing.SessionID = "unlisted"
+	missing.Contributions = nil
+	if err := state.Enqueue(ctx, cfg.partition(), "previous-sweep", missing); err != nil {
+		t.Fatal(err)
+	}
+	runtime := &Runtime{state: state, source: &fakeSource{}}
+	if again, _, err := runtime.exportSessions(ctx, cfg, "codex", 3000); err != nil || !again {
+		t.Fatalf("failed to export the visible page: again=%v err=%v", again, err)
+	}
+	if again, _, err := runtime.exportSessions(ctx, cfg, "codex", 3001); err != nil || again {
+		t.Fatalf("failed to complete a sweep: again=%v err=%v", again, err)
+	}
+	status, err := state.Status(ctx)
+	if err != nil || status.PendingBatches != 2 {
+		t.Fatalf("sweep enqueued a tombstone: pending=%d err=%v", status.PendingBatches, err)
+	}
+}
 func testPairResponse(w http.ResponseWriter) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"code": 200, "data": reportingv1.CollectorPairResponse{ClientID: "00000000-0000-0000-0000-000000000001", Credential: strings.Repeat("c", 43), ProtocolVersion: 1}})
 }

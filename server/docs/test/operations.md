@@ -152,11 +152,24 @@ macOS 常驻命令与权限、版本目录及回滚说明见[部署 README](../.
 
 启动前保留一致备份和原配置/发行目录，升级后读回 schema、实际版本、ready、既有事实及授权。v3 不能直接用 v0.15.0 二进制回滚；需要旧快照时恢复到新库并重新配对，保留原库供备份后事实对账。
 
+## Codex 归档用量定向恢复
+
+先部署已启用历史保护的中心，再在同一统计时间范围和时区记录恢复前总量，并保留可用备份。以生产仍保留的发布代、归档文件存在及本机归档状态核实会话。清单只列经过核实的目标，格式为 JSON 数组，每项包含 `session_key`、`source_id`、`revision`、`digest`。后两项取自当前删除来源标记。将清单保存在私有目录，权限 0600，避免将会话标识及来源摘要加入仓库或 Issue。
+
+```sh
+bin/codex-pulse-server --config /private/server.yml db restore-codex-archive --manifest /private/recovery.json --timeout 5m
+bin/codex-pulse-server --config /private/server.yml db restore-codex-archive --manifest /private/recovery.json --apply --timeout 5m
+```
+
+默认预览。检查 `eligible`、`facts`、`total_tokens` 和 `tokens_by_day` 后再提交。默认按 Asia/Shanghai 输出日增量，可通过 `--time-zone` 指定。报告覆盖恢复会话的全部已发布事实，年度对账取落在相同 365 天窗口内的日期。中心在相同会话锁下核对删除来源版本、留存的 canonical 快照与发布代事实，只恢复命中的来源、机器索引和会话可见性，保留现有用量代与回执。
+
+全部目标通过预览后执行。每个会话独立提交，遇到版本变化或数据错误停止，之前的提交仍有效。复核变化后可重用清单，已可见项计入 `already_active`。再按固定时区和范围核对年度总量、每日增量和未涉及平台，刷新后台缓存后读取页面数值。
+
 ## Cursor Dashboard 历史投影对账
 
 Cursor Dashboard 在完整分页成功后原子提交整个账期；会话 metadata 缺失不代表该
 账期用量事实不完整。Helper 导出时据此标记 `Complete`。中心同时兼容旧 Helper
-已收到的 `cursor_dashboard` 来源：同一来源的新 revision 可以正式替换旧事实，
+已收到的 `cursor_dashboard` 来源：同一来源的新 revision 可以正式替换近 7 天的用量事实，
 包括 Token 修正后 contribution ID 改变或数量减少。其他部分来源仍不能抹去
 已接受事实；多机副本依旧按事实身份仲裁，不相加、不按 Token 总量取最大值。
 不同账期保留已观察历史，Dashboard 与本地 Cursor 摘要不重复累计。

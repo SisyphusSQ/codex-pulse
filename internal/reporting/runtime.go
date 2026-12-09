@@ -759,7 +759,8 @@ func (r *Runtime) exportSessions(ctx context.Context, cfg credentialSettings, pr
 		cursor.After = page.Next
 		again = true
 	} else {
-		if cursor.Authority {
+		// Codex 的元数据列表可能遗漏会话，完整 Token 扫描不证明源文件被明确删除。
+		if cursor.Authority && provider != "codex" {
 			removed, err := r.state.removed(ctx, cfg.partition(), provider, homeID, cursor.Sweep)
 			if err != nil {
 				return false, false, err

@@ -181,6 +181,14 @@ func TestSourceUsageReadsSelectedDatesAndKeepsUntimedCoverage(t *testing.T) {
 	if err != nil || out.Items[0].Totals.TotalTokens != nil || out.Items[0].Coverage.UntimedFacts != 1 {
 		t.Fatal("model filter or unknown amount changed", out, err)
 	}
+	// 恢复特地破坏的快照，后续上报仍需可信的原始来源以保留历史。
+	intact, err := json.Marshal(earlier)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&reporting_do.SessionSource{}).Where("session_key = ?", disjoint[0]).Update("payload", string(intact)).Error; err != nil {
+		t.Fatal(err)
+	}
 	earlier.Revision++
 	earlier.CollectedAtMS++
 	earlier.Contributions = append(earlier.Contributions, centerfixture.Contribution(13, 1500))

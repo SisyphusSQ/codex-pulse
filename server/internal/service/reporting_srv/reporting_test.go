@@ -29,7 +29,9 @@ func reportingFixture(t *testing.T) (*Reporting, *gorm.DB, []access_dto.Principa
 	for _, name := range []string{"机器一", "机器二", "机器三"} {
 		clients = append(clients, centerfixture.Collector(t, access, admin.Principal, name))
 	}
-	return NewReporting(reporting_repo.NewReporting(engine)), engine.DB(t.Context()), clients
+	service := NewReporting(reporting_repo.NewReporting(engine))
+	service.now = func() time.Time { return time.UnixMilli(30_000) }
+	return service, engine.DB(t.Context()), clients
 }
 
 func readSession(t *testing.T, db *gorm.DB) (meta reporting_do.Session, total int64) {
@@ -148,7 +150,7 @@ func TestReportingConflictsKeepAcceptedAndCompleteCorrectionsDoNotResurrect(t *t
 		t.Fatal("consistent corrections did not resolve conflict")
 	}
 }
-func TestReportingRollbackIdentityChecksDeletionAndConcurrentCopies(t *testing.T) {
+func TestReportingRollbackIdentityChecksMissingCodexSourcesAndConcurrentCopies(t *testing.T) {
 	s, db, clients := reportingFixture(t)
 	snap := centerfixture.Snapshot()
 	broken := reportingv1.Batch{Version: 1, ID: uuid.New().String(), Sessions: []reportingv1.SessionSnapshot{snap}, Quotas: []reportingv1.QuotaObservation{{Provider: "codex", ID: "q", LocalScope: "unconfirmed", AccountID: new("other-account"), LimitID: "codex", WindowKind: "primary", ObservedAtMS: 1000, Validity: "unknown", Source: "app_server", HistoryOrigin: "confirmed"}}}
@@ -197,8 +199,8 @@ func TestReportingRollbackIdentityChecksDeletionAndConcurrentCopies(t *testing.T
 		centerfixture.SendSnapshot(t, s, p, deleted)
 	}
 	meta, total := readSession(t, db)
-	if !meta.Deleted || total != 100 {
-		t.Fatal("source tombstone physically removed historical evidence")
+	if meta.Deleted || total != 100 {
+		t.Fatal("legacy Codex source tombstone hid accepted usage")
 	}
 }
 func TestReportingAccountScopeIsolationAndPendingHistory(t *testing.T) {
