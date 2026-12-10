@@ -58,6 +58,14 @@ Reset Credits 上传库存、详情状态、按到期时间汇总的 `expiry_sch
 
 Codex Helper 分别读取未归档和已归档列表，任一分页失败则本轮元数据读取失败。列表未返回的会话不产生删除标记。中心继续确认旧 Helper 的原始 tombstone 及重复批次；已有的 Codex 来源和用量仍保留，且不会将旧事实的采集时间改成接收时间。其他来源在移除后仍保留受保护的历史贡献；逻辑删除适用于不再保有可展示事实的会话。运营恢复应以指定会话及可核实来源证据为界，见[中心运行说明](../../../../server/docs/test/operations.md#codex-归档用量定向恢复)。
 
+### Codex 子代理与定向修订
+
+中心 schema v14 在同步能力中返回 `codex_spawn_usage_v1`。Helper 新版在导出经新解析器计算的会话、子代理、账号窗口和容量证据前检查该能力。部署时先升级中心。快照的 `parent_session_key` 是直接父会话的稳定键，`session_role=subagent`。父子元数据随来源与全局快照发布。每份快照仅携带自身贡献，详情按已选来源递归读后代，保留查询的时间、模型及设备范围。
+
+`codex_usage_version=1` 表示新版用量口径。只有当原始累计满足 `total_tokens = input_tokens + output_tokens`，且本次推理增量在输出增量以内，Helper 才拆出推理。非零更正的贡献附带 `codex_inclusive_ordinal`。计算稳定 ID 时将推理加回输出与旧总量，按原观测时间和相同事实的原序号重建身份。账号事实复用同一 ID。中心验证新旧计数和 ID，窗口外保留普通事实的保护规则。审计表 `pulse_codex_usage_corrections` 记录会话键、贡献 ID、观测时间与新旧总量。账号事实原位更正，原有设备来源和容量集合引用继续指向原 ID。旧账号报文重放时应用已登记的更正，账号归属冲突仍回滚整批。
+
+执行顺序与对账指标见[子代理回补手册](../../../../docs/test/codex-subagent-backfill.md)。
+
 Cursor Dashboard 的同设备多个账期合并为历史集合，不与 cursor_local 再次相加；另一个设备复制账期只增加 provenance。原始 Session 无法确定时仍保持 unassigned_usage。
 
 账号键来自 Provider + 原始 ID，邮箱不承担唯一关系。AccountBinding 只证明同设备/Provider/local scope 的关系；同 scope 不能改绑不同账号，其他设备同名 scope 不能关联本机历史。HMAC-only 观测在对应确认关系到达后可关联，原始时间不刷新；legacy_unassigned 不自动升级。传入的 AccountID 必须与该 scope 的已确认关系一致，整个 Home 的 Session/Token 没有账号字段。

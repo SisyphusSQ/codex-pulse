@@ -26,27 +26,29 @@ type Batch struct {
 
 // SessionSnapshot 是同一来源的完整替换快照，revision 跨进程重启单调递增。
 type SessionSnapshot struct {
-	Chunk            *SnapshotChunk     `json:"chunk,omitempty"`
-	CacheUsage       *CacheUsageCapsule `json:"cache_usage,omitempty"`
-	Throughput       *ThroughputCapsule `json:"throughput,omitempty"`
-	Provider         string             `json:"provider"`
-	HomeID           string             `json:"home_id"`
-	SessionID        string             `json:"session_id"`
-	Revision         int64              `json:"revision"`
-	CollectedAtMS    int64              `json:"collected_at_ms"`
-	Title            string             `json:"title"`
-	ProjectID        string             `json:"project_id"`
-	ProjectName      string             `json:"project_name"`
-	CreatedAtMS      *int64             `json:"created_at_ms"`
-	LastActiveAtMS   *int64             `json:"last_active_at_ms"`
-	Complete         bool               `json:"complete"`
-	Deleted          bool               `json:"deleted"`
-	SourceKind       string             `json:"source_kind"`
-	SessionKind      string             `json:"session_kind"`
-	SessionRole      string             `json:"session_role,omitempty"`
-	HistoryStartAtMS int64              `json:"history_start_at_ms"`
-	Contributions    []Contribution     `json:"contributions"`
-	Invocations      []Invocation       `json:"invocations,omitempty"`
+	Chunk             *SnapshotChunk     `json:"chunk,omitempty"`
+	CacheUsage        *CacheUsageCapsule `json:"cache_usage,omitempty"`
+	Throughput        *ThroughputCapsule `json:"throughput,omitempty"`
+	Provider          string             `json:"provider"`
+	HomeID            string             `json:"home_id"`
+	SessionID         string             `json:"session_id"`
+	Revision          int64              `json:"revision"`
+	CollectedAtMS     int64              `json:"collected_at_ms"`
+	Title             string             `json:"title"`
+	ProjectID         string             `json:"project_id"`
+	ProjectName       string             `json:"project_name"`
+	CreatedAtMS       *int64             `json:"created_at_ms"`
+	LastActiveAtMS    *int64             `json:"last_active_at_ms"`
+	Complete          bool               `json:"complete"`
+	Deleted           bool               `json:"deleted"`
+	SourceKind        string             `json:"source_kind"`
+	SessionKind       string             `json:"session_kind"`
+	ParentSessionKey  string             `json:"parent_session_key,omitempty"`
+	CodexUsageVersion int                `json:"codex_usage_version,omitempty"`
+	SessionRole       string             `json:"session_role,omitempty"`
+	HistoryStartAtMS  int64              `json:"history_start_at_ms"`
+	Contributions     []Contribution     `json:"contributions"`
+	Invocations       []Invocation       `json:"invocations,omitempty"`
 }
 
 // SnapshotChunk 标识完整快照的一个片段；收齐并验证摘要后才替换中心投影。
@@ -60,6 +62,7 @@ type SnapshotChunk struct {
 
 // Contribution 保留来源 Token 口径；大整数用十进制字符串，避免浏览器精度损失。
 type Contribution struct {
+	CodexInclusiveOrdinal  *int64  `json:"codex_inclusive_ordinal,omitempty"`
 	ID                     string  `json:"id"`
 	ObservedAtMS           *int64  `json:"observed_at_ms"`
 	Model                  *string `json:"model"`

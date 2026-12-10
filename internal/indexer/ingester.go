@@ -23,6 +23,7 @@ type Ingester struct {
 }
 
 type OpenRequest struct {
+	SpawnedAtMS          int64
 	Action               logsource.ReconcileAction
 	JobID                string
 	AtMS                 int64
@@ -106,8 +107,9 @@ func (ingester *Ingester) Open(ctx context.Context, request OpenRequest) (*Strea
 	if current.SourceKind == string(logsource.SourceKindSessionIndex) {
 		return nil, logparser.ErrUnsupportedParserSource
 	}
+	parserVersion := logparser.VersionFor(request.SpawnedAtMS)
 	if file, lookupErr := ingester.repository.SourceFile(ctx, current.SourceFileID); lookupErr == nil {
-		if file.ParserVersion != logparser.ParserVersion {
+		if file.ParserVersion != parserVersion {
 			mode = store.GenerationModeRebuild
 		}
 	} else if !errors.Is(lookupErr, store.ErrNotFound) {
@@ -121,7 +123,7 @@ func (ingester *Ingester) Open(ctx context.Context, request OpenRequest) (*Strea
 	if building != nil {
 		mode = store.GenerationModeRebuild
 		if building.SourceFileID != current.SourceFileID || building.Fingerprint != current ||
-			building.ParserVersion != logparser.ParserVersion ||
+			building.ParserVersion != parserVersion ||
 			!buildingLineageMatchesOpen(building.ReplacesSourceFileID, replaces) {
 			supersedeBuilding = &store.BuildingGenerationExpectation{
 				SourceFileID: building.SourceFileID, Generation: building.Generation,
@@ -149,7 +151,7 @@ func (ingester *Ingester) Open(ctx context.Context, request OpenRequest) (*Strea
 		jobState = &streamJob{jobID: job.JobID, state: job.State, phase: job.Phase}
 	}
 	cursor, err := ingester.repository.PrepareGeneration(ctx, store.PrepareGenerationRequest{
-		Mode: mode, Previous: previous, Current: current, ParserVersion: logparser.ParserVersion,
+		Mode: mode, Previous: previous, Current: current, ParserVersion: parserVersion,
 		ReplacesSourceFileID: replaces, SupersedeBuilding: supersedeBuilding, AtMS: request.AtMS,
 	})
 	if err != nil {
@@ -161,7 +163,7 @@ func (ingester *Ingester) Open(ctx context.Context, request OpenRequest) (*Strea
 		seed.Session.SourceKind = currentSourceKind
 	}
 	parser, err := logparser.NewStreamParser(logparser.ParserConfig{
-		SourceKind:  currentSourceKind,
+		SpawnedAtMS: request.SpawnedAtMS, SourceKind: currentSourceKind,
 		StartOffset: cursor.Checkpoint.CommittedOffset, Seed: seed,
 	})
 	if err != nil {
@@ -332,7 +334,7 @@ func (stream *Stream) Feed(
 		seedCheckpoint = nil
 	}
 	checkpoint := store.ParserCheckpoint{
-		Version: store.ParserCheckpointVersion, ParserVersion: logparser.ParserVersion,
+		Version: store.ParserCheckpointVersion, ParserVersion: stream.cursor.ParserVersion,
 		CommittedOffset: result.CommittableOffset, Seed: seedCheckpoint,
 		Projector: projectorCheckpoint,
 	}

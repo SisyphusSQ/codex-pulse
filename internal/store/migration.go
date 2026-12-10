@@ -63,7 +63,8 @@ const (
 	applicationSchemaV42Version = 42
 	applicationSchemaV43Version = 43
 	applicationSchemaV44Version = 44
-	applicationSchemaVersion    = applicationSchemaV44Version
+	applicationSchemaV45Version = 45
+	applicationSchemaVersion    = applicationSchemaV45Version
 )
 
 // ApplicationSchemaVersion 返回当前二进制支持的 schema，不访问数据库。
@@ -373,6 +374,15 @@ var applicationMigrations = []migrationDefinition{
 	}},
 	{version: applicationSchemaV44Version, name: "opencode-local-usage", apply: func(ctx context.Context, tx *gorm.DB) error {
 		return storeschema.EnsureObjects(ctx, tx, openCodeSchemaObjects)
+	}},
+	{version: applicationSchemaV45Version, name: "codex-spawn-lineage", apply: func(ctx context.Context, tx *gorm.DB) error {
+		if err := tx.WithContext(ctx).Exec(storelight.AddParentColumn).Error; err != nil {
+			return err
+		}
+		if err := tx.WithContext(ctx).Exec(storelight.AddInclusiveColumn).Error; err != nil {
+			return err
+		}
+		return storeschema.EnsureObjects(ctx, tx, storelight.SpawnIndexes())
 	}},
 }
 
@@ -1344,6 +1354,8 @@ func applicationSchemaChecksumSpec(version int) (schemaChecksumSpec, bool) {
 		}, true
 	case applicationSchemaV43Version:
 		return schemaChecksumSpec{version: applicationSchemaV43Version, name: "agy-capacity-catalog", objectGroups: [][]storeschema.Object{agyCapacityObjects}}, true
+	case applicationSchemaV45Version:
+		return schemaChecksumSpec{version: applicationSchemaV45Version, name: "codex-spawn-lineage", leadingLines: []string{storelight.AddParentColumn, storelight.AddInclusiveColumn}, objectGroups: [][]storeschema.Object{storelight.SpawnIndexes()}}, true
 	case applicationSchemaV44Version:
 		return schemaChecksumSpec{version: applicationSchemaV44Version, name: "opencode-local-usage", objectGroups: [][]storeschema.Object{openCodeSchemaObjects}}, true
 	case applicationSchemaV42Version:

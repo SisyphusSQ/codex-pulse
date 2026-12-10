@@ -19,8 +19,8 @@ func TestApplicationSchemaV7ChecksumIsFrozen(t *testing.T) {
 func TestApplicationSchemaV7CreatesSchedulerAndLiveJobTables(t *testing.T) {
 	t.Parallel()
 
-	if applicationSchemaVersion != applicationSchemaV44Version {
-		t.Fatalf("applicationSchemaVersion = %d, want %d", applicationSchemaVersion, applicationSchemaV44Version)
+	if applicationSchemaVersion < applicationSchemaV44Version {
+		t.Fatalf("applicationSchemaVersion = %d, want at least %d", applicationSchemaVersion, applicationSchemaV44Version)
 	}
 	database := openTestDatabase(t)
 	repository := NewRepository(database)

@@ -11,7 +11,7 @@ import (
 func TestParserVersionIncludesQuotaLimitNames(t *testing.T) {
 	t.Parallel()
 
-	if ParserVersion != "codex-rollout-v3" {
+	if ParserVersion != "codex-rollout-v4" {
 		t.Fatalf("ParserVersion = %q, want quota limit name rebuild version", ParserVersion)
 	}
 }

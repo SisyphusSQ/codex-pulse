@@ -17,6 +17,9 @@ func (r *Statistics) machineUsageSources(ctx context.Context, q statistics_dto.S
 	if q.Provider != "" {
 		db = db.Where("mus.provider = ?", q.Provider)
 	}
+	if q.MatchedSessionKeys != nil {
+		db = db.Where("mus.session_key IN ?", q.MatchedSessionKeys)
+	}
 	if q.SessionKey != "" {
 		db = db.Where("mus.session_key = ?", q.SessionKey)
 	}

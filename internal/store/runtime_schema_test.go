@@ -284,7 +284,7 @@ func TestRuntimeSchemaColumnsForeignKeysAndIndexes(t *testing.T) {
 		"light_sessions": {
 			"session_id", "thread_name", "cwd", "rollout_path", "created_at_ms", "updated_at_ms",
 			"recency_at_ms", "metadata_generation", "active_token_generation",
-			"pending_token_generation", "scan_state", "row_updated_at_ms",
+			"pending_token_generation", "scan_state", "row_updated_at_ms", "parent_session_id",
 		},
 		"light_token_scans": {
 			"session_id", "generation", "rollout_path", "source_file_id", "home_path", "home_device_id", "home_inode",
@@ -304,7 +304,7 @@ func TestRuntimeSchemaColumnsForeignKeysAndIndexes(t *testing.T) {
 		},
 		"light_token_timed": {
 			"session_id", "generation", "source_offset", "observed_at_ms", "input_tokens",
-			"cached_input_tokens", "output_tokens", "reasoning_tokens", "model_key", "model_source",
+			"cached_input_tokens", "output_tokens", "reasoning_tokens", "model_key", "model_source", "inclusive_reasoning",
 		},
 		"light_turn_events": {
 			"session_id", "generation", "source_offset", "kind", "turn_id", "at_ms", "time_source", "started_at_ms", "duration_ms", "output_delta", "output_observed",
@@ -537,6 +537,7 @@ func TestRuntimeSchemaColumnsForeignKeysAndIndexes(t *testing.T) {
 		"idx_light_invocation_kind_name",
 		"idx_light_invocation_observed",
 		"idx_light_sessions_cwd",
+		"idx_light_sessions_parent",
 		"idx_light_sessions_updated",
 		"idx_light_token_daily_day",
 		"idx_light_token_timed_usage_summary",

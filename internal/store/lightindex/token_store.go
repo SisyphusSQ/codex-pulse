@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"math"
 	"strings"
 
 	"gorm.io/gorm"
@@ -83,14 +84,15 @@ type LightTokenBatch struct {
 }
 
 type LightTokenTimedDelta struct {
-	SourceOffset      int64
-	ObservedAtMS      int64
-	ModelKey          *string
-	ModelSource       attribution.Source
-	InputTokens       int64
-	CachedInputTokens int64
-	OutputTokens      int64
-	ReasoningTokens   int64
+	InclusiveReasoning bool
+	SourceOffset       int64
+	ObservedAtMS       int64
+	ModelKey           *string
+	ModelSource        attribution.Source
+	InputTokens        int64
+	CachedInputTokens  int64
+	OutputTokens       int64
+	ReasoningTokens    int64
 }
 
 type LightInvocationDelta struct {
@@ -218,16 +220,17 @@ type lightTokenDailyModel struct {
 func (lightTokenDailyModel) TableName() string { return "light_token_daily" }
 
 type lightTokenTimedModel struct {
-	SessionID         string  `gorm:"column:session_id;primaryKey"`
-	Generation        int64   `gorm:"column:generation;primaryKey"`
-	SourceOffset      int64   `gorm:"column:source_offset;primaryKey"`
-	ObservedAtMS      int64   `gorm:"column:observed_at_ms"`
-	ModelKey          *string `gorm:"column:model_key;type:TEXT CHECK (model_key IS NULL OR (length(model_key) BETWEEN 1 AND 128))"`
-	ModelSource       string  `gorm:"column:model_source;type:TEXT NOT NULL DEFAULT 'missing' CHECK (model_source IN ('model_canonical','model_alias','missing','invalid_model'))"`
-	InputTokens       int64   `gorm:"column:input_tokens"`
-	CachedInputTokens int64   `gorm:"column:cached_input_tokens"`
-	OutputTokens      int64   `gorm:"column:output_tokens"`
-	ReasoningTokens   int64   `gorm:"column:reasoning_tokens"`
+	InclusiveReasoning bool
+	SessionID          string  `gorm:"column:session_id;primaryKey"`
+	Generation         int64   `gorm:"column:generation;primaryKey"`
+	SourceOffset       int64   `gorm:"column:source_offset;primaryKey"`
+	ObservedAtMS       int64   `gorm:"column:observed_at_ms"`
+	ModelKey           *string `gorm:"column:model_key;type:TEXT CHECK (model_key IS NULL OR (length(model_key) BETWEEN 1 AND 128))"`
+	ModelSource        string  `gorm:"column:model_source;type:TEXT NOT NULL DEFAULT 'missing' CHECK (model_source IN ('model_canonical','model_alias','missing','invalid_model'))"`
+	InputTokens        int64   `gorm:"column:input_tokens"`
+	CachedInputTokens  int64   `gorm:"column:cached_input_tokens"`
+	OutputTokens       int64   `gorm:"column:output_tokens"`
+	ReasoningTokens    int64   `gorm:"column:reasoning_tokens"`
 }
 
 func (lightTokenTimedModel) TableName() string { return "light_token_timed" }
@@ -690,7 +693,8 @@ func (repository *Repository) CommitLightTokenBatch(ctx context.Context, batch L
 			timedModels := make([]lightTokenTimedModel, 0, len(batch.TimedDeltas))
 			for _, delta := range batch.TimedDeltas {
 				timedModels = append(timedModels, lightTokenTimedModel{
-					SessionID: batch.SessionID, Generation: batch.Generation,
+					InclusiveReasoning: delta.InclusiveReasoning,
+					SessionID:          batch.SessionID, Generation: batch.Generation,
 					SourceOffset: delta.SourceOffset, ObservedAtMS: delta.ObservedAtMS,
 					ModelKey: clonePtr(delta.ModelKey), ModelSource: string(lightModelSource(delta.ModelSource)),
 					InputTokens: delta.InputTokens, CachedInputTokens: delta.CachedInputTokens,
@@ -1089,6 +1093,12 @@ func validateLightTokenBatch(batch LightTokenBatch) error {
 			return invalidRecord("invalid light token timed delta")
 		}
 		outputByOffset[delta.SourceOffset] = delta.OutputTokens
+		if delta.InclusiveReasoning {
+			if delta.ReasoningTokens <= 0 || delta.OutputTokens > math.MaxInt64-delta.ReasoningTokens {
+				return invalidRecord("invalid inclusive output")
+			}
+			outputByOffset[delta.SourceOffset] += delta.ReasoningTokens
+		}
 	}
 	for _, delta := range batch.InvocationDeltas {
 		if !validLightInvocationDelta(delta, checkpoint.DurableOffset) {

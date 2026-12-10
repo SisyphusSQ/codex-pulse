@@ -497,7 +497,7 @@ func (r *Runtime) cycle(ctx context.Context, cfg credentialSettings) (again bool
 	}
 	if usage, ok := r.source.(interface {
 		ExportAccountUsage(context.Context, string, int64) (bool, error)
-	}); ok {
+	}); ok && capsErr == nil && caps.CodexSpawnUsage {
 		more, err := r.periodicExport(ctx, cfg, now, "codex-account-usage", usage.ExportAccountUsage)
 		again = again || more
 		if !errors.Is(err, store.ErrReportingSource) {
@@ -511,7 +511,7 @@ func (r *Runtime) cycle(ctx context.Context, cfg credentialSettings) (again bool
 			record("agy", err)
 		}
 	}
-	if capsErr == nil && caps.AccountUsageWindowsV2 {
+	if capsErr == nil && caps.AccountUsageWindowsV2 && caps.CodexSpawnUsage {
 		if usage, ok := r.source.(interface {
 			ExportCodexWindowUsage(context.Context, string, int64) (bool, error)
 		}); ok {
@@ -527,6 +527,9 @@ func (r *Runtime) cycle(ctx context.Context, cfg credentialSettings) (again bool
 			ExportCapacityEvidence(context.Context, string, string, int64) error
 		}); ok {
 			for _, provider := range []string{"codex", "agy"} {
+				if provider == "codex" && !caps.CodexSpawnUsage {
+					continue
+				}
 				_, err := r.periodicExport(ctx, cfg, now, "capacity:"+provider, func(ctx context.Context, partition string, start int64) (bool, error) {
 					return false, exporter.ExportCapacityEvidence(ctx, partition, provider, start)
 				})
@@ -554,7 +557,7 @@ func (r *Runtime) cycle(ctx context.Context, cfg credentialSettings) (again bool
 				continue
 			}
 		}
-		more, unavailable, err := r.exportSessions(ctx, cfg, provider, now)
+		more, unavailable, err := r.exportSessions(ctx, cfg, provider, now, caps.CodexSpawnUsage)
 		again = again || more
 		missing = missing || unavailable
 		unavailableProviders[provider] = unavailableProviders[provider] || unavailable
@@ -720,7 +723,7 @@ func (r *Runtime) exportFacts(ctx context.Context, cfg credentialSettings, provi
 	}
 	return changed, false, nil
 }
-func (r *Runtime) exportSessions(ctx context.Context, cfg credentialSettings, provider string, now int64) (again, missing bool, err error) {
+func (r *Runtime) exportSessions(ctx context.Context, cfg credentialSettings, provider string, now int64, spawnSupported bool) (again, missing bool, err error) {
 	homeID, err := r.source.Partition(ctx, provider)
 	if errors.Is(err, store.ErrReportingSource) {
 		return false, !errors.Is(err, store.ErrReportingProviderDisabled), nil
@@ -744,6 +747,9 @@ func (r *Runtime) exportSessions(ctx context.Context, cfg credentialSettings, pr
 	}
 	cursor.Authority = cursor.Authority && page.Authority
 	for _, snap := range page.Sessions {
+		if !spawnSupported && (snap.CodexUsageVersion != 0 || snap.ParentSessionKey != "") {
+			return false, false, ErrProtocol
+		}
 		if snap.HomeID != homeID {
 			return false, false, store.ErrReportingSource
 		}

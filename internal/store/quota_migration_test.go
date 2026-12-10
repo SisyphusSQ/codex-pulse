@@ -22,8 +22,8 @@ func TestApplicationSchemaV9ChecksumIsFrozen(t *testing.T) {
 func TestApplicationSchemaV9CreatesQuotaObservationFacts(t *testing.T) {
 	t.Parallel()
 
-	if applicationSchemaVersion != applicationSchemaV44Version {
-		t.Fatalf("applicationSchemaVersion = %d, want %d", applicationSchemaVersion, applicationSchemaV44Version)
+	if applicationSchemaVersion < applicationSchemaV44Version {
+		t.Fatalf("applicationSchemaVersion = %d, want at least %d", applicationSchemaVersion, applicationSchemaV44Version)
 	}
 	database := openTestDatabase(t)
 	if err := NewRepository(database).EnsureApplicationSchema(context.Background()); err != nil {

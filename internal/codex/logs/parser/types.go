@@ -2,12 +2,13 @@ package parser
 
 import (
 	"errors"
+	"strconv"
 
 	"github.com/SisyphusSQ/codex-pulse/internal/codex/logs/source"
 )
 
 const (
-	ParserVersion         = "codex-rollout-v3"
+	ParserVersion         = "codex-rollout-v4"
 	DefaultMaxLineBytes   = 16 << 20
 	MaxSupportedLineBytes = 64 << 20
 )
@@ -217,6 +218,7 @@ type ParsedEvent struct {
 }
 
 type ParserConfig struct {
+	SpawnedAtMS  int64
 	SourceKind   source.SourceKind
 	StartOffset  int64
 	MaxLineBytes int
@@ -287,4 +289,11 @@ type ParseResult struct {
 	CommittableOffset int64
 	BufferedBytes     int
 	NextSeed          *ParserSeed
+}
+
+func VersionFor(spawnedAtMS int64) string {
+	if spawnedAtMS == 0 {
+		return ParserVersion
+	}
+	return ParserVersion + "@" + strconv.FormatInt(spawnedAtMS, 10)
 }

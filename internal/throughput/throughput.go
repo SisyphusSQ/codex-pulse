@@ -4,11 +4,20 @@ package throughput
 import (
 	"math/big"
 	"sort"
+	"strconv"
 )
 
 const MaxInteger int64 = 9_007_199_254_740_991
 
-const ParserVersion = "codex-token-model-invocation-throughput-v5"
+const ParserVersion = "codex-token-model-invocation-throughput-v6"
+
+// ScanVersion also fences the ownership boundary; learning a parent can require replaying an unchanged file.
+func ScanVersion(spawnedAtMS int64) string {
+	if spawnedAtMS == 0 {
+		return ParserVersion
+	}
+	return ParserVersion + "@" + strconv.FormatInt(spawnedAtMS, 10)
+}
 
 // Event contains only allowlisted lifecycle and output-counter facts.
 type Event struct {

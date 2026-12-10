@@ -13,6 +13,7 @@ import (
 )
 
 type lightSessionAnalyticsProjection struct {
+	ScanComplete      bool
 	DurableOffset     int64   `gorm:"column:durable_offset"`
 	Fingerprint       string  `gorm:"column:fingerprint_sha256"`
 	SessionID         string  `gorm:"column:session_id"`
@@ -187,7 +188,7 @@ func lightSessionAnalytics(
 		Joins(`LEFT JOIN light_token_scans AS scan
 			ON scan.session_id = session.session_id
 			AND scan.generation = session.active_token_generation`).
-		Select(`session.session_id, session.thread_name, session.cwd,
+		Select(`(session.scan_state = 'complete' AND scan.complete = 1) AS scan_complete, session.session_id, session.thread_name, session.cwd,
 			COALESCE(session.recency_at_ms, session.updated_at_ms) AS last_activity_at_ms,
 			scan.generation, scan.input_tokens, scan.cached_input_tokens,
 			scan.output_tokens, scan.reasoning_tokens,
@@ -244,7 +245,16 @@ func lightSessionAnalytics(
 	if err != nil {
 		return SessionAnalyticsSnapshot{}, true, err
 	}
+	own := projection.TotalTokens
+	if !projection.ScanComplete {
+		own = nil
+	}
+	tree, err := lightTreeUsage(database, filter.SessionID, own)
+	if err != nil {
+		return SessionAnalyticsSnapshot{}, true, err
+	}
 	return SessionAnalyticsSnapshot{
+		TreeUsage:       tree,
 		ThroughputTurns: throughputTurns,
 		Mode:            AnalyticsReadLightIndex, Record: records[0],
 		PricingSource: pricingEvidence.source, Currency: pricingEvidence.currency,
@@ -707,4 +717,44 @@ func lightSessionAfterCursor(record SessionAnalyticsRecord, filter SessionAnalyt
 		return *value > *cursor.Value
 	}
 	return *value < *cursor.Value
+}
+
+// Every descendant belongs to one immediate branch. UNION also bounds recursion
+// if the source contains a malformed cycle.
+func lightTreeUsage(db *gorm.DB, id string, own *int64) (*SessionTreeUsage, error) {
+	var children []SessionBranchUsage
+	err := db.Raw(`WITH RECURSIVE branches(branch,id) AS (
+ SELECT session_id,session_id FROM light_sessions WHERE parent_session_id=? AND session_id<>?
+ UNION
+ SELECT b.branch,s.session_id FROM branches b JOIN light_sessions s ON s.parent_session_id=b.id WHERE s.session_id<>?
+ ), usage AS (
+ SELECT b.branch,b.id,CASE WHEN s.scan_state='complete' AND t.complete=1 THEN
+ t.input_tokens+t.output_tokens+t.reasoning_tokens END AS tokens
+ FROM branches b JOIN light_sessions s ON s.session_id=b.id
+ LEFT JOIN light_token_scans t ON t.session_id=s.session_id AND t.generation=s.active_token_generation)
+ SELECT branch AS session_id,MAX(CASE WHEN id=branch THEN tokens END) AS own_tokens,
+ CASE WHEN COUNT(*)=COUNT(tokens) THEN SUM(tokens) END AS tree_tokens FROM usage GROUP BY branch ORDER BY branch`, id, id, id).Scan(&children).Error
+	if err != nil || len(children) == 0 {
+		return nil, err
+	}
+	tree := &SessionTreeUsage{OwnTokens: own, Children: children}
+	var sum int64
+	for _, child := range children {
+		if child.TreeTokens == nil {
+			return tree, nil
+		}
+		sum, err = checkedAdd(sum, *child.TreeTokens)
+		if err != nil {
+			return nil, err
+		}
+	}
+	tree.DescendantTokens = new(sum)
+	if own != nil {
+		total, err := checkedAdd(sum, *own)
+		if err != nil {
+			return nil, err
+		}
+		tree.TreeTokens = new(total)
+	}
+	return tree, nil
 }

@@ -86,6 +86,17 @@ func (b Batch) validate(factBudget int) error {
 		if snapshot.Chunk != nil && !validChunk(snapshot) {
 			return ErrInvalid
 		}
+		if snapshot.CodexUsageVersion != 0 && (snapshot.Provider != "codex" || snapshot.CodexUsageVersion != 1) {
+			return ErrInvalid
+		}
+		if snapshot.ParentSessionKey != "" {
+			if snapshot.Provider != "codex" || snapshot.SessionRole != "subagent" || len(snapshot.ParentSessionKey) != 64 || snapshot.ParentSessionKey == Key("codex", snapshot.SessionID) {
+				return ErrInvalid
+			}
+			if _, err := hex.DecodeString(snapshot.ParentSessionKey); err != nil {
+				return ErrInvalid
+			}
+		}
 		key := Key(snapshot.Provider, snapshot.HomeID, snapshot.SessionID)
 		if seen[key] {
 			return ErrInvalid
@@ -107,6 +118,9 @@ func (b Batch) validate(factBudget int) error {
 		ids := make(map[string]bool)
 		for _, c := range snapshot.Contributions {
 			if len(c.ID) != 64 || !optionalTimestamp(c.ObservedAtMS) || !optionalText(c.Model, 128) || !counter(c.InputTokens) || !counter(c.CachedTokens) || !counter(c.CacheWriteTokens) || !counter(c.OutputTokens) || !counter(c.ReasoningTokens) || !counter(c.TotalTokens) || !counter(c.CostMicroUSD) || !counter(c.ReportedChargeMicroUSD) || !optionalText(c.PricingVersion, 128) || !slices.Contains([]string{"known", "partial", "unpriced"}, c.CostStatus) {
+				return ErrInvalid
+			}
+			if c.CodexInclusiveOrdinal != nil && (snapshot.CodexUsageVersion != 1 || !ValidCodexCorrection(snapshot.Provider, snapshot.SessionID, c)) {
 				return ErrInvalid
 			}
 			if _, err := hex.DecodeString(c.ID); err != nil || ids[c.ID] {
@@ -262,6 +276,11 @@ func Key(parts ...string) string {
 // ContributionID 使用 Token 事实和相同事实的出现序号，价格/模型修订不改变身份。
 // ordinal 是相同结构化事实的第几次出现，与文件 offset、设备和数据库 generation 无关。
 func ContributionID(provider, sessionID string, c Contribution, ordinal int64) string {
+	// Already published account and capacity references use the original wire counters.
+	if provider == "codex" && c.CodexInclusiveOrdinal != nil && c.ReasoningTokens != nil && c.OutputTokens != nil && c.TotalTokens != nil {
+		out, total := *c.OutputTokens+*c.ReasoningTokens, *c.TotalTokens+*c.ReasoningTokens
+		c.OutputTokens, c.TotalTokens = &out, &total
+	}
 	identity := struct {
 		Provider, Session                                   string
 		Observed                                            *int64
@@ -271,6 +290,15 @@ func ContributionID(provider, sessionID string, c Contribution, ordinal int64) s
 	encoded, _ := json.Marshal(identity)
 	sum := sha256.Sum256(encoded)
 	return hex.EncodeToString(sum[:])
+}
+
+// ValidCodexCorrection proves the corrected breakdown reproduces the existing fact identity.
+func ValidCodexCorrection(provider, sessionID string, c Contribution) bool {
+	if provider != "codex" || c.CodexInclusiveOrdinal == nil || *c.CodexInclusiveOrdinal < 0 || *c.CodexInclusiveOrdinal > MaxSnapshotFacts || c.ObservedAtMS == nil || c.InputTokens == nil || c.OutputTokens == nil || c.ReasoningTokens == nil || c.TotalTokens == nil || c.CachedTokens == nil || c.CacheWriteTokens != nil {
+		return false
+	}
+	in, out, r, total := *c.InputTokens, *c.OutputTokens, *c.ReasoningTokens, *c.TotalTokens
+	return in >= 0 && out >= 0 && r > 0 && total >= in && total-in >= out && total-in-out == r && total <= math.MaxInt64-r && c.ID == ContributionID(provider, sessionID, c, *c.CodexInclusiveOrdinal)
 }
 
 func InvocationID(provider, session string, i Invocation, ordinal int64) string {

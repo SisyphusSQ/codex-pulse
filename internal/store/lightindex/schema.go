@@ -1,6 +1,10 @@
 package lightindex
 
-import storeschema "github.com/SisyphusSQ/codex-pulse/internal/store/schema"
+import (
+	"strings"
+
+	storeschema "github.com/SisyphusSQ/codex-pulse/internal/store/schema"
+)
 
 var lightIndexSchemaObjects = []storeschema.Object{
 	{
@@ -276,6 +280,15 @@ func V41SchemaObjects() []storeschema.Object {
 }
 
 // CurrentSchemaObjects 返回应用当前版本所需的轻量索引 schema 描述。
+func SpawnIndexes() []storeschema.Object {
+	return []storeschema.Object{{ObjectType: "index", Name: "idx_light_sessions_parent", Statement: "CREATE INDEX IF NOT EXISTS idx_light_sessions_parent ON light_sessions(parent_session_id) WHERE parent_session_id IS NOT NULL"}}
+}
+
+const InclusiveColumn = "inclusive_reasoning INTEGER NOT NULL DEFAULT 0 CHECK (inclusive_reasoning IN (0, 1))"
+const AddInclusiveColumn = "ALTER TABLE light_token_timed ADD COLUMN " + InclusiveColumn
+
+const AddParentColumn = "ALTER TABLE light_sessions ADD COLUMN parent_session_id TEXT"
+
 func CurrentSchemaObjects() []storeschema.Object {
 	base := SchemaObjectsThroughV19()
 	objects := make([]storeschema.Object, 0, len(base)+len(lightInvocationSchemaObjects)+len(lightV41SchemaObjects)+len(throughputSchemaObjects))
@@ -283,10 +296,17 @@ func CurrentSchemaObjects() []storeschema.Object {
 		if object.Name == "idx_light_token_timed_observed" {
 			continue
 		}
+		if object.Name == "light_token_timed" {
+			object.Statement = appendMigratedColumns(object.Statement, "\n\t\t\tPRIMARY KEY", InclusiveColumn)
+		}
+		if object.Name == "light_sessions" {
+			object.Statement = strings.Replace(object.Statement, "\n\t\t) STRICT", "\n\t\t, parent_session_id TEXT) STRICT", 1)
+		}
 		objects = append(objects, object)
 	}
 	objects = append(objects, InvocationSchemaObjects()...)
 	objects = append(objects, V41SchemaObjects()...)
+	objects = append(objects, SpawnIndexes()...)
 	return append(SchemaObjectsThroughV31(objects), ThroughputSchemaObjects()...)
 }
 

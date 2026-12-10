@@ -3,6 +3,8 @@ package lightindex
 import (
 	"context"
 
+	"github.com/SisyphusSQ/codex-pulse/internal/throughput"
+
 	logsource "github.com/SisyphusSQ/codex-pulse/internal/codex/logs/source"
 	storelight "github.com/SisyphusSQ/codex-pulse/internal/store/lightindex"
 )
@@ -26,7 +28,7 @@ func (runtime *Runtime) scanCompressedSession(ctx context.Context, home storelig
 	}
 	previous := runtime.compressedScans[session.SessionID]
 	if cached != nil && cached.Pending == nil && cached.Active != nil && session.ScanState == "complete" &&
-		cached.Active.ParserVersion == TokenParserVersion && previous.path == physical.Path &&
+		cached.Active.ParserVersion == throughput.ScanVersion(session.SpawnedAtMS()) && previous.path == physical.Path &&
 		previous.encoded == physical.Fingerprint.Digest && previous.decoded == cached.Active.Identity.FingerprintSHA256 {
 		if budget != nil {
 			budget.unchanged++

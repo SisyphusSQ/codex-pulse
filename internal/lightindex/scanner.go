@@ -107,11 +107,12 @@ type DailyTokenDelta struct {
 }
 
 type TimedTokenDelta struct {
-	SourceOffset int64
-	ObservedAtMS int64
-	ModelKey     *string
-	ModelSource  attribution.Source
-	Tokens       TokenTotals
+	InclusiveReasoning bool
+	SourceOffset       int64
+	ObservedAtMS       int64
+	ModelKey           *string
+	ModelSource        attribution.Source
+	Tokens             TokenTotals
 }
 
 type ScanDiagnostic struct {
@@ -158,13 +159,15 @@ type ScanResult struct {
 }
 
 type TokenScannerOptions struct {
-	ChunkBytes int
-	MaxLine    int
+	SpawnedAtMS int64
+	ChunkBytes  int
+	MaxLine     int
 }
 
 type TokenScanner struct {
-	chunkBytes int
-	maxLine    int
+	spawnedAtMS int64
+	chunkBytes  int
+	maxLine     int
 }
 
 func NewTokenScanner(options TokenScannerOptions) *TokenScanner {
@@ -176,7 +179,7 @@ func NewTokenScanner(options TokenScannerOptions) *TokenScanner {
 	if maxLine <= 0 {
 		maxLine = DefaultTokenScanMaxLine
 	}
-	return &TokenScanner{chunkBytes: chunkBytes, maxLine: maxLine}
+	return &TokenScanner{spawnedAtMS: options.SpawnedAtMS, chunkBytes: chunkBytes, maxLine: maxLine}
 }
 
 type tokenScanSession struct {
@@ -329,6 +332,11 @@ func (scanner *TokenScanner) processLine(
 		})
 		return
 	}
+	if scanner.spawnedAtMS > 0 && envelope.Type != "session_meta" {
+		if at, err := time.Parse(time.RFC3339Nano, envelope.Timestamp); err == nil && at.UnixMilli() < scanner.spawnedAtMS && (envelope.Type != "event_msg" || !bytes.Contains(envelope.Payload, []byte(`"token_count"`))) {
+			return
+		}
+	}
 	if envelope.Type == "turn_context" {
 		var payload struct {
 			Model string `json:"model"`
@@ -381,6 +389,7 @@ func (scanner *TokenScanner) processLine(
 				Output *int64 `json:"output_tokens"`
 			} `json:"last_token_usage"`
 			Total *struct {
+				TotalTokens *int64 `json:"total_tokens"`
 				Input       *int64 `json:"input_tokens"`
 				CachedInput *int64 `json:"cached_input_tokens"`
 				Output      *int64 `json:"output_tokens"`
@@ -438,6 +447,11 @@ func (scanner *TokenScanner) processLine(
 		return
 	}
 
+	if scanner.spawnedAtMS != 0 && observedAt.UnixMilli() < scanner.spawnedAtMS {
+		// A copied parent counter is a baseline for the first owned observation.
+		result.State.LastRaw = current
+		return
+	}
 	previous, epoch := result.State.LastRaw, result.State.CounterEpoch
 	delta := applySessionCounterDelta(&result.State, current)
 	var outputDelta *int64
@@ -447,6 +461,15 @@ func (scanner *TokenScanner) processLine(
 			value := delta.Output
 			outputDelta = &value
 		}
+	}
+	// Pulse stores disjoint output and reasoning components for pricing. TPS
+	// retains the original model output delta, including reasoning.
+	inclusiveReasoning := false
+	if total := payload.Info.Total.TotalTokens; total != nil && current.Input.Present && current.Output.Present &&
+		*total >= current.Input.Value && *total-current.Input.Value == current.Output.Value && delta.Reasoning <= delta.Output {
+		inclusiveReasoning = delta.Reasoning > 0
+		delta.Output -= delta.Reasoning
+		result.State.Aggregates.Output -= delta.Reasoning
 	}
 	turnID := safeThroughputID(payload.TurnID)
 	at := observedAt.UnixMilli()
@@ -464,7 +487,7 @@ func (scanner *TokenScanner) processLine(
 	result.TokenDeltas = append(result.TokenDeltas, TimedTokenDelta{
 		SourceOffset: endOffset, ObservedAtMS: observedAt.UnixMilli(),
 		ModelKey: cloneString(result.State.CurrentModelKey), ModelSource: result.State.CurrentModelSource,
-		Tokens: delta,
+		Tokens: delta, InclusiveReasoning: inclusiveReasoning,
 	})
 	day := observedAt.UTC().Format("2006-01-02")
 	if index, ok := dailyIndexes[day]; ok {

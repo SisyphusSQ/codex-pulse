@@ -8,6 +8,7 @@ import (
 )
 
 type throughputSource struct {
+	SpawnedAtMS   int64
 	SessionID     string  `gorm:"column:session_id"`
 	ParserVersion *string `gorm:"column:parser_version"`
 	Complete      bool    `gorm:"column:complete"`
@@ -26,23 +27,24 @@ func loadLightThroughput(db *gorm.DB, ids []string) (map[string]throughput.Stats
 	if err := db.Table("light_sessions AS session").
 		Joins("LEFT JOIN light_token_scans AS scan ON scan.session_id = session.session_id AND scan.generation = session.active_token_generation").
 		Where("session.session_id IN ?", ids).
-		Select("session.session_id, session.scan_state, scan.parser_version, scan.complete").Find(&sources).Error; err != nil {
+		Select("session.session_id, session.scan_state, scan.parser_version, scan.complete, CASE WHEN session.parent_session_id IS NULL THEN 0 ELSE session.created_at_ms END AS spawned_at_ms").Find(&sources).Error; err != nil {
 		return nil, nil, err
 	}
 	accumulators := make(map[string]*throughput.Accumulator, len(ids))
+	var indexed []string
 	for _, source := range sources {
 		stats[source.SessionID] = throughput.Stats{Status: "unavailable", Reason: "index_pending"}
 		if source.ScanState == "deferred" || source.ScanState == "failed" {
 			stats[source.SessionID] = throughput.Stats{Status: "unavailable", Reason: "missing_facts"}
 		}
-		if source.ParserVersion != nil && *source.ParserVersion == throughput.ParserVersion {
+		if source.ParserVersion != nil && *source.ParserVersion == throughput.ScanVersion(source.SpawnedAtMS) {
+			indexed = append(indexed, source.SessionID)
 			accumulators[source.SessionID] = throughput.NewAccumulator()
 		}
 	}
 	rows, err := db.Table("light_turn_events AS event").
 		Joins("JOIN light_sessions AS session ON session.session_id = event.session_id AND session.active_token_generation = event.generation").
-		Joins("JOIN light_token_scans AS scan ON scan.session_id = event.session_id AND scan.generation = event.generation").
-		Where("event.session_id IN ? AND scan.parser_version = ?", ids, throughput.ParserVersion).
+		Where("event.session_id IN ?", indexed).
 		Select("event.*").Order("event.session_id, event.source_offset").Rows()
 	if err != nil {
 		return nil, nil, err

@@ -8,8 +8,9 @@ import (
 )
 
 type StreamParser struct {
-	framer    *lineFramer
-	lifecycle *lifecycleNormalizer
+	spawnedAtMS int64
+	framer      *lineFramer
+	lifecycle   *lifecycleNormalizer
 }
 
 func NewStreamParser(config ParserConfig) (*StreamParser, error) {
@@ -36,7 +37,7 @@ func NewStreamParser(config ParserConfig) (*StreamParser, error) {
 	}
 	lifecycle := newLifecycleNormalizer(config.SourceKind)
 	lifecycle.hydrate(config.Seed)
-	return &StreamParser{framer: framer, lifecycle: lifecycle}, nil
+	return &StreamParser{spawnedAtMS: config.SpawnedAtMS, framer: framer, lifecycle: lifecycle}, nil
 }
 
 func validParserSeed(config ParserConfig) bool {
@@ -243,6 +244,10 @@ func (parser *StreamParser) Feed(startOffset int64, chunk []byte) (ParseResult, 
 		case decoded.KnownIgnored:
 			result.Stats.KnownIgnoredLines++
 		case decoded.Record != nil:
+			if parser.spawnedAtMS > 0 && decoded.Record.Kind != decodedSessionMeta && decoded.Record.ObservedAtMS < parser.spawnedAtMS {
+				result.Stats.KnownIgnoredLines++
+				continue
+			}
 			result.Stats.ParsedLines++
 			normalized := parser.lifecycle.Apply(
 				SourcePosition{StartOffset: frame.StartOffset, EndOffset: frame.EndOffset},

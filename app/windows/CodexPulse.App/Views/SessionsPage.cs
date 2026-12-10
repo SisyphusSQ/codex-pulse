@@ -129,6 +129,23 @@ internal sealed class SessionsPage:FeaturePage
             panel.Children.Add(badge);
         }
         panel.Children.Add(PresentationControls.Caption(DashboardPresentation.Name(item.Project,L.Text("未归类项目","Unclassified project"))+" · "+DashboardPresentation.Name(item.Model,L.Text("未归类模型","Unattributed model"))));
+        if (response.TreeUsage is {} tree)
+        {
+            var group = new StackPanel { Spacing = 8 };
+            group.Children.Add(PresentationControls.MetricStrip(
+                (L.Text("自身 Token","Own tokens"),tree.HasOwnTokens ? tree.OwnTokens.ToString("N0") : "—"),
+                (L.Text("后代 Token","Descendant tokens"),tree.HasDescendantTokens ? tree.DescendantTokens.ToString("N0") : "—"),
+                (L.Text("任务合计","Task total"),tree.HasTreeTokens ? tree.TreeTokens.ToString("N0") : "—")));
+            var children = new StackPanel();
+            foreach (var child in tree.Children)
+            {
+                var button = new Button { Content = child.SessionId + " · " + (child.HasTreeTokens ? child.TreeTokens.ToString("N0") : "—") };
+                button.Click += async (_,_) => { detail.Clear(); turns.Reset(); navigation.Selected=child.SessionId; await LoadDetailAsync(); };
+                children.Children.Add(button);
+            }
+            group.Children.Add(new Expander { Header=L.Text("直接子代理","Direct subagents"),Content=children });
+            panel.Children.Add(PresentationControls.Card(group));
+        }
         var totals=new StackPanel {Spacing=16};
         totals.Children.Add(PresentationControls.MetricStrip(("Token",L.Tokens(item.Totals?.TotalTokens)),(L.Text("API 等价估算成本","API-equivalent estimate"),L.Money(item.Totals?.EstimatedUsdMicros))));
         totals.Children.Add(PresentationControls.TokenBreakdown(item.Totals,L));

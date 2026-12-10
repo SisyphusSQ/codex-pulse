@@ -436,3 +436,30 @@ func TestSQLiteV12AddsCapacityEvidencePreservesHistoryAndChecksIndex(t *testing.
 		t.Fatal("index drift accepted", err)
 	}
 }
+
+func TestV13UpgradeAddsLineageAndCorrectionLedgerWithoutChangingAccounts(t *testing.T) {
+	s, engine, _ := openTestDatabase(t, filepath.Join(t.TempDir(), "private", "center.sqlite"))
+	ctx := t.Context()
+	if err := s.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	db := engine.DB(ctx)
+	fact := reporting_do.AccountTokenFact{ID: "existing", AccountKey: "account", Provider: "codex", ObservedAtMS: 123, TotalTokens: 20}
+	if err := db.Create(&fact).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{"DROP TABLE pulse_codex_spawn_edges", "DROP TABLE pulse_codex_usage_corrections", "UPDATE pulse_schema SET version=13, checksum='50e6d4c35d2a40b5897eef29374291b158f32f7fba6e47693b6e8efa18f24d8f'"} {
+		if err := db.Exec(q).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 {
+		if err := s.Migrate(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var kept reporting_do.AccountTokenFact
+	if err := db.Take(&kept).Error; err != nil || kept != fact || !db.Migrator().HasIndex("pulse_codex_spawn_edges", "idx_spawn_children") || !db.Migrator().HasTable(&reporting_do.CodexUsageCorrection{}) {
+		t.Fatal("v13 facts or schema not preserved", err)
+	}
+}

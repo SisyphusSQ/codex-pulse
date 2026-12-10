@@ -548,3 +548,56 @@ func TestOpenCodeSummaryDeduplicatesCollectorsWithoutExposingCarriers(t *testing
 	}
 	decimal(t, independent.Totals.TotalTokens, "175")
 }
+
+func TestCodexTreeUsesFilteredOwnUsageAndSelectedCollectors(t *testing.T) {
+	stats, r, admin, clients := statisticsFixture(t)
+	const at = int64(2000)
+	for i, row := range []struct {
+		id, parent string
+		tokens     int64
+	}{{"root", "", 11}, {"child", "root", 17}, {"grandchild", "child", 23}} {
+		s := centerfixture.Snapshot()
+		s.SessionID, s.CodexUsageVersion = row.id, 1
+		if row.parent != "" {
+			s.ParentSessionKey = reportingv1.Key("codex", row.parent)
+			s.SessionRole = "subagent"
+		}
+		s.Contributions = []reportingv1.Contribution{centerfixture.Contribution(row.tokens, at), centerfixture.Contribution(300, at+2000)}
+		for n := range s.Contributions {
+			s.Contributions[n].ID = reportingv1.ContributionID("codex", s.SessionID, s.Contributions[n], 0)
+		}
+		for _, collector := range clients[:2] {
+			centerfixture.SendSnapshot(t, r, collector, s)
+		}
+		if i == 0 {
+			centerfixture.SendSnapshot(t, r, clients[2], s)
+		}
+	}
+	q := statisticsTestQuery(t, url.Values{"start_at_ms": {"1000"}, "end_at_ms": {"3000"}})
+	for _, client := range []string{"", clients[0].ID, clients[1].ID, clients[2].ID} {
+		q.ClientID = client
+		detail, err := stats.Session(t.Context(), admin, q, reportingv1.Key("codex", "root"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if client == clients[2].ID {
+			if detail.TreeUsage != nil {
+				t.Fatal("unselected collector edges leaked")
+			}
+			continue
+		}
+		tree := detail.TreeUsage
+		if tree == nil || len(tree.Children) != 1 {
+			t.Fatal("missing child tree")
+		}
+		decimal(t, tree.OwnTokens, "11")
+		decimal(t, tree.DescendantTokens, "40")
+		decimal(t, tree.TreeTokens, "51")
+		decimal(t, tree.Children[0].OwnTokens, "17")
+		summary, err := stats.Summary(t.Context(), admin, q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		decimal(t, summary.Totals.TotalTokens, "51")
+	}
+}

@@ -3,6 +3,8 @@ package usagecost
 import (
 	"errors"
 
+	"github.com/SisyphusSQ/codex-pulse/internal/store"
+
 	"github.com/SisyphusSQ/codex-pulse/internal/agentprovider"
 	"github.com/SisyphusSQ/codex-pulse/internal/pricing"
 	basequery "github.com/SisyphusSQ/codex-pulse/internal/query"
@@ -234,21 +236,22 @@ type SessionTurnItem struct {
 }
 
 type SessionDetailResponse struct {
-	ThroughputTurns   []ThroughputTurn       `json:"throughputTurns,omitempty"`
-	ProviderContext   agentprovider.Context  `json:"providerContext"`
-	Meta              basequery.ResponseMeta `json:"meta"`
-	PricingSource     *string                `json:"pricingSource"`
-	Currency          *string                `json:"currency"`
-	PricingVersions   []string               `json:"pricingVersions"`
-	UnpricedReasons   []ReasonCount          `json:"unpricedReasons"`
-	Item              SessionItem            `json:"item"`
-	TurnPage          basequery.PageInfo     `json:"turnPage"`
-	Turns             []SessionTurnItem      `json:"turns"`
-	DegradedReason    *DegradedReason        `json:"degradedReason"`
-	ReportingTimeZone string                 `json:"reportingTimeZone"`
-	TrendGranularity  TrendGranularity       `json:"trendGranularity"`
-	Trend             []TrendPoint           `json:"trend"`
-	Models            []UsageModelItem       `json:"models"`
+	TreeUsage         *store.SessionTreeUsage `json:"treeUsage,omitempty"`
+	ThroughputTurns   []ThroughputTurn        `json:"throughputTurns,omitempty"`
+	ProviderContext   agentprovider.Context   `json:"providerContext"`
+	Meta              basequery.ResponseMeta  `json:"meta"`
+	PricingSource     *string                 `json:"pricingSource"`
+	Currency          *string                 `json:"currency"`
+	PricingVersions   []string                `json:"pricingVersions"`
+	UnpricedReasons   []ReasonCount           `json:"unpricedReasons"`
+	Item              SessionItem             `json:"item"`
+	TurnPage          basequery.PageInfo      `json:"turnPage"`
+	Turns             []SessionTurnItem       `json:"turns"`
+	DegradedReason    *DegradedReason         `json:"degradedReason"`
+	ReportingTimeZone string                  `json:"reportingTimeZone"`
+	TrendGranularity  TrendGranularity        `json:"trendGranularity"`
+	Trend             []TrendPoint            `json:"trend"`
+	Models            []UsageModelItem        `json:"models"`
 }
 
 type ProjectItem struct {

@@ -62,10 +62,10 @@ func TestCompleteCodexSweepDoesNotDeleteUnlistedSessions(t *testing.T) {
 		t.Fatal(err)
 	}
 	runtime := &Runtime{state: state, source: &fakeSource{}}
-	if again, _, err := runtime.exportSessions(ctx, cfg, "codex", 3000); err != nil || !again {
+	if again, _, err := runtime.exportSessions(ctx, cfg, "codex", 3000, true); err != nil || !again {
 		t.Fatalf("failed to export the visible page: again=%v err=%v", again, err)
 	}
-	if again, _, err := runtime.exportSessions(ctx, cfg, "codex", 3001); err != nil || again {
+	if again, _, err := runtime.exportSessions(ctx, cfg, "codex", 3001, true); err != nil || again {
 		t.Fatalf("failed to complete a sweep: again=%v err=%v", again, err)
 	}
 	status, err := state.Status(ctx)

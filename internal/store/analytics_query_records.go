@@ -201,7 +201,19 @@ type SessionAnalyticsPage struct {
 	NextCursor    *SessionAnalyticsCursor
 }
 
+type SessionBranchUsage struct {
+	SessionID  string `json:"sessionId"`
+	OwnTokens  *int64 `json:"ownTokens,omitempty"`
+	TreeTokens *int64 `json:"treeTokens,omitempty"`
+}
+type SessionTreeUsage struct {
+	OwnTokens        *int64               `json:"ownTokens,omitempty"`
+	DescendantTokens *int64               `json:"descendantTokens,omitempty"`
+	TreeTokens       *int64               `json:"treeTokens,omitempty"`
+	Children         []SessionBranchUsage `json:"children"`
+}
 type SessionAnalyticsSnapshot struct {
+	TreeUsage         *SessionTreeUsage
 	ThroughputTurns   []throughput.Turn
 	Mode              AnalyticsReadMode
 	Generation        *CostRollupGeneration

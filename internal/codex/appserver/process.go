@@ -67,7 +67,7 @@ func ListLocalThreads(ctx context.Context, confirmedHome string, options Process
 		func(ctx context.Context, rpc *jsonLineRPC, canonicalHome string) (ThreadList, error) {
 			return NewThreadLister(
 				rpc,
-				ThreadListerOptions{PageSize: options.PageSize},
+				ThreadListerOptions{PageSize: options.PageSize, DiscoverSpawned: true},
 			).List(ctx, canonicalHome)
 		},
 	)
@@ -252,12 +252,13 @@ func withInitializedLocalRPCInvocation[T any](
 		UserAgent string `json:"userAgent"`
 	}
 	if err := rpc.Call(ctx, "initialize", struct {
-		ClientInfo struct {
+		Capabilities map[string]bool `json:"capabilities"`
+		ClientInfo   struct {
 			Name    string `json:"name"`
 			Title   string `json:"title"`
 			Version string `json:"version"`
 		} `json:"clientInfo"`
-	}{ClientInfo: struct {
+	}{Capabilities: map[string]bool{"experimentalApi": true}, ClientInfo: struct {
 		Name    string `json:"name"`
 		Title   string `json:"title"`
 		Version string `json:"version"`

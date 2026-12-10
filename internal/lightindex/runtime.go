@@ -15,6 +15,7 @@ import (
 	"github.com/SisyphusSQ/codex-pulse/internal/store"
 	storelight "github.com/SisyphusSQ/codex-pulse/internal/store/lightindex"
 	storesqlite "github.com/SisyphusSQ/codex-pulse/internal/store/sqlite"
+	"github.com/SisyphusSQ/codex-pulse/internal/throughput"
 )
 
 const (
@@ -310,8 +311,13 @@ func (runtime *Runtime) metadataSnapshot(
 		Sessions: make([]storelight.LightSessionMetadata, 0, len(metadata.Threads)),
 	}
 	for _, thread := range metadata.Threads {
+		var parent *string
+		if thread.ParentID != "" {
+			parent = new(thread.ParentID)
+		}
 		snapshot.Sessions = append(snapshot.Sessions, storelight.LightSessionMetadata{
-			SessionID: thread.SessionID, ThreadName: thread.Name, CWD: thread.CWD,
+			ParentSessionID: parent,
+			SessionID:       thread.SessionID, ThreadName: thread.Name, CWD: thread.CWD,
 			RolloutPath: thread.RolloutPath, CreatedAtMS: thread.CreatedAtMS,
 			UpdatedAtMS: thread.UpdatedAtMS, RecencyAtMS: thread.RecencyAtMS,
 		})
@@ -795,7 +801,7 @@ func (runtime *Runtime) scanSessionData(ctx context.Context, home storelight.Lig
 	if activeErr == nil {
 		value := snapshotFromStoredScan(active)
 		previous = &value
-		if active.ParserVersion == TokenParserVersion && value.Path == *session.RolloutPath {
+		if active.ParserVersion == throughput.ScanVersion(session.SpawnedAtMS()) && value.Path == *session.RolloutPath {
 			unchanged, err := discoverer.Unchanged(ctx, *session.RolloutPath, value)
 			if err != nil {
 				return false, err
@@ -824,7 +830,7 @@ func (runtime *Runtime) scanSessionData(ctx context.Context, home storelight.Lig
 	identity := identityFromSnapshot(home, current)
 	if activeErr == nil && !reader.Decoded() {
 		decision := DecideRefresh(
-			checkpointFromStoredScan(active), homeIdentity(active.Identity.Home), fileIdentity(identity), TokenParserVersion,
+			checkpointFromStoredScan(active), homeIdentity(active.Identity.Home), fileIdentity(identity), throughput.ScanVersion(session.SpawnedAtMS()),
 		)
 		switch decision.Kind {
 		case RefreshReuse:
@@ -832,7 +838,7 @@ func (runtime *Runtime) scanSessionData(ctx context.Context, home storelight.Lig
 		case RefreshAppend:
 			startedAtMS := runtime.clock().UnixMilli()
 			generation, err := runtime.repository.StartLightTokenAppend(
-				ctx, session.SessionID, identity, TokenParserVersion, startedAtMS,
+				ctx, session.SessionID, identity, throughput.ScanVersion(session.SpawnedAtMS()), startedAtMS,
 			)
 			if err != nil {
 				return false, err
@@ -843,14 +849,14 @@ func (runtime *Runtime) scanSessionData(ctx context.Context, home storelight.Lig
 			pending.State = "building"
 			pending.Checkpoint.Complete = false
 			pending.UpdatedAtMS = startedAtMS
-			return runtime.scanPending(ctx, pending, current, reader, budget)
+			return runtime.scanPending(ctx, session, pending, current, reader, budget)
 		case RefreshDefer:
 			return false, storelight.ErrLightHomeFence
 		}
 	}
 	startedAtMS := runtime.clock().UnixMilli()
 	generation, err := runtime.repository.StartLightTokenRebuild(
-		ctx, session.SessionID, identity, TokenParserVersion, startedAtMS,
+		ctx, session.SessionID, identity, throughput.ScanVersion(session.SpawnedAtMS()), startedAtMS,
 	)
 	if err != nil {
 		return false, err
@@ -859,12 +865,12 @@ func (runtime *Runtime) scanSessionData(ctx context.Context, home storelight.Lig
 		SessionID:     session.SessionID,
 		Generation:    generation,
 		Identity:      identity,
-		ParserVersion: TokenParserVersion,
+		ParserVersion: throughput.ScanVersion(session.SpawnedAtMS()),
 		Checkpoint:    storelight.LightTokenCheckpoint{CurrentModelSource: attribution.SourceMissing},
 		State:         "building",
 		UpdatedAtMS:   startedAtMS,
 	}
-	return runtime.scanPending(ctx, pending, current, reader, budget)
+	return runtime.scanPending(ctx, session, pending, current, reader, budget)
 }
 
 func (runtime *Runtime) scanExistingPending(
@@ -887,7 +893,7 @@ func (runtime *Runtime) scanExistingPending(
 	}
 	identity := identityFromSnapshot(home, current)
 	if reader.Decoded() {
-		generation, err := runtime.repository.RestartLightTokenPendingRebuild(ctx, session.SessionID, pending.Identity, identity, TokenParserVersion, runtime.clock().UnixMilli())
+		generation, err := runtime.repository.RestartLightTokenPendingRebuild(ctx, session.SessionID, pending.Identity, identity, throughput.ScanVersion(session.SpawnedAtMS()), runtime.clock().UnixMilli())
 		if err != nil {
 			return false, err
 		}
@@ -895,18 +901,18 @@ func (runtime *Runtime) scanExistingPending(
 		if err != nil || pending.Generation != generation {
 			return false, errors.Join(storelight.ErrLightTokenConflict, err)
 		}
-		return runtime.scanPending(ctx, pending, current, reader, budget)
+		return runtime.scanPending(ctx, session, pending, current, reader, budget)
 	}
 	decision := DecideRefresh(
-		checkpointFromStoredScan(pending), homeIdentity(pending.Identity.Home), fileIdentity(identity), TokenParserVersion,
+		checkpointFromStoredScan(pending), homeIdentity(pending.Identity.Home), fileIdentity(identity), throughput.ScanVersion(session.SpawnedAtMS()),
 	)
 	switch decision.Kind {
 	case RefreshReuse:
-		return runtime.scanPending(ctx, pending, current, reader, budget)
+		return runtime.scanPending(ctx, session, pending, current, reader, budget)
 	case RefreshAppend:
 		if pendingNeedsIdentityUpdate(pending, identity) {
 			if err := runtime.repository.UpdateLightTokenPendingIdentity(
-				ctx, session.SessionID, pending.Identity, identity, TokenParserVersion, runtime.clock().UnixMilli(),
+				ctx, session.SessionID, pending.Identity, identity, throughput.ScanVersion(session.SpawnedAtMS()), runtime.clock().UnixMilli(),
 			); err != nil {
 				return false, err
 			}
@@ -915,12 +921,12 @@ func (runtime *Runtime) scanExistingPending(
 				return false, errors.Join(storelight.ErrLightTokenConflict, err)
 			}
 		}
-		return runtime.scanPending(ctx, pending, current, reader, budget)
+		return runtime.scanPending(ctx, session, pending, current, reader, budget)
 	case RefreshDefer:
 		return false, storelight.ErrLightHomeFence
 	case RefreshRebuild:
 		generation, err := runtime.repository.RestartLightTokenPendingRebuild(
-			ctx, session.SessionID, pending.Identity, identity, TokenParserVersion, runtime.clock().UnixMilli(),
+			ctx, session.SessionID, pending.Identity, identity, throughput.ScanVersion(session.SpawnedAtMS()), runtime.clock().UnixMilli(),
 		)
 		if err != nil {
 			return false, err
@@ -929,7 +935,7 @@ func (runtime *Runtime) scanExistingPending(
 		if err != nil || pending.Generation != generation {
 			return false, errors.Join(storelight.ErrLightTokenConflict, err)
 		}
-		return runtime.scanPending(ctx, pending, current, reader, budget)
+		return runtime.scanPending(ctx, session, pending, current, reader, budget)
 	default:
 		return false, storelight.ErrLightTokenConflict
 	}
@@ -943,6 +949,7 @@ func pendingNeedsIdentityUpdate(pending storelight.LightTokenScan, identity stor
 
 func (runtime *Runtime) scanPending(
 	ctx context.Context,
+	metadata storelight.LightSessionMetadata,
 	pending storelight.LightTokenScan,
 	snapshot logsource.Snapshot,
 	reader *logsource.SnapshotReader,
@@ -967,7 +974,7 @@ func (runtime *Runtime) scanPending(
 		}
 		startOffset := pending.Checkpoint.DurableOffset
 		readStarted := time.Now()
-		scanResult, readResult, err := scanSnapshotBatch(ctx, reader, snapshot, pending, batchBytes)
+		scanResult, readResult, err := scanSnapshotBatch(ctx, reader, snapshot, pending, batchBytes, metadata)
 		if slice != nil {
 			slice.readDuration += time.Since(readStarted)
 			slice.bytesRead += readResult.BytesRead
@@ -1064,7 +1071,7 @@ func scanSnapshotBatch(
 	reader *logsource.SnapshotReader,
 	snapshot logsource.Snapshot,
 	pending storelight.LightTokenScan,
-	budget int64,
+	budget int64, metadata storelight.LightSessionMetadata,
 ) (ScanResult, logsource.SnapshotReadResult, error) {
 	seed := ScanState{
 		DurableOffset:      pending.Checkpoint.DurableOffset,
@@ -1077,7 +1084,8 @@ func scanSnapshotBatch(
 			Output: pending.Checkpoint.OutputTokens, Reasoning: pending.Checkpoint.ReasoningTokens,
 		},
 	}
-	session := NewTokenScanner(TokenScannerOptions{}).newSession(seed)
+	options := TokenScannerOptions{SpawnedAtMS: metadata.SpawnedAtMS()}
+	session := NewTokenScanner(options).newSession(seed)
 	readResult, readErr := reader.ReadGrowingLimited(
 		ctx, snapshot, pending.Checkpoint.DurableOffset, budget,
 		func(chunk []byte, _ bool) error {
@@ -1194,7 +1202,8 @@ func timedDeltasToStore(values []TimedTokenDelta) []storelight.LightTokenTimedDe
 	output := make([]storelight.LightTokenTimedDelta, 0, len(values))
 	for _, value := range values {
 		output = append(output, storelight.LightTokenTimedDelta{
-			SourceOffset: value.SourceOffset, ObservedAtMS: value.ObservedAtMS,
+			InclusiveReasoning: value.InclusiveReasoning,
+			SourceOffset:       value.SourceOffset, ObservedAtMS: value.ObservedAtMS,
 			ModelKey: value.ModelKey, ModelSource: value.ModelSource,
 			InputTokens: value.Tokens.Input, CachedInputTokens: value.Tokens.CachedInput,
 			OutputTokens: value.Tokens.Output, ReasoningTokens: value.Tokens.Reasoning,

@@ -70,7 +70,7 @@ func (runtime *Runtime) DeepIndexSession(ctx context.Context, sessionID string) 
 		file.CurrentPath == snapshot.Path && file.DeviceID == snapshot.Fingerprint.DeviceID &&
 		file.Inode == snapshot.Fingerprint.Inode && file.SizeBytes == snapshot.Fingerprint.SizeBytes &&
 		file.MTimeNS == snapshot.Fingerprint.MTimeNS && file.ParsedOffset == snapshot.Fingerprint.SizeBytes &&
-		file.ParserVersion == logparser.ParserVersion {
+		file.ParserVersion == logparser.VersionFor(session.SpawnedAtMS()) {
 		return runtime.deepIndexResult(ctx, sessionID, true)
 	} else if lookupErr != nil && !errors.Is(lookupErr, store.ErrNotFound) {
 		return DeepIndexResult{}, lookupErr
@@ -83,9 +83,10 @@ func (runtime *Runtime) DeepIndexSession(ctx context.Context, sessionID string) 
 	if err != nil {
 		return DeepIndexResult{}, err
 	}
+	born := session.SpawnedAtMS()
 	stream, err := ingester.Open(ctx, indexer.OpenRequest{
-		Action: action,
-		AtMS:   runtime.clock().UnixMilli(), SkipQuotaFacts: true,
+		SpawnedAtMS: born, Action: action,
+		AtMS: runtime.clock().UnixMilli(), SkipQuotaFacts: true,
 	})
 	if err != nil {
 		return DeepIndexResult{}, err
