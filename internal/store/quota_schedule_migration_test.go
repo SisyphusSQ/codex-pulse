@@ -66,7 +66,7 @@ func TestApplicationMigrationUpgradesV11ThroughCurrentWithoutChangingQuotaFacts(
 		t.Fatalf("run(v11->v12) error = %v", err)
 	}
 	if report.FromVersion != 11 || report.TargetVersion != applicationSchemaVersion ||
-		!equalInts(report.AppliedVersions, []int{12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45}) || backupVersions != [2]int{11, applicationSchemaVersion} {
+		!equalInts(report.AppliedVersions, []int{12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46}) || backupVersions != [2]int{11, applicationSchemaVersion} {
 		t.Fatalf("migration report = %#v backup=%v", report, backupVersions)
 	}
 	assertMigrationVersionAndHistory(t, database, applicationSchemaVersion, int64(applicationSchemaVersion))

@@ -304,7 +304,7 @@ func TestRuntimeSchemaColumnsForeignKeysAndIndexes(t *testing.T) {
 		},
 		"light_token_timed": {
 			"session_id", "generation", "source_offset", "observed_at_ms", "input_tokens",
-			"cached_input_tokens", "output_tokens", "reasoning_tokens", "model_key", "model_source", "inclusive_reasoning",
+			"cached_input_tokens", "output_tokens", "reasoning_tokens", "model_key", "model_source", "inclusive_reasoning", "prior_usage",
 		},
 		"light_turn_events": {
 			"session_id", "generation", "source_offset", "kind", "turn_id", "at_ms", "time_source", "started_at_ms", "duration_ms", "output_delta", "output_observed",

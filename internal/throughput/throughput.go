@@ -16,7 +16,7 @@ func ScanVersion(spawnedAtMS int64) string {
 	if spawnedAtMS == 0 {
 		return ParserVersion
 	}
-	return ParserVersion + "@" + strconv.FormatInt(spawnedAtMS, 10)
+	return ParserVersion + "@owned2-" + strconv.FormatInt(spawnedAtMS, 10)
 }
 
 // Event contains only allowlisted lifecycle and output-counter facts.

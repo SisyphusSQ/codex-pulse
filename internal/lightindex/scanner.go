@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	reportingv1 "github.com/SisyphusSQ/codex-pulse/api/codexpulse/reporting/v1"
 	"github.com/SisyphusSQ/codex-pulse/internal/attribution"
 	"github.com/SisyphusSQ/codex-pulse/internal/jsonshape"
 	"github.com/SisyphusSQ/codex-pulse/internal/throughput"
@@ -107,6 +108,7 @@ type DailyTokenDelta struct {
 }
 
 type TimedTokenDelta struct {
+	Prior              *reportingv1.CodexOwnership
 	InclusiveReasoning bool
 	SourceOffset       int64
 	ObservedAtMS       int64
@@ -159,15 +161,19 @@ type ScanResult struct {
 }
 
 type TokenScannerOptions struct {
-	SpawnedAtMS int64
-	ChunkBytes  int
-	MaxLine     int
+	ParentCounters ParentCounters
+	SpawnedAtMS    int64
+	ChunkBytes     int
+	MaxLine        int
 }
 
 type TokenScanner struct {
-	spawnedAtMS int64
-	chunkBytes  int
-	maxLine     int
+	parentCounters  ParentCounters
+	parentCollector ParentCounters
+	parentID        string
+	spawnedAtMS     int64
+	chunkBytes      int
+	maxLine         int
 }
 
 func NewTokenScanner(options TokenScannerOptions) *TokenScanner {
@@ -179,7 +185,7 @@ func NewTokenScanner(options TokenScannerOptions) *TokenScanner {
 	if maxLine <= 0 {
 		maxLine = DefaultTokenScanMaxLine
 	}
-	return &TokenScanner{spawnedAtMS: options.SpawnedAtMS, chunkBytes: chunkBytes, maxLine: maxLine}
+	return &TokenScanner{parentCounters: options.ParentCounters, spawnedAtMS: options.SpawnedAtMS, chunkBytes: chunkBytes, maxLine: maxLine}
 }
 
 type tokenScanSession struct {
@@ -314,6 +320,10 @@ func (scanner *TokenScanner) processLine(
 	dailyIndexes map[string]int,
 	result *ScanResult,
 ) {
+	if scanner.parentCollector != nil {
+		scanner.collectParent(line, startOffset)
+		return
+	}
 	if !candidateLine(line) {
 		return
 	}
@@ -385,16 +395,8 @@ func (scanner *TokenScanner) processLine(
 		Invocation  json.RawMessage `json:"invocation"`
 		Result      json.RawMessage `json:"result"`
 		Info        *struct {
-			Last *struct {
-				Output *int64 `json:"output_tokens"`
-			} `json:"last_token_usage"`
-			Total *struct {
-				TotalTokens *int64 `json:"total_tokens"`
-				Input       *int64 `json:"input_tokens"`
-				CachedInput *int64 `json:"cached_input_tokens"`
-				Output      *int64 `json:"output_tokens"`
-				Reasoning   *int64 `json:"reasoning_output_tokens"`
-			} `json:"total_token_usage"`
+			Last  *rawUsage `json:"last_token_usage"`
+			Total *rawUsage `json:"total_token_usage"`
 		} `json:"info"`
 	}
 	if err := json.Unmarshal(envelope.Payload, &payload); err != nil {
@@ -452,6 +454,7 @@ func (scanner *TokenScanner) processLine(
 		result.State.LastRaw = current
 		return
 	}
+	before := result.State.Aggregates
 	previous, epoch := result.State.LastRaw, result.State.CounterEpoch
 	delta := applySessionCounterDelta(&result.State, current)
 	var outputDelta *int64
@@ -465,11 +468,50 @@ func (scanner *TokenScanner) processLine(
 	// Pulse stores disjoint output and reasoning components for pricing. TPS
 	// retains the original model output delta, including reasoning.
 	inclusiveReasoning := false
-	if total := payload.Info.Total.TotalTokens; total != nil && current.Input.Present && current.Output.Present &&
+	if total := payload.Info.Total.Total; total != nil && current.Input.Present && current.Output.Present &&
 		*total >= current.Input.Value && *total-current.Input.Value == current.Output.Value && delta.Reasoning <= delta.Output {
 		inclusiveReasoning = delta.Reasoning > 0
 		delta.Output -= delta.Reasoning
 		result.State.Aggregates.Output -= delta.Reasoning
+	}
+	var prior *reportingv1.CodexOwnership
+	// Replayed records before the first owned charge can have post-fork timestamps.
+	// Match both cumulative and per-request counters against a pre-fork observation.
+	if scanner.spawnedAtMS > 0 && before == (TokenTotals{}) {
+		copied := scanner.parentCounters.copied(payload.Info.Total, payload.Info.Last, scanner.spawnedAtMS)
+		old := delta
+		oldInclusive := inclusiveReasoning
+		basis := "matched_parent_prefix"
+		if copied {
+			delta = TokenTotals{}
+			inclusiveReasoning = false
+			outputDelta = nil
+		} else if !previous.anyPresent() {
+			if last, valid := payload.Info.Last.key(); valid {
+				if total, ok := payload.Info.Total.key(); ok && last[0] < total[0] && last[1] <= total[1] && last[2] <= total[2] && last[3] <= total[3] && last[4] <= total[4] && last[2] <= last[1] {
+					basis = "first_request_only"
+					var base counterKey
+					for i := range total {
+						base[i] = total[i] - last[i]
+					}
+					if at, ok := scanner.parentCounters[parentObservation{total: base, last: counterKey{-1}}]; ok && at <= scanner.spawnedAtMS {
+						basis = "matched_parent_balance"
+					}
+					delta = TokenTotals{Input: last[1], CachedInput: last[2], Output: last[3], Reasoning: last[4]}
+					if last[0] >= last[1] && last[0]-last[1] == last[3] && last[4] <= last[3] {
+						delta.Output -= delta.Reasoning
+						inclusiveReasoning = delta.Reasoning > 0
+					} else {
+						inclusiveReasoning = false
+					}
+					outputDelta = new(last[3])
+				}
+			}
+		}
+		if old != delta {
+			prior = &reportingv1.CodexOwnership{Basis: basis, Input: old.Input, Cached: old.CachedInput, Output: old.Output, Reasoning: old.Reasoning, Inclusive: oldInclusive}
+			result.State.Aggregates = addTotals(before, delta)
+		}
 	}
 	turnID := safeThroughputID(payload.TurnID)
 	at := observedAt.UnixMilli()
@@ -481,13 +523,13 @@ func (scanner *TokenScanner) processLine(
 	}
 	result.TurnEvents = append(result.TurnEvents, usageEvent)
 	result.TokenEvents++
-	if delta == (TokenTotals{}) {
+	if delta == (TokenTotals{}) && prior == nil {
 		return
 	}
 	result.TokenDeltas = append(result.TokenDeltas, TimedTokenDelta{
 		SourceOffset: endOffset, ObservedAtMS: observedAt.UnixMilli(),
 		ModelKey: cloneString(result.State.CurrentModelKey), ModelSource: result.State.CurrentModelSource,
-		Tokens: delta, InclusiveReasoning: inclusiveReasoning,
+		Tokens: delta, InclusiveReasoning: inclusiveReasoning, Prior: prior,
 	})
 	day := observedAt.UTC().Format("2006-01-02")
 	if index, ok := dailyIndexes[day]; ok {

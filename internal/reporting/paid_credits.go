@@ -51,6 +51,7 @@ func (e *Exporter) PaidCreditFacts(ctx context.Context, start int64) ([]FactsGro
 }
 
 type syncCapabilities struct {
+	CodexOwnership            bool `json:"codex_owned_usage_v1"`
 	CodexSpawnUsage           bool `json:"codex_spawn_usage_v1"`
 	OpenCodeSummary           bool `json:"opencode_summary_v1"`
 	CapacityEvidence          bool `json:"capacity_evidence_v1"`

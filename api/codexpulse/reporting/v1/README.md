@@ -150,3 +150,9 @@ TOO-769 调整：容量算法和结果仅在中心，Core 不增加预测 RPC。
 ## OpenCode 2 汇总
 
 `opencode / opencode_local` 使用既有 Session 和 Contribution。后台 Session 使用脱敏标识及空标题，`project_id` 为 `unknown`。模型可使用 `provider / namespace/model`；发现文件路径或 URL 时，采集端保留用量并将模型归为未知，中心拒绝携带这种模型值的批次。输入包含缓存读写，输出包含推理，总量为输入加输出。已知 Token 的价格字段保留空值和 `unpriced`。未确认计数保留 NULL。该来源只提供用量和设备采集状态，中心继续按来源修订与 canonical 仲裁发布。采集端读取 `GET /api/v1/sync` 的 `opencode_summary_v1` 后发送此来源。
+
+### 子代理继承用量更正
+
+中心通过 `codex_owned_usage_v1` 声明支持此修订。新 Helper 在与旧计量结果不同的贡献中发送 `codex_ownership`，包含原始分项、原序号及判定依据。完全继承的贡献保留原 ID 和零用量。原有含推理输出的身份重建规则继续生效。两个采集器、旧报文和已确认批次重放均沿用同一事实身份。
+
+`matched_parent_prefix` 表示子会话开头的累计与单次计数均匹配已登记父日志中分叉前的观察。`matched_parent_balance` 表示首次请求之前的累计余额能在父日志回查。`first_request_only` 表示只能确定源记录给出的单次消费，首条累计余额的归属未知。中心在同一发布事务内保留旧累计、推理修订后累计、最终自身消费和依据，原有账号与容量引用保持可查。

@@ -1,6 +1,7 @@
 package reporting
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"slices"
@@ -376,6 +377,10 @@ func (r *Runtime) cycle(ctx context.Context, cfg credentialSettings) (again bool
 			}
 			if err != nil {
 				return err
+			}
+			// Outbox bodies are generated JSON. An exact unescaped field name cannot match a title string.
+			if !caps.CodexOwnership && bytes.Contains(item.Body, []byte(`"codex_ownership":`)) {
+				return ErrProtocol
 			}
 			receipt, err := client.Upload(ctx, cfg.Credential, item)
 			if err != nil {

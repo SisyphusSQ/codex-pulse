@@ -36,10 +36,10 @@ func (s *Reporting) acceptAccountTokens(ctx context.Context, p access_dto.Princi
 		}
 		accountKey := *account
 		for _, f := range u.Facts {
-			if u.Provider == "codex" && f.ReasoningTokens != nil && *f.ReasoningTokens > 0 {
+			if u.Provider == "codex" {
 				possibleOld[f.ID] = true
 			}
-			if f.CodexInclusiveOrdinal != nil {
+			if f.CodexOwnership != nil || f.CodexInclusiveOrdinal != nil {
 				c := codexCorrection(u.Provider, f.SessionID, f.Contribution())
 				corrections[f.ID] = c
 			}
@@ -103,13 +103,13 @@ func (s *Reporting) acceptAccountTokens(ctx context.Context, p access_dto.Princi
 	for i, f := range facts {
 		old := previous[i]
 		if c, ok := known[f.ID]; ok {
-			if f.Provider != "codex" || f.ObservedAtMS != c.ObservedAtMS || (f.TotalTokens != c.OldTotal && f.TotalTokens != c.NewTotal) {
+			if f.Provider != "codex" || f.ObservedAtMS != c.ObservedAtMS || !c.Accepts(f.TotalTokens) {
 				return utils.ErrConflict
 			}
-			f.TotalTokens = c.NewTotal
-			if old.TotalTokens == c.OldTotal {
+			f.TotalTokens = c.Effective()
+			if old.TotalTokens != c.Effective() && c.Accepts(old.TotalTokens) {
 				repair = append(repair, old.ID)
-				old.TotalTokens = c.NewTotal
+				old.TotalTokens = c.Effective()
 			}
 		}
 		if old != f {
@@ -123,5 +123,13 @@ func (s *Reporting) acceptAccountTokens(ctx context.Context, p access_dto.Princi
 }
 
 func codexCorrection(provider, session string, c reportingv1.Contribution) reporting_do.CodexUsageCorrection {
+	if prior := c.CodexOwnership; prior != nil {
+		v1 := prior.Total()
+		v0 := v1
+		if prior.Inclusive {
+			v0 += prior.Reasoning
+		}
+		return reporting_do.CodexUsageCorrection{ID: c.ID, SessionKey: reportingv1.Key(provider, session), ObservedAtMS: *c.ObservedAtMS, OldTotal: v0, NewTotal: v1, OwnedBasis: prior.Basis, OwnedTotal: c.TotalTokens}
+	}
 	return reporting_do.CodexUsageCorrection{ID: c.ID, SessionKey: reportingv1.Key(provider, session), ObservedAtMS: *c.ObservedAtMS, OldTotal: *c.TotalTokens + *c.ReasoningTokens, NewTotal: *c.TotalTokens}
 }

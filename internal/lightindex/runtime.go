@@ -2,6 +2,7 @@ package lightindex
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"path/filepath"
@@ -127,6 +128,9 @@ type RuntimeConfig struct {
 }
 
 type Runtime struct {
+	pathsMu           sync.RWMutex
+	parentPaths       map[string]string
+	parentCache       ParentCounterCache
 	repository        *storelight.Repository
 	deepRepository    *store.Repository
 	metadata          MetadataProvider
@@ -552,6 +556,7 @@ func (runtime *Runtime) scanAll(
 	if err != nil {
 		return false, err
 	}
+	runtime.indexParentPaths(sessions)
 	published := false
 	for _, current := range sessions {
 		session := current.Session
@@ -634,6 +639,7 @@ func (runtime *Runtime) scanBudgetedSlice(
 		if err != nil {
 			return false, false, err
 		}
+		runtime.indexParentPaths(sessions)
 		continuation.sessions = sessions
 		continuation.loaded = true
 	}
@@ -955,6 +961,28 @@ func (runtime *Runtime) scanPending(
 	reader *logsource.SnapshotReader,
 	slice *scanSliceBudget,
 ) (bool, error) {
+	var evidence ParentCounters
+	if metadata.ParentSessionID != nil && pending.Checkpoint.InputTokens == 0 && pending.Checkpoint.OutputTokens == 0 {
+		id := *metadata.ParentSessionID
+		runtime.pathsMu.RLock()
+		path := runtime.parentPaths[id]
+		runtime.pathsMu.RUnlock()
+		if path != "" {
+			home := pending.Identity.Home
+			d, err := logsource.NewConfirmedDiscoverer(home.Path, home.DeviceID, home.Inode)
+			if err != nil {
+				return false, err
+			}
+			source, err := logsource.NewConfirmedSnapshotReader(home.Path, home.DeviceID, home.Inode, DefaultTokenScanChunkBytes)
+			if err != nil {
+				return false, err
+			}
+			evidence, err = runtime.parentCache.Load(ctx, id, path, d, source)
+			if err != nil {
+				return false, err
+			}
+		}
+	}
 	batchBytes := runtime.scanBatchBytes
 	minimumBudget := snapshot.Fingerprint.PrefixBytes + 1
 	if batchBytes < minimumBudget {
@@ -974,7 +1002,7 @@ func (runtime *Runtime) scanPending(
 		}
 		startOffset := pending.Checkpoint.DurableOffset
 		readStarted := time.Now()
-		scanResult, readResult, err := scanSnapshotBatch(ctx, reader, snapshot, pending, batchBytes, metadata)
+		scanResult, readResult, err := scanSnapshotBatch(ctx, reader, snapshot, pending, batchBytes, metadata, evidence)
 		if slice != nil {
 			slice.readDuration += time.Since(readStarted)
 			slice.bytesRead += readResult.BytesRead
@@ -1071,7 +1099,7 @@ func scanSnapshotBatch(
 	reader *logsource.SnapshotReader,
 	snapshot logsource.Snapshot,
 	pending storelight.LightTokenScan,
-	budget int64, metadata storelight.LightSessionMetadata,
+	budget int64, metadata storelight.LightSessionMetadata, evidence ParentCounters,
 ) (ScanResult, logsource.SnapshotReadResult, error) {
 	seed := ScanState{
 		DurableOffset:      pending.Checkpoint.DurableOffset,
@@ -1084,7 +1112,7 @@ func scanSnapshotBatch(
 			Output: pending.Checkpoint.OutputTokens, Reasoning: pending.Checkpoint.ReasoningTokens,
 		},
 	}
-	options := TokenScannerOptions{SpawnedAtMS: metadata.SpawnedAtMS()}
+	options := TokenScannerOptions{SpawnedAtMS: metadata.SpawnedAtMS(), ParentCounters: evidence}
 	session := NewTokenScanner(options).newSession(seed)
 	readResult, readErr := reader.ReadGrowingLimited(
 		ctx, snapshot, pending.Checkpoint.DurableOffset, budget,
@@ -1201,7 +1229,12 @@ func dailyDeltasToStore(values []DailyTokenDelta) []storelight.LightTokenDailyDe
 func timedDeltasToStore(values []TimedTokenDelta) []storelight.LightTokenTimedDelta {
 	output := make([]storelight.LightTokenTimedDelta, 0, len(values))
 	for _, value := range values {
-		output = append(output, storelight.LightTokenTimedDelta{
+		var prior *string
+		if value.Prior != nil {
+			wire, _ := json.Marshal(value.Prior)
+			prior = new(string(wire))
+		}
+		output = append(output, storelight.LightTokenTimedDelta{PriorUsage: prior,
 			InclusiveReasoning: value.InclusiveReasoning,
 			SourceOffset:       value.SourceOffset, ObservedAtMS: value.ObservedAtMS,
 			ModelKey: value.ModelKey, ModelSource: value.ModelSource,

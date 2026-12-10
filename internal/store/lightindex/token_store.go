@@ -84,6 +84,7 @@ type LightTokenBatch struct {
 }
 
 type LightTokenTimedDelta struct {
+	PriorUsage         *string
 	InclusiveReasoning bool
 	SourceOffset       int64
 	ObservedAtMS       int64
@@ -220,6 +221,7 @@ type lightTokenDailyModel struct {
 func (lightTokenDailyModel) TableName() string { return "light_token_daily" }
 
 type lightTokenTimedModel struct {
+	PriorUsage         *string
 	InclusiveReasoning bool
 	SessionID          string  `gorm:"column:session_id;primaryKey"`
 	Generation         int64   `gorm:"column:generation;primaryKey"`
@@ -693,8 +695,8 @@ func (repository *Repository) CommitLightTokenBatch(ctx context.Context, batch L
 			timedModels := make([]lightTokenTimedModel, 0, len(batch.TimedDeltas))
 			for _, delta := range batch.TimedDeltas {
 				timedModels = append(timedModels, lightTokenTimedModel{
-					InclusiveReasoning: delta.InclusiveReasoning,
-					SessionID:          batch.SessionID, Generation: batch.Generation,
+					InclusiveReasoning: delta.InclusiveReasoning, PriorUsage: delta.PriorUsage,
+					SessionID: batch.SessionID, Generation: batch.Generation,
 					SourceOffset: delta.SourceOffset, ObservedAtMS: delta.ObservedAtMS,
 					ModelKey: clonePtr(delta.ModelKey), ModelSource: string(lightModelSource(delta.ModelSource)),
 					InputTokens: delta.InputTokens, CachedInputTokens: delta.CachedInputTokens,

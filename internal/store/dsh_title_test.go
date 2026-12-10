@@ -68,7 +68,7 @@ func TestDSHTitleMigrationPreservesV36FactsAndChecksum(t *testing.T) {
 	before := readLegacyDSHFacts(t, database)
 	runner := dshTitleUpgradeRunner(database)
 	report, err := runner.run(t.Context())
-	if err != nil || !equalInts(report.AppliedVersions, []int{37, 38, 39, 40, 41, 42, 43, 44, 45}) {
+	if err != nil || !equalInts(report.AppliedVersions, []int{37, 38, 39, 40, 41, 42, 43, 44, 45, 46}) {
 		t.Fatal("title migration failed", report, err)
 	}
 	if !reflect.DeepEqual(before, readLegacyDSHFacts(t, database)) {

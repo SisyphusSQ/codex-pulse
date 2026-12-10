@@ -120,7 +120,10 @@ func (b Batch) validate(factBudget int) error {
 			if len(c.ID) != 64 || !optionalTimestamp(c.ObservedAtMS) || !optionalText(c.Model, 128) || !counter(c.InputTokens) || !counter(c.CachedTokens) || !counter(c.CacheWriteTokens) || !counter(c.OutputTokens) || !counter(c.ReasoningTokens) || !counter(c.TotalTokens) || !counter(c.CostMicroUSD) || !counter(c.ReportedChargeMicroUSD) || !optionalText(c.PricingVersion, 128) || !slices.Contains([]string{"known", "partial", "unpriced"}, c.CostStatus) {
 				return ErrInvalid
 			}
-			if c.CodexInclusiveOrdinal != nil && (snapshot.CodexUsageVersion != 1 || !ValidCodexCorrection(snapshot.Provider, snapshot.SessionID, c)) {
+			if c.CodexOwnership != nil && (snapshot.CodexUsageVersion != 1 || snapshot.SessionRole != "subagent" || !ValidCodexOwnership(snapshot.Provider, snapshot.SessionID, c)) {
+				return ErrInvalid
+			}
+			if c.CodexOwnership == nil && c.CodexInclusiveOrdinal != nil && (snapshot.CodexUsageVersion != 1 || !ValidCodexCorrection(snapshot.Provider, snapshot.SessionID, c)) {
 				return ErrInvalid
 			}
 			if _, err := hex.DecodeString(c.ID); err != nil || ids[c.ID] {
@@ -276,6 +279,9 @@ func Key(parts ...string) string {
 // ContributionID 使用 Token 事实和相同事实的出现序号，价格/模型修订不改变身份。
 // ordinal 是相同结构化事实的第几次出现，与文件 offset、设备和数据库 generation 无关。
 func ContributionID(provider, sessionID string, c Contribution, ordinal int64) string {
+	if provider == "codex" && c.CodexOwnership != nil {
+		c = c.CodexOwnership.previous(c)
+	}
 	// Already published account and capacity references use the original wire counters.
 	if provider == "codex" && c.CodexInclusiveOrdinal != nil && c.ReasoningTokens != nil && c.OutputTokens != nil && c.TotalTokens != nil {
 		out, total := *c.OutputTokens+*c.ReasoningTokens, *c.TotalTokens+*c.ReasoningTokens
