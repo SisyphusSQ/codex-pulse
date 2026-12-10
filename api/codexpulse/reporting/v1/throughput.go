@@ -77,6 +77,10 @@ func validThroughput(snapshot SessionSnapshot) bool {
 		if contribution.OutputTokens != nil {
 			knownOutput.Add(knownOutput, big.NewInt(*contribution.OutputTokens))
 		}
+		// TPS uses raw model output, including reasoning split from proven inclusive events.
+		if contribution.CodexInclusiveOrdinal != nil && contribution.ReasoningTokens != nil {
+			knownOutput.Add(knownOutput, big.NewInt(*contribution.ReasoningTokens))
+		}
 	}
 	if c.Measures.OutputTokens != nil && big.NewInt(*c.Measures.OutputTokens).Cmp(knownOutput) > 0 {
 		return false
