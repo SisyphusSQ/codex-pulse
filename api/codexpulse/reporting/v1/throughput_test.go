@@ -38,6 +38,21 @@ func TestThroughputProtocolUnknownZeroBudgetsAndOutputReconciliation(t *testing.
 		}
 	}
 	b := valid()
+	s := &b.Sessions[0]
+	s.CodexUsageVersion = 1
+	c := &s.Contributions[0]
+	c.CachedTokens, c.ReasoningTokens, c.TotalTokens = new(int64(0)), new(int64(5)), new(int64(5))
+	c.CodexInclusiveOrdinal = new(int64(0))
+	c.ID = ContributionID("codex", s.SessionID, *c, 0)
+	s.Throughput.Measures.OutputTokens = new(int64(5))
+	if err := b.Validate(); err != nil {
+		t.Fatal("raw throughput includes the proven reasoning component", err)
+	}
+	s.Throughput.Measures.OutputTokens = new(int64(6))
+	if !errors.Is(b.Validate(), ErrInvalid) {
+		t.Fatal("throughput beyond raw model output was accepted")
+	}
+	b = valid()
 	b.Sessions[0].Throughput.Version = 2
 	if err := b.Validate(); !errors.Is(err, ErrVersion) {
 		t.Fatal("future throughput version not rejected explicitly")
