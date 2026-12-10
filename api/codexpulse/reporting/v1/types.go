@@ -62,22 +62,23 @@ type SnapshotChunk struct {
 
 // Contribution 保留来源 Token 口径；大整数用十进制字符串，避免浏览器精度损失。
 type Contribution struct {
-	CodexInclusiveOrdinal  *int64  `json:"codex_inclusive_ordinal,omitempty"`
-	ID                     string  `json:"id"`
-	ObservedAtMS           *int64  `json:"observed_at_ms"`
-	Model                  *string `json:"model"`
-	InputTokens            *int64  `json:"input_tokens,string"`
-	CachedTokens           *int64  `json:"cached_tokens,string"`
-	CacheWriteTokens       *int64  `json:"cache_write_tokens,string"`
-	OutputTokens           *int64  `json:"output_tokens,string"`
-	ReasoningTokens        *int64  `json:"reasoning_tokens,string"`
-	TotalTokens            *int64  `json:"total_tokens,string"`
-	CostMicroUSD           *int64  `json:"cost_micro_usd,string"`
-	ReportedChargeMicroUSD *int64  `json:"reported_charge_micro_usd,string"`
-	PricingVersion         *string `json:"pricing_version"`
-	CostStatus             string  `json:"cost_status"`
-	PricingMode            string  `json:"pricing_mode"`
-	Rates                  *Rates  `json:"rates,omitempty"`
+	CodexOwnership         *CodexOwnership `json:"codex_ownership,omitempty"`
+	CodexInclusiveOrdinal  *int64          `json:"codex_inclusive_ordinal,omitempty"`
+	ID                     string          `json:"id"`
+	ObservedAtMS           *int64          `json:"observed_at_ms"`
+	Model                  *string         `json:"model"`
+	InputTokens            *int64          `json:"input_tokens,string"`
+	CachedTokens           *int64          `json:"cached_tokens,string"`
+	CacheWriteTokens       *int64          `json:"cache_write_tokens,string"`
+	OutputTokens           *int64          `json:"output_tokens,string"`
+	ReasoningTokens        *int64          `json:"reasoning_tokens,string"`
+	TotalTokens            *int64          `json:"total_tokens,string"`
+	CostMicroUSD           *int64          `json:"cost_micro_usd,string"`
+	ReportedChargeMicroUSD *int64          `json:"reported_charge_micro_usd,string"`
+	PricingVersion         *string         `json:"pricing_version"`
+	CostStatus             string          `json:"cost_status"`
+	PricingMode            string          `json:"pricing_mode"`
+	Rates                  *Rates          `json:"rates,omitempty"`
 }
 
 // Rates 是历史价格证据。Codex 按模型/价格版本汇总后舍入，Cursor 在查询范围内

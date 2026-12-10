@@ -44,7 +44,11 @@ func ProtectUsage(previous, incoming reportingv1.SessionSnapshot, cutoff int64) 
 			if !found {
 				continue
 			}
-			if old.CodexInclusiveOrdinal != nil && c.CodexInclusiveOrdinal == nil {
+			if (old.CodexOwnership != nil && c.CodexOwnership == nil) || (old.CodexInclusiveOrdinal != nil && c.CodexInclusiveOrdinal == nil && c.CodexOwnership == nil) {
+				if old.CodexOwnership != nil {
+					incoming.CacheUsage = nil
+					incoming.Throughput = nil
+				}
 				incoming.Contributions[i] = old
 				incoming.CodexUsageVersion = 1
 				prior[c.ID] = old
@@ -153,5 +157,8 @@ func inUsageCoverage(fact reportingv1.Contribution, start int64) bool {
 }
 
 func correctsCodex(session string, old, corrected reportingv1.Contribution) bool {
-	return old.CodexInclusiveOrdinal == nil && corrected.CodexInclusiveOrdinal != nil && old.ID == corrected.ID && reportingv1.ValidCodexCorrection("codex", session, corrected) && reportingv1.ContributionID("codex", session, old, *corrected.CodexInclusiveOrdinal) == corrected.ID
+	if p := corrected.CodexOwnership; p != nil {
+		return old.CodexOwnership == nil && old.ID == corrected.ID && reportingv1.ValidCodexOwnership("codex", session, corrected) && reportingv1.ContributionID("codex", session, old, p.Ordinal) == corrected.ID
+	}
+	return old.CodexOwnership == nil && old.CodexInclusiveOrdinal == nil && corrected.CodexInclusiveOrdinal != nil && old.ID == corrected.ID && reportingv1.ValidCodexCorrection("codex", session, corrected) && reportingv1.ContributionID("codex", session, old, *corrected.CodexInclusiveOrdinal) == corrected.ID
 }

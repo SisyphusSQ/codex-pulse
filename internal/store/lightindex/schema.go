@@ -287,6 +287,9 @@ func SpawnIndexes() []storeschema.Object {
 const InclusiveColumn = "inclusive_reasoning INTEGER NOT NULL DEFAULT 0 CHECK (inclusive_reasoning IN (0, 1))"
 const AddInclusiveColumn = "ALTER TABLE light_token_timed ADD COLUMN " + InclusiveColumn
 
+const PriorColumn = "prior_usage TEXT"
+const AddPriorColumn = "ALTER TABLE light_token_timed ADD COLUMN " + PriorColumn
+
 const AddParentColumn = "ALTER TABLE light_sessions ADD COLUMN parent_session_id TEXT"
 
 func CurrentSchemaObjects() []storeschema.Object {
@@ -297,7 +300,7 @@ func CurrentSchemaObjects() []storeschema.Object {
 			continue
 		}
 		if object.Name == "light_token_timed" {
-			object.Statement = appendMigratedColumns(object.Statement, "\n\t\t\tPRIMARY KEY", InclusiveColumn)
+			object.Statement = appendMigratedColumns(object.Statement, "\n\t\t\tPRIMARY KEY", InclusiveColumn, PriorColumn)
 		}
 		if object.Name == "light_sessions" {
 			object.Statement = strings.Replace(object.Statement, "\n\t\t) STRICT", "\n\t\t, parent_session_id TEXT) STRICT", 1)

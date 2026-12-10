@@ -14,27 +14,36 @@ import (
 	"strings"
 	"time"
 
+	"github.com/klauspost/compress/zstd"
+
 	"github.com/SisyphusSQ/codex-pulse/internal/codex/appserver"
+	logsource "github.com/SisyphusSQ/codex-pulse/internal/codex/logs/source"
 	"github.com/SisyphusSQ/codex-pulse/internal/lightindex"
 	"github.com/SisyphusSQ/codex-pulse/internal/platformfs"
-	"github.com/klauspost/compress/zstd"
 )
 
+type dayUsage struct {
+	Owned           int64 `json:"owned"`
+	MatchedPrefix   int64 `json:"matched_parent_prefix"`
+	MatchedBalance  int64 `json:"matched_parent_balance"`
+	UnresolvedCarry int64 `json:"unresolved_initial_balance"`
+}
 type summary struct {
-	MissingChildMetadata int    `json:"home_edges_without_child_metadata"`
-	MissingIndexTokens   *int64 `json:"tokens_from_unindexed_sessions,omitempty"`
-	ExistingDelta        *int64 `json:"delta_for_readable_indexed_sessions,omitempty"`
-	SourceDiagnostics    int    `json:"scan_diagnostics"`
-	UnresolvedParents    int    `json:"unresolved_parents"`
-	Selected             int    `json:"selected_sessions"`
-	Scanned              int    `json:"readable_sessions"`
-	Incomplete           int    `json:"missing_or_unreadable"`
-	Compressed           int    `json:"compressed_sessions"`
-	Own                  int64  `json:"root_tokens"`
-	Descendant           int64  `json:"descendant_tokens"`
-	Total                int64  `json:"total_tokens"`
-	Indexed              *int   `json:"indexed_sessions,omitempty"`
-	IndexedTokens        *int64 `json:"indexed_tokens,omitempty"`
+	Days                 map[string]*dayUsage `json:"days,omitempty"`
+	MissingChildMetadata int                  `json:"home_edges_without_child_metadata"`
+	MissingIndexTokens   *int64               `json:"tokens_from_unindexed_sessions,omitempty"`
+	ExistingDelta        *int64               `json:"delta_for_readable_indexed_sessions,omitempty"`
+	SourceDiagnostics    int                  `json:"scan_diagnostics"`
+	UnresolvedParents    int                  `json:"unresolved_parents"`
+	Selected             int                  `json:"selected_sessions"`
+	Scanned              int                  `json:"readable_sessions"`
+	Incomplete           int                  `json:"missing_or_unreadable"`
+	Compressed           int                  `json:"compressed_sessions"`
+	Own                  int64                `json:"root_tokens"`
+	Descendant           int64                `json:"descendant_tokens"`
+	Total                int64                `json:"total_tokens"`
+	Indexed              *int                 `json:"indexed_sessions,omitempty"`
+	IndexedTokens        *int64               `json:"indexed_tokens,omitempty"`
 }
 
 func main() {
@@ -43,6 +52,7 @@ func main() {
 	root := flag.String("root", "", "root session; omit to audit all spawned sessions")
 	since := flag.String("from", "", "inclusive RFC3339 event time")
 	until := flag.String("until", "", "exclusive RFC3339 event time (required)")
+	daily := flag.Bool("daily", false, "include daily ownership evidence, using the offset of -until")
 	flag.Parse()
 	end, err := time.Parse(time.RFC3339, *until)
 	if err != nil || !filepath.IsAbs(*home) {
@@ -59,7 +69,7 @@ func main() {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
-	report, err := audit(ctx, *home, *index, *root, start, end)
+	report, err := audit(ctx, *home, *index, *root, start, end, *daily)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
@@ -68,8 +78,11 @@ func main() {
 		os.Exit(1)
 	}
 }
-func audit(ctx context.Context, home, index, root string, start, end time.Time) (summary, error) {
+func audit(ctx context.Context, home, index, root string, start, end time.Time, daily bool) (summary, error) {
 	var result summary
+	if daily {
+		result.Days = make(map[string]*dayUsage)
+	}
 	var err error
 	home, err = filepath.EvalSymlinks(home)
 	if err != nil {
@@ -89,9 +102,22 @@ func audit(ctx context.Context, home, index, root string, start, end time.Time) 
 		return result, err
 	}
 	defer fs.Close()
+	discovery, err := logsource.NewDiscoverer(home)
+	if err != nil {
+		return result, err
+	}
+	reader, err := logsource.NewSnapshotReader(home, lightindex.DefaultTokenScanChunkBytes)
+	if err != nil {
+		return result, err
+	}
+	paths := map[string]string{}
+	var parentCache lightindex.ParentCounterCache
 	parents := make(map[string]string, len(threads.Threads))
 	for _, t := range threads.Threads {
 		parents[t.SessionID] = t.ParentID
+		if t.RolloutPath != nil {
+			paths[t.SessionID] = *t.RolloutPath
+		}
 	}
 	if _, ok := parents[root]; root != "" && !ok {
 		return result, errors.New("root session unavailable")
@@ -132,7 +158,15 @@ func audit(ctx context.Context, home, index, root string, start, end time.Time) 
 		if err != nil {
 			return result, err
 		}
-		n, diagnostics, err := readUsage(ctx, fs, name, t, start, end)
+		var parentCounters lightindex.ParentCounters
+		if p := paths[t.ParentID]; p != "" {
+			parentCounters, err = parentCache.Load(ctx, t.ParentID, p, discovery, reader)
+			if err != nil {
+				result.Incomplete++
+				continue
+			}
+		}
+		n, diagnostics, err := readUsage(ctx, fs, name, t, start, end, parentCounters, result.Days)
 		if err != nil {
 			if ctx.Err() != nil {
 				return result, ctx.Err()
@@ -187,7 +221,7 @@ func audit(ctx context.Context, home, index, root string, start, end time.Time) 
 	}
 	return result, nil
 }
-func readUsage(ctx context.Context, fs *os.Root, name string, t appserver.ThreadMetadata, start, end time.Time) (int64, int, error) {
+func readUsage(ctx context.Context, fs *os.Root, name string, t appserver.ThreadMetadata, start, end time.Time, parentCounters lightindex.ParentCounters, days map[string]*dayUsage) (int64, int, error) {
 	f, err := fs.Open(name)
 	if err != nil {
 		return 0, 0, err
@@ -202,7 +236,7 @@ func readUsage(ctx context.Context, fs *os.Root, name string, t appserver.Thread
 		defer d.Close()
 		r = d
 	}
-	options := lightindex.TokenScannerOptions{}
+	options := lightindex.TokenScannerOptions{ParentCounters: parentCounters}
 	if t.ParentID != "" {
 		options.SpawnedAtMS = t.CreatedAtMS
 	}
@@ -213,7 +247,27 @@ func readUsage(ctx context.Context, fs *os.Root, name string, t appserver.Thread
 	var n int64
 	for _, d := range scan.TokenDeltas {
 		if d.ObservedAtMS >= start.UnixMilli() && d.ObservedAtMS < end.UnixMilli() {
-			n += d.Tokens.Input + d.Tokens.Output + d.Tokens.Reasoning
+			charge := d.Tokens.Input + d.Tokens.Output + d.Tokens.Reasoning
+			n += charge
+			if days != nil {
+				key := time.UnixMilli(d.ObservedAtMS).In(end.Location()).Format(time.DateOnly)
+				if days[key] == nil {
+					days[key] = new(dayUsage)
+				}
+				day := days[key]
+				day.Owned += charge
+				if p := d.Prior; p != nil {
+					cut := p.Total() - charge
+					switch p.Basis {
+					case "matched_parent_prefix":
+						day.MatchedPrefix += cut
+					case "matched_parent_balance":
+						day.MatchedBalance += cut
+					case "first_request_only":
+						day.UnresolvedCarry += cut
+					}
+				}
+			}
 		}
 	}
 	return n, len(scan.Diagnostics), nil

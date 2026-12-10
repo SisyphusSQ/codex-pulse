@@ -5,11 +5,10 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/SisyphusSQ/codex-pulse/server/utils"
-
 	"gorm.io/gorm/clause"
 
 	reporting_do "github.com/SisyphusSQ/codex-pulse/server/internal/models/do/mysql/reporting_do"
+	"github.com/SisyphusSQ/codex-pulse/server/utils"
 )
 
 // LockAccountTokenFacts 按调用方的全局 ID 顺序分块插入并锁定读回，保留既有事实供业务层核对。
@@ -66,8 +65,30 @@ func (r *Reporting) ApplyCodexCorrections(ctx context.Context, rows []reporting_
 		if err := db.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id IN ?", ids).Order("id").Find(&stored).Error; err != nil {
 			return err
 		}
-		if !slices.Equal(stored, chunk) {
+		if len(stored) != len(chunk) {
 			return utils.ErrConflict
+		}
+		var augment []reporting_do.CodexUsageCorrection
+		for i, next := range chunk {
+			prev := stored[i]
+			oldOwned, newOwned := prev.OwnedTotal, next.OwnedTotal
+			prev.OwnedBasis = ""
+			next.OwnedBasis = ""
+			prev.OwnedTotal = nil
+			next.OwnedTotal = nil
+			if prev != next || oldOwned != nil && newOwned != nil && *oldOwned != *newOwned {
+				return utils.ErrConflict
+			}
+			if oldOwned == nil && newOwned != nil {
+				stored[i].OwnedBasis = chunk[i].OwnedBasis
+				stored[i].OwnedTotal = newOwned
+				augment = append(augment, stored[i])
+			}
+		}
+		if len(augment) > 0 {
+			if err := db.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "id"}}, DoUpdates: clause.AssignmentColumns([]string{"owned_total", "owned_basis"})}).Create(&augment).Error; err != nil {
+				return err
+			}
 		}
 		var accounts []reporting_do.AccountTokenFact
 		if err := db.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id IN ?", ids).Order("id").Find(&accounts).Error; err != nil {
@@ -80,10 +101,10 @@ func (r *Reporting) ApplyCodexCorrections(ctx context.Context, rows []reporting_
 		var repair []string
 		for _, account := range accounts {
 			c := correction[account.ID]
-			if account.Provider != "codex" || account.ObservedAtMS != c.ObservedAtMS || account.TotalTokens != c.OldTotal && account.TotalTokens != c.NewTotal {
+			if account.Provider != "codex" || account.ObservedAtMS != c.ObservedAtMS || !c.Accepts(account.TotalTokens) {
 				return utils.ErrConflict
 			}
-			if account.TotalTokens == c.OldTotal {
+			if account.TotalTokens != c.Effective() {
 				repair = append(repair, account.ID)
 			}
 		}
@@ -111,7 +132,7 @@ func (r *Reporting) LockCodexCorrections(ctx context.Context, ids []string) (map
 
 func (r *Reporting) CorrectAccountTotals(ctx context.Context, ids []string) error {
 	for start := 0; start < len(ids); start += 500 {
-		err := r.engine.DB(ctx).Exec(`UPDATE pulse_account_token_facts SET total_tokens=(SELECT c.new_total FROM pulse_codex_usage_corrections c WHERE c.id=pulse_account_token_facts.id) WHERE id IN ?`, ids[start:min(start+500, len(ids))]).Error
+		err := r.engine.DB(ctx).Exec(`UPDATE pulse_account_token_facts SET total_tokens=(SELECT COALESCE(c.owned_total,c.new_total) FROM pulse_codex_usage_corrections c WHERE c.id=pulse_account_token_facts.id) WHERE id IN ?`, ids[start:min(start+500, len(ids))]).Error
 		if err != nil {
 			return err
 		}

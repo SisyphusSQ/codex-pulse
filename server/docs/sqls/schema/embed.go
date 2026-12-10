@@ -11,7 +11,7 @@ import (
 )
 
 // Version 只在已交付结构发生有意升级时递增。
-const Version int64 = 14
+const Version int64 = 15
 
 //go:embed *_mysql.sql *_sqlite.sql
 var files embed.FS
@@ -54,7 +54,16 @@ func Definition(driver string) ([]string, string, map[string][]string, error) {
 	if err != nil {
 		return nil, "", nil, err
 	}
-	content = append(content, lineage...)
+	prefix, _, ok := strings.Cut(string(lineage), "CREATE TABLE IF NOT EXISTS pulse_codex_usage_corrections (")
+	if !ok {
+		return nil, "", nil, fmt.Errorf("missing correction ledger definition")
+	}
+	owned, err := files.ReadFile("v15_" + driver + ".sql")
+	if err != nil {
+		return nil, "", nil, err
+	}
+	content = append(content, prefix...)
+	content = append(content, owned...)
 	statements, columns := parseDefinition(content)
 	delete(columns, "pulse_usage")
 	statements = slices.DeleteFunc(statements, func(statement string) bool {
@@ -82,12 +91,19 @@ func PreviousMySQLColumns(version int64) (map[string][]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	if version == 13 {
+	if version >= 13 {
 		extra, e := files.ReadFile("v13_mysql.sql")
 		if e != nil {
 			return nil, e
 		}
 		content = append(content, extra...)
+	}
+	if version >= 14 {
+		v, e := files.ReadFile("v14_mysql.sql")
+		if e != nil {
+			return nil, e
+		}
+		content = append(content, v...)
 	}
 	_, columns := parseDefinition(content)
 	if version == 1 {

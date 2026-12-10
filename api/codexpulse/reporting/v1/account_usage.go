@@ -17,31 +17,32 @@ type AccountTokenUsage struct {
 
 // AccountTokenFact 复用全局 ContributionID，账号与设备不参与事实身份。
 type AccountTokenFact struct {
-	CodexInclusiveOrdinal *int64 `json:"codex_inclusive_ordinal,omitempty"`
-	SessionID             string `json:"session_id"`
-	ID                    string `json:"id"`
-	ObservedAtMS          int64  `json:"observed_at_ms"`
-	InputTokens           int64  `json:"input_tokens,string"`
-	CachedTokens          int64  `json:"cached_tokens,string"`
-	CacheWriteTokens      *int64 `json:"cache_write_tokens,omitempty,string"`
-	OutputTokens          int64  `json:"output_tokens,string"`
-	ReasoningTokens       *int64 `json:"reasoning_tokens,string"`
-	TotalTokens           int64  `json:"total_tokens,string"`
-	Ordinal               int64  `json:"ordinal"`
+	CodexOwnership        *CodexOwnership `json:"codex_ownership,omitempty"`
+	CodexInclusiveOrdinal *int64          `json:"codex_inclusive_ordinal,omitempty"`
+	SessionID             string          `json:"session_id"`
+	ID                    string          `json:"id"`
+	ObservedAtMS          int64           `json:"observed_at_ms"`
+	InputTokens           int64           `json:"input_tokens,string"`
+	CachedTokens          int64           `json:"cached_tokens,string"`
+	CacheWriteTokens      *int64          `json:"cache_write_tokens,omitempty,string"`
+	OutputTokens          int64           `json:"output_tokens,string"`
+	ReasoningTokens       *int64          `json:"reasoning_tokens,string"`
+	TotalTokens           int64           `json:"total_tokens,string"`
+	Ordinal               int64           `json:"ordinal"`
 }
 
 func (f AccountTokenFact) Contribution() Contribution {
 	return Contribution{
-		CodexInclusiveOrdinal: f.CodexInclusiveOrdinal,
-		ID:                    f.ID,
-		ObservedAtMS:          &f.ObservedAtMS,
-		InputTokens:           &f.InputTokens,
-		CachedTokens:          &f.CachedTokens,
-		CacheWriteTokens:      f.CacheWriteTokens,
-		OutputTokens:          &f.OutputTokens,
-		ReasoningTokens:       f.ReasoningTokens,
-		TotalTokens:           &f.TotalTokens,
-		CostStatus:            "unpriced",
+		CodexOwnership: f.CodexOwnership, CodexInclusiveOrdinal: f.CodexInclusiveOrdinal,
+		ID:               f.ID,
+		ObservedAtMS:     &f.ObservedAtMS,
+		InputTokens:      &f.InputTokens,
+		CachedTokens:     &f.CachedTokens,
+		CacheWriteTokens: f.CacheWriteTokens,
+		OutputTokens:     &f.OutputTokens,
+		ReasoningTokens:  f.ReasoningTokens,
+		TotalTokens:      &f.TotalTokens,
+		CostStatus:       "unpriced",
 	}
 }
 
@@ -64,7 +65,10 @@ func (u AccountTokenUsage) Valid() bool {
 		if !identifier(f.SessionID, 255) || !timestamp(f.ObservedAtMS) || f.ObservedAtMS < u.WindowStartAtMS || f.ObservedAtMS >= u.ResetsAtMS || f.ObservedAtMS > u.CollectedAtMS || f.Ordinal < 0 || f.Ordinal > MaxSnapshotFacts || f.InputTokens < 0 || f.CachedTokens < 0 || f.OutputTokens < 0 || f.TotalTokens < 0 || !counter(f.CacheWriteTokens) || !counter(f.ReasoningTokens) {
 			return false
 		}
-		if f.CodexInclusiveOrdinal != nil && (*f.CodexInclusiveOrdinal != f.Ordinal || !ValidCodexCorrection(u.Provider, f.SessionID, f.Contribution())) {
+		if f.CodexOwnership != nil && (f.CodexOwnership.Ordinal != f.Ordinal || !ValidCodexOwnership(u.Provider, f.SessionID, f.Contribution())) {
+			return false
+		}
+		if f.CodexOwnership == nil && f.CodexInclusiveOrdinal != nil && (*f.CodexInclusiveOrdinal != f.Ordinal || !ValidCodexCorrection(u.Provider, f.SessionID, f.Contribution())) {
 			return false
 		}
 		if !validAccountTokenTotal(u.Provider, f) || f.ID != ContributionID(u.Provider, f.SessionID, f.Contribution(), f.Ordinal) || seen[f.ID] {

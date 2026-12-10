@@ -221,7 +221,7 @@ func (s *Reporting) Sync(ctx context.Context, p access_dto.Principal) (reporting
 	if client.RevokedAtMS != nil {
 		return reporting_vo.SyncView{}, utils.ErrUnauthorized
 	}
-	return reporting_vo.SyncView{CodexSpawnUsage: true, OpenCodeSummary: true, ProtocolVersion: reportingv1.Version, LastReceivedAtMS: client.LastReceivedAtMS, Batches: batches, PaidCredits: true, MultiProviderAccountUsage: true, AccountUsageWindowsV2: true, CapacityEvidence: true}, nil
+	return reporting_vo.SyncView{CodexOwnership: true, CodexSpawnUsage: true, OpenCodeSummary: true, ProtocolVersion: reportingv1.Version, LastReceivedAtMS: client.LastReceivedAtMS, Batches: batches, PaidCredits: true, MultiProviderAccountUsage: true, AccountUsageWindowsV2: true, CapacityEvidence: true}, nil
 }
 func (s *Reporting) acceptSession(ctx context.Context, p access_dto.Principal, snapshot reportingv1.SessionSnapshot) error {
 	sessionKey := reportingv1.Key(snapshot.Provider, snapshot.SessionID)
@@ -368,8 +368,8 @@ func (s *Reporting) applySessionCommit(ctx context.Context, commit sessionCommit
 	}
 	var corrections []reporting_do.CodexUsageCorrection
 	for _, c := range commit.plan.Snapshot.Contributions {
-		if c.CodexInclusiveOrdinal != nil {
-			if !reportingv1.ValidCodexCorrection(commit.plan.Snapshot.Provider, commit.plan.Snapshot.SessionID, c) {
+		if c.CodexOwnership != nil || c.CodexInclusiveOrdinal != nil {
+			if !(c.CodexOwnership != nil && reportingv1.ValidCodexOwnership(commit.plan.Snapshot.Provider, commit.plan.Snapshot.SessionID, c)) && !reportingv1.ValidCodexCorrection(commit.plan.Snapshot.Provider, commit.plan.Snapshot.SessionID, c) {
 				return utils.ErrBadParamInput
 			}
 			corrections = append(corrections, codexCorrection("codex", commit.plan.Snapshot.SessionID, c))

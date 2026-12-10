@@ -61,7 +61,7 @@ func TestCodexSubscriptionMigrationUpgradesV32AndBackfillsScopes(t *testing.T) {
 		t.Fatalf("run(v32->v34) error = %v", err)
 	}
 	if report.FromVersion != 32 || report.TargetVersion != applicationSchemaVersion ||
-		!equalInts(report.AppliedVersions, []int{33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45}) || backupVersions != [2]int{32, applicationSchemaVersion} {
+		!equalInts(report.AppliedVersions, []int{33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46}) || backupVersions != [2]int{32, applicationSchemaVersion} {
 		t.Fatalf("migration report = %#v backup=%v", report, backupVersions)
 	}
 	assertMigrationVersionAndHistory(t, database, applicationSchemaVersion, applicationSchemaVersion)

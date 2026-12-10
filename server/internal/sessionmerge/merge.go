@@ -65,8 +65,10 @@ func enrichable(a, b reportingv1.SessionSnapshot) bool {
 		if a.Provider == "codex" && b.Provider == "codex" {
 			// A corrected copy must have the exact pre-upgrade identity. Compare price evidence on the same breakdown.
 			if correctsCodex(a.SessionID, previous, c) {
+				previous.InputTokens, previous.CachedTokens, previous.ReasoningTokens, previous.CodexOwnership = c.InputTokens, c.CachedTokens, c.ReasoningTokens, c.CodexOwnership
 				previous.OutputTokens, previous.TotalTokens, previous.CodexInclusiveOrdinal = c.OutputTokens, c.TotalTokens, c.CodexInclusiveOrdinal
 			} else if correctsCodex(a.SessionID, c, previous) {
+				c.InputTokens, c.CachedTokens, c.ReasoningTokens, c.CodexOwnership = previous.InputTokens, previous.CachedTokens, previous.ReasoningTokens, previous.CodexOwnership
 				c.OutputTokens, c.TotalTokens, c.CodexInclusiveOrdinal = previous.OutputTokens, previous.TotalTokens, previous.CodexInclusiveOrdinal
 			}
 		}

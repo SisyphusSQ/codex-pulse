@@ -265,3 +265,48 @@ func TestFrozenSessionCorrectionUpdatesExistingAccountAndAcceptsLateCopy(t *test
 		t.Fatalf("sources=%d: %v", sources, err)
 	}
 }
+
+func TestOwnedUsageAfterFrozenReasoningCorrectionAndLegacyReplay(t *testing.T) {
+	s, db, clients := reportingFixture(t)
+	s.now = func() time.Time { return time.UnixMilli(accountTokensNow).Add(9 * 24 * time.Hour) }
+	b := tokenBatch(1, "a")
+	f := &b.AccountUsage[1].Facts[0]
+	f.OutputTokens, f.ReasoningTokens, f.TotalTokens = 9, new(int64(4)), 23
+	f.ID = reportingv1.ContributionID("codex", f.SessionID, f.Contribution(), 0)
+	if _, err := s.Accept(t.Context(), clients[0], b); err != nil {
+		t.Fatal(err)
+	}
+	snap := centerfixture.Snapshot()
+	snap.SessionID = f.SessionID
+	snap.SessionRole = "subagent"
+	snap.ParentSessionKey = reportingv1.Key("codex", "parent")
+	snap.CollectedAtMS = accountTokensNow
+	c := f.Contribution()
+	c.OutputTokens, c.TotalTokens, c.CodexInclusiveOrdinal = new(int64(5)), new(int64(19)), new(int64)
+	snap.CodexUsageVersion = 1
+	snap.Contributions = []reportingv1.Contribution{c}
+	centerfixture.SendSnapshot(t, s, clients[0], snap)
+	owned := c
+	owned.CodexInclusiveOrdinal = nil
+	owned.InputTokens, owned.CachedTokens, owned.OutputTokens, owned.ReasoningTokens, owned.TotalTokens = new(int64), new(int64), new(int64), new(int64), new(int64)
+	owned.CodexOwnership = &reportingv1.CodexOwnership{Input: *c.InputTokens, Cached: *c.CachedTokens, Output: 5, Reasoning: 4, Inclusive: true, Basis: "matched_parent_prefix"}
+	snap.Revision++
+	snap.Contributions = []reportingv1.Contribution{owned}
+	centerfixture.SendSnapshot(t, s, clients[0], snap)
+	snap.Revision++
+	snap.Contributions = []reportingv1.Contribution{c}
+	centerfixture.SendSnapshot(t, s, clients[0], snap)
+	b.ID = uuid.New().String()
+	if _, err := s.Accept(t.Context(), clients[1], b); err != nil {
+		t.Fatal(err)
+	}
+	_, total := readSession(t, db)
+	var fact reporting_do.AccountTokenFact
+	if err := db.First(&fact).Error; err != nil || total != 0 || fact.TotalTokens != 0 || fact.ID != f.ID {
+		t.Fatalf("replayed session=%d account=%+v err=%v", total, fact, err)
+	}
+	var audit reporting_do.CodexUsageCorrection
+	if err := db.First(&audit).Error; err != nil || audit.OldTotal != 23 || audit.NewTotal != 19 || audit.Effective() != 0 || audit.OwnedBasis != "matched_parent_prefix" {
+		t.Fatalf("ledger %+v err=%v", audit, err)
+	}
+}
