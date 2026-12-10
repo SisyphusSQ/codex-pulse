@@ -13,7 +13,7 @@ go run ./scripts/codex-spawn-audit \
   -until '2026-12-10T08:27:00+08:00'
 ```
 
-去掉 `-root` 后只盘点子代理；再去掉 `-from` 则包含截止点以前可读的全部历史。`tokens_from_unindexed_sessions` 表示源可读且本机还没有索引行的用量。`delta_for_readable_indexed_sessions` 是已入索引会话的新旧净差，可能同时包含索引落后与计数更正。关注文件缺失、解压失败、解析诊断与父关系未解析；无法恢复的量保持未知。预演仅读取 Home 和指定索引，范围不改变上报配置。
+去掉 `-root` 后只盘点子代理；再去掉 `-from` 则包含截止点以前可读的全部历史。`tokens_from_unindexed_sessions` 表示源可读且本机还没有索引行的用量。`delta_for_readable_indexed_sessions` 是已入索引会话的新旧净差，可能同时包含索引落后与计数更正。`home_edges_without_child_metadata` 是整个 Home 中只保留关系、缺子会话元数据的边数，无法确定其创建时间和消费量。关注文件缺失、解压失败、解析诊断与父关系未解析；无法恢复的量保持未知。预演仅读取 Home 和指定索引，范围不改变上报配置。
 
 ## 二、升级与回补
 

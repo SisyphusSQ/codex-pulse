@@ -31,7 +31,7 @@ func listSpawned(ctx context.Context, home string, result *ThreadList, indexes m
 	if platformfs.HasColumns(ctx, tx, "threads", "created_at_ms") {
 		born = "COALESCE(t.created_at_ms, t.created_at * 1000)"
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT e.parent_thread_id, t.id, t.rollout_path, t.cwd, t.created_at, t.updated_at, `+born+`
+	rows, err := tx.QueryContext(ctx, `SELECT e.parent_thread_id, COALESCE(t.id, ''), t.rollout_path, COALESCE(t.cwd, ''), COALESCE(t.created_at, 0), COALESCE(t.updated_at, 0), COALESCE(`+born+`, 0)
 		FROM thread_spawn_edges e LEFT JOIN threads t ON t.id = e.child_thread_id ORDER BY t.id`)
 	if err != nil {
 		return false, err
@@ -43,6 +43,10 @@ func listSpawned(ctx context.Context, home string, result *ThreadList, indexes m
 		var createdMS int64
 		if err := rows.Scan(&parent, &t.ID, &t.Path, &t.CWD, &t.CreatedAt, &t.UpdatedAt, &createdMS); err != nil {
 			return false, err
+		}
+		if t.ID == "" {
+			result.Diagnostics = append(result.Diagnostics, MetadataDiagnostic{Code: "spawn_child_missing", ThreadOrdinal: -1})
+			continue
 		}
 		if parent == "" || parent == t.ID {
 			return false, errors.New("invalid Codex spawn edge")

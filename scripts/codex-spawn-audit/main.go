@@ -21,19 +21,20 @@ import (
 )
 
 type summary struct {
-	MissingIndexTokens *int64 `json:"tokens_from_unindexed_sessions,omitempty"`
-	ExistingDelta      *int64 `json:"delta_for_readable_indexed_sessions,omitempty"`
-	SourceDiagnostics  int    `json:"scan_diagnostics"`
-	UnresolvedParents  int    `json:"unresolved_parents"`
-	Selected           int    `json:"selected_sessions"`
-	Scanned            int    `json:"readable_sessions"`
-	Incomplete         int    `json:"missing_or_unreadable"`
-	Compressed         int    `json:"compressed_sessions"`
-	Own                int64  `json:"root_tokens"`
-	Descendant         int64  `json:"descendant_tokens"`
-	Total              int64  `json:"total_tokens"`
-	Indexed            *int   `json:"indexed_sessions,omitempty"`
-	IndexedTokens      *int64 `json:"indexed_tokens,omitempty"`
+	MissingChildMetadata int    `json:"home_edges_without_child_metadata"`
+	MissingIndexTokens   *int64 `json:"tokens_from_unindexed_sessions,omitempty"`
+	ExistingDelta        *int64 `json:"delta_for_readable_indexed_sessions,omitempty"`
+	SourceDiagnostics    int    `json:"scan_diagnostics"`
+	UnresolvedParents    int    `json:"unresolved_parents"`
+	Selected             int    `json:"selected_sessions"`
+	Scanned              int    `json:"readable_sessions"`
+	Incomplete           int    `json:"missing_or_unreadable"`
+	Compressed           int    `json:"compressed_sessions"`
+	Own                  int64  `json:"root_tokens"`
+	Descendant           int64  `json:"descendant_tokens"`
+	Total                int64  `json:"total_tokens"`
+	Indexed              *int   `json:"indexed_sessions,omitempty"`
+	IndexedTokens        *int64 `json:"indexed_tokens,omitempty"`
 }
 
 func main() {
@@ -77,6 +78,11 @@ func audit(ctx context.Context, home, index, root string, start, end time.Time) 
 	threads, err := appserver.ListLocalThreads(ctx, home, appserver.ProcessOptions{})
 	if err != nil {
 		return result, err
+	}
+	for _, diagnostic := range threads.Diagnostics {
+		if diagnostic.Code == "spawn_child_missing" {
+			result.MissingChildMetadata++
+		}
 	}
 	fs, err := os.OpenRoot(home)
 	if err != nil {
