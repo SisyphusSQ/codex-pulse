@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"maps"
 	"strings"
 	"sync"
 	"time"
@@ -148,6 +149,9 @@ func (runtime *Runtime) indexParentPaths(scans []storelight.LightSessionScanSnap
 			paths[s.Session.SessionID] = *p
 		}
 	}
+	maps.DeleteFunc(runtime.singleFiles, func(id, _ string) bool { return paths[id] == "" })
+	maps.DeleteFunc(runtime.pageHistory, func(id string, h *pageHistory) bool { return paths[id] != h.head })
+	maps.DeleteFunc(runtime.compressedScans, func(id string, h compressedScanIdentity) bool { return paths[id] != h.path })
 	runtime.pathsMu.Lock()
 	runtime.parentPaths = paths
 	runtime.pathsMu.Unlock()

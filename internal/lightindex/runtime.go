@@ -145,6 +145,8 @@ type Runtime struct {
 	refreshFailed     func(error)
 	observeRefresh    func(RefreshObservation)
 	deepMu            sync.Mutex
+	singleFiles       map[string]string
+	pageHistory       map[string]*pageHistory
 	compressedScans   map[string]compressedScanIdentity
 }
 
@@ -326,17 +328,6 @@ func (runtime *Runtime) metadataSnapshot(
 			UpdatedAtMS: thread.UpdatedAtMS, RecencyAtMS: thread.RecencyAtMS,
 		})
 	}
-	if len(runtime.compressedScans) != 0 {
-		present := make(map[string]bool, len(snapshot.Sessions))
-		for _, session := range snapshot.Sessions {
-			present[session.SessionID] = true
-		}
-		for id := range runtime.compressedScans {
-			if !present[id] {
-				delete(runtime.compressedScans, id)
-			}
-		}
-	}
 	return snapshot
 }
 
@@ -462,13 +453,20 @@ func fatalRefreshError(err error) bool {
 		errors.Is(err, logsource.ErrInvalidHome) || errors.Is(err, logsource.ErrUnsafeHome)
 }
 
+func scanFailureState(err error) string {
+	if errors.Is(err, errPageHistory) {
+		return "deferred"
+	}
+	return "failed"
+}
+
 func recoverableSessionScanError(err error) bool {
 	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
 		fatalRefreshError(err) || errors.Is(err, storelight.ErrInvalidRepository) ||
 		errors.Is(err, storelight.ErrInvalidRecord) || sqliteScanError(err) {
 		return false
 	}
-	return errors.Is(err, storelight.ErrLightTokenConflict) ||
+	return errors.Is(err, errPageHistory) || errors.Is(err, storelight.ErrLightTokenConflict) ||
 		errors.Is(err, logsource.ErrInvalidCompressedSource) ||
 		errors.Is(err, storelight.ErrNotFound) ||
 		errors.Is(err, logsource.ErrChangedDuringScan) ||
@@ -578,7 +576,7 @@ func (runtime *Runtime) scanAll(
 		published = published || sessionPublished
 		if err != nil {
 			if recoverableSessionScanError(err) {
-				changed, markErr := runtime.repository.SetLightScanState(ctx, home, session, "failed", runtime.clock().UnixMilli())
+				changed, markErr := runtime.repository.SetLightScanState(ctx, home, session, scanFailureState(err), runtime.clock().UnixMilli())
 				published = published || changed
 				if markErr != nil {
 					return published, markErr
@@ -698,7 +696,7 @@ func (runtime *Runtime) scanBudgetedSlice(
 				return published, false, scanErr
 			}
 			if scanErr != nil {
-				changed, err := runtime.repository.SetLightScanState(ctx, home, current.Session, "failed", runtime.clock().UnixMilli())
+				changed, err := runtime.repository.SetLightScanState(ctx, home, current.Session, scanFailureState(scanErr), runtime.clock().UnixMilli())
 				published = published || changed
 				if err != nil {
 					return published, false, err
@@ -767,81 +765,80 @@ func (runtime *Runtime) scanSessionOnce(
 	cached *storelight.LightSessionScanSnapshot,
 	budget *scanSliceBudget,
 ) (bool, error) {
+	if cached == nil {
+		cached = &storelight.LightSessionScanSnapshot{Session: session}
+		pending, err := runtime.repository.PendingLightTokenScan(ctx, session.SessionID)
+		if err == nil {
+			cached.Pending = &pending
+		} else if !errors.Is(err, storelight.ErrNotFound) {
+			return false, err
+		}
+		active, err := runtime.repository.ActiveLightTokenScan(ctx, session.SessionID)
+		if err == nil {
+			cached.Active = &active
+		} else if !errors.Is(err, storelight.ErrNotFound) {
+			return false, err
+		}
+	}
 	if strings.HasSuffix(*session.RolloutPath, ".jsonl.zst") {
 		return runtime.scanCompressedSession(ctx, home, session, discoverer, reader, cached, budget)
 	}
-	return runtime.scanSessionData(ctx, home, session, discoverer, reader, cached, budget)
-}
-
-func (runtime *Runtime) scanSessionData(ctx context.Context, home storelight.LightHomeIdentity, session storelight.LightSessionMetadata, discoverer rolloutInspector, reader *logsource.SnapshotReader, cached *storelight.LightSessionScanSnapshot, budget *scanSliceBudget) (bool, error) {
-	var pending storelight.LightTokenScan
-	var pendingErr error
-	if cached != nil {
-		pendingErr = storelight.ErrNotFound
-		if cached.Pending != nil {
-			pending = *cached.Pending
-			pendingErr = nil
+	// Only a head inspected by this runtime can skip the pagination probe.
+	if cached.Pending == nil && cached.Active != nil &&
+		cached.Active.Identity.Path == *session.RolloutPath && cached.Active.ParserVersion == throughput.ScanVersion(session.SpawnedAtMS()) {
+		same, err := runtime.unchangedRollout(ctx, discoverer, *cached.Active)
+		if err != nil {
+			return false, err
 		}
-	} else {
-		pending, pendingErr = runtime.repository.PendingLightTokenScan(ctx, session.SessionID)
-	}
-	if pendingErr == nil {
-		return runtime.scanExistingPending(ctx, home, session, pending, discoverer, reader, budget)
-	}
-	if !errors.Is(pendingErr, storelight.ErrNotFound) {
-		return false, pendingErr
-	}
-
-	var active storelight.LightTokenScan
-	var activeErr error
-	if cached != nil {
-		activeErr = storelight.ErrNotFound
-		if cached.Active != nil {
-			active = *cached.Active
-			activeErr = nil
-		}
-	} else {
-		active, activeErr = runtime.repository.ActiveLightTokenScan(ctx, session.SessionID)
-	}
-	var previous *logsource.Snapshot
-	if activeErr == nil {
-		value := snapshotFromStoredScan(active)
-		previous = &value
-		if active.ParserVersion == throughput.ScanVersion(session.SpawnedAtMS()) && value.Path == *session.RolloutPath {
-			unchanged, err := discoverer.Unchanged(ctx, *session.RolloutPath, value)
-			if err != nil {
-				return false, err
+		if same {
+			if budget != nil {
+				budget.unchanged++
 			}
-			if unchanged {
-				if budget != nil {
-					budget.unchanged++
-				}
-				if session.ScanState != "complete" {
-					return runtime.repository.SetLightScanState(ctx, home, session, "complete", runtime.clock().UnixMilli())
-				}
+			if session.ScanState == "complete" {
 				return false, nil
 			}
+			return runtime.repository.SetLightScanState(ctx, home, session, "complete", runtime.clock().UnixMilli())
 		}
-	} else if !errors.Is(activeErr, storelight.ErrNotFound) {
-		return false, activeErr
 	}
-	inspectPrevious := previous
-	if inspectPrevious != nil && inspectPrevious.Path != *session.RolloutPath {
-		inspectPrevious = nil
+	prior := cached.Pending
+	if prior == nil {
+		prior = cached.Active
 	}
-	current, err := discoverer.Inspect(ctx, *session.RolloutPath, inspectPrevious)
+	var previous *logsource.Snapshot
+	if prior != nil && prior.Identity.Path == *session.RolloutPath && !isPageScan(prior.Identity.SourceFileID) {
+		v := snapshotFromStoredScan(*prior)
+		previous = &v
+	} else if h := runtime.pageHistory[session.SessionID]; h != nil && h.headSnapshot.Path == *session.RolloutPath {
+		previous = &h.headSnapshot
+	}
+	physical, err := discoverer.Inspect(ctx, *session.RolloutPath, previous)
 	if err != nil {
 		return false, err
 	}
+	return runtime.scanRolloutView(ctx, home, session, discoverer, reader, reader, physical, cached, budget)
+}
+
+func (runtime *Runtime) scanSessionData(ctx context.Context, home storelight.LightHomeIdentity, session storelight.LightSessionMetadata, current logsource.Snapshot, reader tokenRangeReader, cached *storelight.LightSessionScanSnapshot, budget *scanSliceBudget) (bool, error) {
+	if cached.Pending != nil {
+		return runtime.scanExistingPending(ctx, home, session, *cached.Pending, current, reader, budget)
+	}
 	identity := identityFromSnapshot(home, current)
-	if activeErr == nil && !reader.Decoded() {
+	if cached.Active != nil {
+		active := *cached.Active
 		decision := DecideRefresh(
 			checkpointFromStoredScan(active), homeIdentity(active.Identity.Home), fileIdentity(identity), throughput.ScanVersion(session.SpawnedAtMS()),
 		)
 		switch decision.Kind {
 		case RefreshReuse:
-			return runtime.repository.SetLightScanState(ctx, home, session, "complete", runtime.clock().UnixMilli())
+			state := "complete"
+			if pageCoverageMissing(reader) {
+				state = "deferred"
+			}
+			return runtime.repository.SetLightScanState(ctx, home, session, state, runtime.clock().UnixMilli())
 		case RefreshAppend:
+			if reader.Decoded() {
+				break
+			}
 			startedAtMS := runtime.clock().UnixMilli()
 			generation, err := runtime.repository.StartLightTokenAppend(
 				ctx, session.SessionID, identity, throughput.ScanVersion(session.SpawnedAtMS()), startedAtMS,
@@ -849,13 +846,19 @@ func (runtime *Runtime) scanSessionData(ctx context.Context, home storelight.Lig
 			if err != nil {
 				return false, err
 			}
-			pending = active
+			pending := active
 			pending.Generation = generation
 			pending.Identity = identity
 			pending.State = "building"
 			pending.Checkpoint.Complete = false
 			pending.UpdatedAtMS = startedAtMS
 			return runtime.scanPending(ctx, session, pending, current, reader, budget)
+		case RefreshRebuild:
+			// A truncated or replaced head of unknown lineage cannot supersede
+			// independently confirmed suffix facts.
+			if pageCoverageMissing(reader) && strings.HasPrefix(active.Identity.SourceFileID, storelight.PageGapSourcePrefix) {
+				return false, errPageHistory
+			}
 		case RefreshDefer:
 			return false, storelight.ErrLightHomeFence
 		}
@@ -867,7 +870,7 @@ func (runtime *Runtime) scanSessionData(ctx context.Context, home storelight.Lig
 	if err != nil {
 		return false, err
 	}
-	pending = storelight.LightTokenScan{
+	pending := storelight.LightTokenScan{
 		SessionID:     session.SessionID,
 		Generation:    generation,
 		Identity:      identity,
@@ -884,19 +887,9 @@ func (runtime *Runtime) scanExistingPending(
 	home storelight.LightHomeIdentity,
 	session storelight.LightSessionMetadata,
 	pending storelight.LightTokenScan,
-	discoverer rolloutInspector,
-	reader *logsource.SnapshotReader,
-	budget *scanSliceBudget,
+	current logsource.Snapshot, reader tokenRangeReader, budget *scanSliceBudget,
 ) (bool, error) {
-	previous := snapshotFromStoredScan(pending)
-	inspectPrevious := &previous
-	if previous.Path != *session.RolloutPath {
-		inspectPrevious = nil
-	}
-	current, err := discoverer.Inspect(ctx, *session.RolloutPath, inspectPrevious)
-	if err != nil {
-		return false, err
-	}
+	var err error
 	identity := identityFromSnapshot(home, current)
 	if reader.Decoded() {
 		generation, err := runtime.repository.RestartLightTokenPendingRebuild(ctx, session.SessionID, pending.Identity, identity, throughput.ScanVersion(session.SpawnedAtMS()), runtime.clock().UnixMilli())
@@ -958,7 +951,7 @@ func (runtime *Runtime) scanPending(
 	metadata storelight.LightSessionMetadata,
 	pending storelight.LightTokenScan,
 	snapshot logsource.Snapshot,
-	reader *logsource.SnapshotReader,
+	reader tokenRangeReader,
 	slice *scanSliceBudget,
 ) (bool, error) {
 	var evidence ParentCounters
@@ -1037,7 +1030,7 @@ func (runtime *Runtime) scanPending(
 		checkpoint.LatestEventAtMS = latestLightEventAt(pending.Checkpoint.LatestEventAtMS, scanResult)
 		batch := storelight.LightTokenBatch{
 			SessionID: pending.SessionID, Generation: pending.Generation, Checkpoint: checkpoint,
-			DailyDeltas: dailyDeltasToStore(scanResult.DailyDeltas), Activate: checkpoint.Complete,
+			DailyDeltas: dailyDeltasToStore(scanResult.DailyDeltas), Activate: checkpoint.Complete, HistoryGap: pageCoverageMissing(reader),
 			TimedDeltas:      timedDeltasToStore(scanResult.TokenDeltas),
 			InvocationDeltas: invocationDeltasToStore(scanResult.InvocationDeltas),
 			TurnEvents:       scanResult.TurnEvents,
@@ -1096,7 +1089,7 @@ func (runtime *Runtime) notifyRefreshCommitted() {
 
 func scanSnapshotBatch(
 	ctx context.Context,
-	reader *logsource.SnapshotReader,
+	reader tokenRangeReader,
 	snapshot logsource.Snapshot,
 	pending storelight.LightTokenScan,
 	budget int64, metadata storelight.LightSessionMetadata, evidence ParentCounters,
@@ -1113,7 +1106,12 @@ func scanSnapshotBatch(
 		},
 	}
 	options := TokenScannerOptions{SpawnedAtMS: metadata.SpawnedAtMS(), ParentCounters: evidence}
-	session := NewTokenScanner(options).newSession(seed)
+	scanner := NewTokenScanner(options)
+	if pages, ok := reader.(*pageReader); ok {
+		scanner.pageFirst = pages.firstCounters
+		scanner.missingHistory = pageCoverageMissing(reader)
+	}
+	session := scanner.newSession(seed)
 	readResult, readErr := reader.ReadGrowingLimited(
 		ctx, snapshot, pending.Checkpoint.DurableOffset, budget,
 		func(chunk []byte, _ bool) error {
@@ -1121,6 +1119,9 @@ func scanSnapshotBatch(
 		},
 	)
 	scanResult := session.finish()
+	if readErr == nil && scanResult.pageGap {
+		readErr = errPageHistory
+	}
 	if readErr != nil {
 		return scanResult, readResult, readErr
 	}

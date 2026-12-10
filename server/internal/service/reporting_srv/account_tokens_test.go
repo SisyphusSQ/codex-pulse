@@ -310,3 +310,69 @@ func TestOwnedUsageAfterFrozenReasoningCorrectionAndLegacyReplay(t *testing.T) {
 		t.Fatalf("ledger %+v err=%v", audit, err)
 	}
 }
+
+func TestMainSessionPageCorrectionRestoresHourAndSurvivesReplay(t *testing.T) {
+	for _, age := range []time.Duration{time.Hour, 9 * 24 * time.Hour} {
+		t.Run(age.String(), func(t *testing.T) {
+			svc, db, clients := reportingFixture(t)
+			svc.now = func() time.Time { return time.UnixMilli(accountTokensNow).Add(age) }
+			accounts := tokenBatch(1, "a")
+			f := &accounts.AccountUsage[1].Facts[0]
+			f.SessionID = "session"
+			f.InputTokens = 1748853937
+			f.CachedTokens = 1745694976
+			f.ReasoningTokens = new(int64(121883))
+			// Legacy output is disjoint in v0.21.5, while its wire identity also
+			// preserves the inclusive output of still older clients.
+			f.OutputTokens = 717422 - *f.ReasoningTokens
+			f.TotalTokens = 1749571359
+			f.CodexInclusiveOrdinal = new(int64)
+			f.ID = reportingv1.ContributionID("codex", f.SessionID, f.Contribution(), 0)
+			if _, err := svc.Accept(t.Context(), clients[0], accounts); err != nil {
+				t.Fatal(err)
+			}
+			old := centerfixture.Snapshot()
+			old.CodexUsageVersion = 1
+			old.CollectedAtMS = accountTokensNow
+			first := f.Contribution()
+			later := centerfixture.Contribution(1137825, f.ObservedAtMS+1)
+			old.Contributions = []reportingv1.Contribution{first, later}
+			centerfixture.SendSnapshot(t, svc, clients[0], old)
+			fixed := old
+			fixed.Revision++
+			corrected := first
+			corrected.CodexOwnership = &reportingv1.CodexOwnership{Basis: reportingv1.RolloutPageBasis, Input: f.InputTokens, Cached: f.CachedTokens, Output: f.OutputTokens, Reasoning: *f.ReasoningTokens, Inclusive: true}
+			corrected.InputTokens, corrected.CachedTokens = new(int64(278902)), new(int64(278528))
+			corrected.OutputTokens, corrected.ReasoningTokens, corrected.TotalTokens = new(int64(58)), new(int64(51)), new(int64(279011))
+			fixed.Contributions = []reportingv1.Contribution{centerfixture.Contribution(59205011, f.ObservedAtMS-1), corrected, later}
+			// An independent provider and session already accounts for the rest of the fixed range.
+			other := centerfixture.Snapshot()
+			other.Provider = "dsh"
+			other.SourceKind = "dsh_local"
+			other.SessionID = "other"
+			other.Contributions = []reportingv1.Contribution{centerfixture.Contribution(218408256, f.ObservedAtMS)}
+			other.Contributions[0].ID = reportingv1.ContributionID(other.Provider, other.SessionID, other.Contributions[0], 0)
+			centerfixture.SendSnapshot(t, svc, clients[0], other)
+			old.Revision = fixed.Revision + 1
+			for _, s := range []reportingv1.SessionSnapshot{fixed, fixed, old} {
+				centerfixture.SendSnapshot(t, svc, clients[0], s)
+				_, got := readSession(t, db)
+				if got != 279030103 {
+					t.Fatalf("published %d", got)
+				}
+			}
+			accounts.ID = uuid.New().String()
+			if _, err := svc.Accept(t.Context(), clients[1], accounts); err != nil {
+				t.Fatal(err)
+			}
+			var account reporting_do.AccountTokenFact
+			var audit reporting_do.CodexUsageCorrection
+			if err := db.First(&account, "id=?", f.ID).Error; err != nil || account.TotalTokens != 279011 {
+				t.Fatalf("account tokens %d: %v", account.TotalTokens, err)
+			}
+			if err := db.First(&audit, "id=?", f.ID).Error; err != nil || audit.Effective() != 279011 || audit.OwnedBasis != reportingv1.RolloutPageBasis {
+				t.Fatalf("audit %+v: %v", audit, err)
+			}
+		})
+	}
+}

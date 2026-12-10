@@ -32,14 +32,24 @@ func ProtectUsage(previous, incoming reportingv1.SessionSnapshot, cutoff int64) 
 		return incoming
 	}
 	// Keep the stable ID used by historical account and capacity references. Only
-	// the source-proven inclusive output correction can cross the freeze boundary.
+	// source-proven Codex corrections can cross the freeze boundary.
+	missingPageEvidence := false
 	if previous.Provider == "codex" && incoming.Provider == "codex" && previous.SessionID == incoming.SessionID && !incoming.Deleted && (previous.CodexUsageVersion != 0 || incoming.CodexUsageVersion != 0) {
 		prior := make(map[string]reportingv1.Contribution, len(previous.Contributions))
+		// A page-blind client can send a complete but shorter snapshot. Keep
+		// restored prefix facts when its coverage omits a verified page proof.
+		pageProofs := map[string]bool{}
 		for _, c := range previous.Contributions {
 			prior[c.ID] = c
+			if c.CodexOwnership != nil && c.CodexOwnership.Basis == reportingv1.RolloutPageBasis && inUsageCoverage(c, incoming.HistoryStartAtMS) {
+				pageProofs[c.ID] = true
+			}
 		}
 		incoming.Contributions = slices.Clone(incoming.Contributions)
 		for i, c := range incoming.Contributions {
+			if c.CodexOwnership != nil && c.CodexOwnership.Basis == reportingv1.RolloutPageBasis {
+				delete(pageProofs, c.ID)
+			}
 			old, found := prior[c.ID]
 			if !found {
 				continue
@@ -60,6 +70,7 @@ func ProtectUsage(previous, incoming reportingv1.SessionSnapshot, cutoff int64) 
 				prior[c.ID] = c
 			}
 		}
+		missingPageEvidence = len(pageProofs) > 0
 		previous.Contributions = slices.Clone(previous.Contributions)
 		for i, c := range previous.Contributions {
 			previous.Contributions[i] = prior[c.ID]
@@ -82,7 +93,7 @@ func ProtectUsage(previous, incoming reportingv1.SessionSnapshot, cutoff int64) 
 			if inUsageCoverage(fact, start) && !contains[fact.ID] {
 				allowBackfill = false
 			}
-		} else if !incoming.Deleted && !authoritativeRevision(incoming) &&
+		} else if !incoming.Deleted && (!authoritativeRevision(incoming) || missingPageEvidence) &&
 			inUsageCoverage(fact, start) && !contains[fact.ID] {
 			keepRecent = true
 		}

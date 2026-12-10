@@ -191,4 +191,6 @@ DSH Mac 桌面版默认从 `~/.dsh/sessions` 导入官方 V3/V4 JSONL 和 Zstd �
 
 目前已核对的官方 CLI 没有账号实际消耗流水；`account/usage/read` 的 `estimatedUsageCreditsMicros` 是估算，不能替代实际扣费。今日、近 7 天、近 30 天实际消耗显示未知，余额下降不推定为消耗。完整口径见[配额设计](docs/design/details/quota/README.md)，本机验收见[Credits 验收](docs/test/paid-credits.md)。
 
+同一 Codex 会话分成多个 rollout 后，分页用量的只读预演与修订对账见[同会话分页用量修订](docs/test/codex-rollout-pages.md)。
+
 客户端替换、中心部署及 tag / Release / 更新源的完整步骤见[Credits 上线流程](docs/test/credits-rollout.md)。
