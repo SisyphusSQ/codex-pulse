@@ -1101,3 +1101,8 @@
 "OpenCodePartialUnpriced" = "Partial collection · OpenCode 2 usage is unpriced.";
 "DashboardAllClientSubtitle" = "View recorded tokens, priced usage, and available quotas across clients";
 "OpenCodeUnpricedLabel" = "Unpriced";
+"任务用量" = "Task usage";
+"自身 Token" = "Own tokens";
+"后代 Token" = "Descendant tokens";
+"任务合计" = "Task total";
+"直接子代理" = "Direct subagents";

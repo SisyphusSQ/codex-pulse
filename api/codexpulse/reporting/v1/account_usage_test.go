@@ -104,3 +104,20 @@ func TestAccountUsageAGYMultiWindowAndNullableReasoning(t *testing.T) {
 		t.Fatal("non-minute aligned window accepted")
 	}
 }
+
+func TestStableCodexIdentityRequiresExactOriginalCountersAndOrdinal(t *testing.T) {
+	old := AccountTokenFact{SessionID: "session", Ordinal: 1, ObservedAtMS: 10, InputTokens: 7, OutputTokens: 4, ReasoningTokens: new(int64(2)), TotalTokens: 13}
+	old.ID = ContributionID("codex", old.SessionID, old.Contribution(), 1)
+	fixed := old
+	fixed.CodexInclusiveOrdinal = new(int64(1))
+	fixed.OutputTokens -= 2
+	fixed.TotalTokens -= 2
+	if !ValidCodexCorrection("codex", old.SessionID, fixed.Contribution()) {
+		t.Fatal("source correction lost identity")
+	}
+	for _, bad := range []AccountTokenFact{old, func() AccountTokenFact { f := fixed; f.CodexInclusiveOrdinal = new(int64); return f }(), func() AccountTokenFact { f := fixed; f.OutputTokens++; return f }()} {
+		if ValidCodexCorrection("codex", bad.SessionID, bad.Contribution()) {
+			t.Fatal("invalid correction accepted")
+		}
+	}
+}

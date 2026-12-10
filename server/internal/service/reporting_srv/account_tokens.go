@@ -22,6 +22,8 @@ func (s *Reporting) acceptAccountTokens(ctx context.Context, p access_dto.Princi
 	if err != nil {
 		return err
 	}
+	possibleOld := map[string]bool{}
+	corrections := map[string]reporting_do.CodexUsageCorrection{}
 	periods := map[string]reporting_do.AccountTokenPeriod{}
 	for _, u := range batch.AccountUsage {
 		// 允许离线旧周期补传以保持原队列幂等，但查询永远只读当前窗口。
@@ -34,6 +36,13 @@ func (s *Reporting) acceptAccountTokens(ctx context.Context, p access_dto.Princi
 		}
 		accountKey := *account
 		for _, f := range u.Facts {
+			if u.Provider == "codex" && f.ReasoningTokens != nil && *f.ReasoningTokens > 0 {
+				possibleOld[f.ID] = true
+			}
+			if f.CodexInclusiveOrdinal != nil {
+				c := codexCorrection(u.Provider, f.SessionID, f.Contribution())
+				corrections[f.ID] = c
+			}
 			row := reporting_do.AccountTokenFact{ID: f.ID, AccountKey: accountKey, Provider: u.Provider, ObservedAtMS: f.ObservedAtMS, TotalTokens: f.TotalTokens}
 			if previous, ok := rows[row.ID]; ok && previous != row {
 				return utils.ErrConflict
@@ -64,6 +73,13 @@ func (s *Reporting) acceptAccountTokens(ctx context.Context, p access_dto.Princi
 		ids = append(ids, id)
 	}
 	slices.SortFunc(ids, strings.Compare)
+	changes := make([]reporting_do.CodexUsageCorrection, 0, len(corrections))
+	for _, c := range corrections {
+		changes = append(changes, c)
+	}
+	if err := s.repository.ApplyCodexCorrections(ctx, changes); err != nil {
+		return err
+	}
 	facts := make([]reporting_do.AccountTokenFact, len(ids))
 	sources := make([]reporting_do.AccountTokenSource, len(ids))
 	for i, id := range ids {
@@ -74,8 +90,38 @@ func (s *Reporting) acceptAccountTokens(ctx context.Context, p access_dto.Princi
 	if err != nil {
 		return err
 	}
-	if !slices.Equal(previous, facts) {
+	if len(previous) != len(facts) {
 		return utils.ErrConflict
 	}
+	// Read the ledger after locking the account rows so that concurrent first arrivals
+	// cannot insert the retired total between publication and the account write.
+	known, err := s.repository.LockCodexCorrections(ctx, slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return !possibleOld[id] }))
+	if err != nil {
+		return err
+	}
+	var repair []string
+	for i, f := range facts {
+		old := previous[i]
+		if c, ok := known[f.ID]; ok {
+			if f.Provider != "codex" || f.ObservedAtMS != c.ObservedAtMS || (f.TotalTokens != c.OldTotal && f.TotalTokens != c.NewTotal) {
+				return utils.ErrConflict
+			}
+			f.TotalTokens = c.NewTotal
+			if old.TotalTokens == c.OldTotal {
+				repair = append(repair, old.ID)
+				old.TotalTokens = c.NewTotal
+			}
+		}
+		if old != f {
+			return utils.ErrConflict
+		}
+	}
+	if err := s.repository.CorrectAccountTotals(ctx, repair); err != nil {
+		return err
+	}
 	return s.repository.SaveAccountTokenSources(ctx, sources)
+}
+
+func codexCorrection(provider, session string, c reportingv1.Contribution) reporting_do.CodexUsageCorrection {
+	return reporting_do.CodexUsageCorrection{ID: c.ID, SessionKey: reportingv1.Key(provider, session), ObservedAtMS: *c.ObservedAtMS, OldTotal: *c.TotalTokens + *c.ReasoningTokens, NewTotal: *c.TotalTokens}
 }

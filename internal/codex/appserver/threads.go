@@ -21,16 +21,19 @@ type RPC interface {
 }
 
 type ThreadListerOptions struct {
-	PageSize int
+	PageSize        int
+	DiscoverSpawned bool
 }
 
 type ThreadLister struct {
-	rpc      RPC
-	pageSize int
+	rpc             RPC
+	pageSize        int
+	discoverSpawned bool
 }
 
 type ThreadMetadata struct {
 	SessionID   string  `json:"session_id"`
+	ParentID    string  `json:"parent_id,omitempty"`
 	Name        *string `json:"name,omitempty"`
 	CWD         string  `json:"cwd"`
 	CreatedAtMS int64   `json:"created_at_ms"`
@@ -50,11 +53,12 @@ type ThreadList struct {
 }
 
 type threadListParams struct {
-	Cursor         string `json:"cursor,omitempty"`
-	Limit          int    `json:"limit"`
-	SortKey        string `json:"sortKey"`
-	UseStateDBOnly bool   `json:"useStateDbOnly"`
-	Archived       bool   `json:"archived"`
+	Cursor           string `json:"cursor,omitempty"`
+	Limit            int    `json:"limit"`
+	SortKey          string `json:"sortKey"`
+	UseStateDBOnly   bool   `json:"useStateDbOnly"`
+	AncestorThreadID string `json:"ancestorThreadId,omitempty"`
+	Archived         bool   `json:"archived"`
 }
 
 type threadListResult struct {
@@ -63,6 +67,7 @@ type threadListResult struct {
 }
 
 type threadRecord struct {
+	ParentID  string  `json:"parentThreadId"`
 	ID        string  `json:"id"`
 	Name      *string `json:"name"`
 	Preview   string  `json:"preview"`
@@ -78,7 +83,7 @@ func NewThreadLister(rpc RPC, options ThreadListerOptions) *ThreadLister {
 	if pageSize <= 0 {
 		pageSize = defaultThreadPageSize
 	}
-	return &ThreadLister{rpc: rpc, pageSize: pageSize}
+	return &ThreadLister{rpc: rpc, pageSize: pageSize, discoverSpawned: options.DiscoverSpawned}
 }
 
 func (lister *ThreadLister) List(ctx context.Context, confirmedHome string) (ThreadList, error) {
@@ -93,14 +98,55 @@ func (lister *ThreadLister) List(ctx context.Context, confirmedHome string) (Thr
 	var output ThreadList
 	threadIndexes := make(map[string]int)
 	for _, archived := range []bool{false, true} {
-		if err := lister.list(ctx, canonicalHome, archived, &output, threadIndexes); err != nil {
+		if err := lister.list(ctx, canonicalHome, archived, "", &output, threadIndexes); err != nil {
 			return ThreadList{}, err
+		}
+	}
+	if lister.discoverSpawned {
+		found, err := listSpawned(ctx, canonicalHome, &output, threadIndexes)
+		if err != nil {
+			return ThreadList{}, err
+		}
+		if !found {
+			roots := append([]ThreadMetadata(nil), output.Threads...)
+			for _, root := range roots {
+				for _, archived := range []bool{false, true} {
+					if err := lister.list(ctx, canonicalHome, archived, root.SessionID, &output, threadIndexes); err != nil {
+						return ThreadList{}, err
+					}
+				}
+			}
+		}
+	}
+	if lister.discoverSpawned {
+		visited := map[string]bool{}
+		for _, t := range output.Threads {
+			var path []string
+			for id := t.SessionID; id != ""; {
+				if done, ok := visited[id]; ok {
+					if !done {
+						return ThreadList{}, errors.New("cyclic Codex spawn relation")
+					}
+					break
+				}
+				index, ok := threadIndexes[id]
+				if !ok {
+					output.Diagnostics = append(output.Diagnostics, MetadataDiagnostic{Code: "spawn_parent_unresolved", ThreadOrdinal: threadIndexes[t.SessionID]})
+					break
+				}
+				visited[id] = false
+				path = append(path, id)
+				id = output.Threads[index].ParentID
+			}
+			for _, id := range path {
+				visited[id] = true
+			}
 		}
 	}
 	return output, nil
 }
 
-func (lister *ThreadLister) list(ctx context.Context, canonicalHome string, archived bool, output *ThreadList, threadIndexes map[string]int) error {
+func (lister *ThreadLister) list(ctx context.Context, canonicalHome string, archived bool, ancestor string, output *ThreadList, threadIndexes map[string]int) error {
 	cursor := ""
 	seenCursors := make(map[string]struct{})
 	for {
@@ -109,31 +155,19 @@ func (lister *ThreadLister) list(ctx context.Context, canonicalHome string, arch
 		}
 		var response threadListResult
 		err := lister.rpc.Call(ctx, "thread/list", threadListParams{
-			Cursor: cursor, Limit: lister.pageSize, SortKey: "recency_at", UseStateDBOnly: true, Archived: archived,
+			Cursor: cursor, Limit: lister.pageSize, SortKey: "recency_at", UseStateDBOnly: true, Archived: archived, AncestorThreadID: ancestor,
 		}, &response)
 		if err != nil {
 			return fmt.Errorf("list App Server threads (archived=%t): %w", archived, err)
 		}
 		for _, thread := range response.Data {
-			ordinal := len(output.Threads)
-			index, seen := threadIndexes[thread.ID]
-			if seen {
-				ordinal = index
+			if ancestor != "" && thread.ParentID == "" {
+				return errors.New("App Server did not return a descendant")
 			}
-			metadata, diagnostics, ok := normalizeThread(thread, canonicalHome, ordinal)
-			output.Diagnostics = append(output.Diagnostics, diagnostics...)
-			if !ok {
-				continue
-			}
-			// 归档发生在两次分页之间时，同一会话可同时出现，后读到的可用路径优先。
-			if seen {
-				if metadata.RolloutPath != nil {
-					output.Threads[index] = metadata
-				}
-				continue
-			}
-			threadIndexes[thread.ID] = ordinal
-			output.Threads = append(output.Threads, metadata)
+			if ancestor == "" {
+				thread.ParentID = ""
+			} // Ordinary forks can also have a parent thread.
+			addThread(canonicalHome, thread, output, threadIndexes)
 		}
 		if response.NextCursor == nil || *response.NextCursor == "" {
 			return nil
@@ -169,7 +203,7 @@ func normalizeThread(thread threadRecord, canonicalHome string, ordinal int) (Th
 		return ThreadMetadata{}, []MetadataDiagnostic{{Code: "invalid_thread_metadata", ThreadOrdinal: ordinal}}, false
 	}
 	metadata := ThreadMetadata{
-		SessionID:   thread.ID,
+		SessionID: thread.ID, ParentID: thread.ParentID,
 		CWD:         thread.CWD,
 		CreatedAtMS: thread.CreatedAt * 1000,
 		UpdatedAtMS: thread.UpdatedAt * 1000,
@@ -244,4 +278,30 @@ func validatedRolloutPath(canonicalHome, candidate string) (string, string) {
 		return "", "rollout_path_outside_home"
 	}
 	return canonicalCandidate, ""
+}
+
+func addThread(canonicalHome string, thread threadRecord, output *ThreadList, threadIndexes map[string]int) {
+	ordinal := len(output.Threads)
+	index, seen := threadIndexes[thread.ID]
+	if seen {
+		ordinal = index
+	}
+	metadata, diagnostics, ok := normalizeThread(thread, canonicalHome, ordinal)
+	output.Diagnostics = append(output.Diagnostics, diagnostics...)
+	if !ok {
+		return
+	}
+	// 归档发生在两次分页之间时，同一会话可同时出现，后读到的可用路径优先。
+	if seen {
+		if metadata.ParentID != "" {
+			output.Threads[index].ParentID = metadata.ParentID
+		}
+		if metadata.RolloutPath != nil {
+			metadata.ParentID = output.Threads[index].ParentID
+			output.Threads[index] = metadata
+		}
+		return
+	}
+	threadIndexes[thread.ID] = ordinal
+	output.Threads = append(output.Threads, metadata)
 }

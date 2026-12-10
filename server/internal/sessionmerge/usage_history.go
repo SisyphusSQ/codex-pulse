@@ -25,8 +25,41 @@ func ProtectUsage(previous, incoming reportingv1.SessionSnapshot, cutoff int64) 
 		previous.Revision = incoming.Revision
 		return previous
 	}
+	if previous.Provider == "codex" && incoming.Provider == "codex" && previous.SessionID == incoming.SessionID && previous.ParentSessionKey != "" && incoming.ParentSessionKey == "" && incoming.CodexUsageVersion == 0 {
+		incoming.ParentSessionKey, incoming.SessionRole = previous.ParentSessionKey, previous.SessionRole
+	}
 	if len(previous.Contributions) == 0 {
 		return incoming
+	}
+	// Keep the stable ID used by historical account and capacity references. Only
+	// the source-proven inclusive output correction can cross the freeze boundary.
+	if previous.Provider == "codex" && incoming.Provider == "codex" && previous.SessionID == incoming.SessionID && !incoming.Deleted && (previous.CodexUsageVersion != 0 || incoming.CodexUsageVersion != 0) {
+		prior := make(map[string]reportingv1.Contribution, len(previous.Contributions))
+		for _, c := range previous.Contributions {
+			prior[c.ID] = c
+		}
+		incoming.Contributions = slices.Clone(incoming.Contributions)
+		for i, c := range incoming.Contributions {
+			old, found := prior[c.ID]
+			if !found {
+				continue
+			}
+			if old.CodexInclusiveOrdinal != nil && c.CodexInclusiveOrdinal == nil {
+				incoming.Contributions[i] = old
+				incoming.CodexUsageVersion = 1
+				prior[c.ID] = old
+			} else if correctsCodex(incoming.SessionID, old, c) {
+				if beforeUsageCutoff(old, cutoff) && old.Rates != nil && old.CostStatus == "known" {
+					c.Model, c.Rates, c.CostStatus, c.PricingMode, c.PricingVersion = old.Model, old.Rates, old.CostStatus, old.PricingMode, old.PricingVersion
+					c.CostMicroUSD = nil
+				}
+				prior[c.ID] = c
+			}
+		}
+		previous.Contributions = slices.Clone(previous.Contributions)
+		for i, c := range previous.Contributions {
+			previous.Contributions[i] = prior[c.ID]
+		}
 	}
 	start := incoming.HistoryStartAtMS
 	contains := make(map[string]bool, len(incoming.Contributions))
@@ -92,6 +125,9 @@ func ProtectUsage(previous, incoming reportingv1.SessionSnapshot, cutoff int64) 
 		// 合成明细不能再沿用原快照声明的生命周期分母。
 		incoming.CacheUsage, incoming.Throughput = nil, nil
 	}
+	if slices.ContainsFunc(facts, func(c reportingv1.Contribution) bool { return c.CodexInclusiveOrdinal != nil }) {
+		incoming.CodexUsageVersion = 1
+	}
 	incoming.Contributions = facts
 	incoming.HistoryStartAtMS = min(previous.HistoryStartAtMS, start)
 	return incoming
@@ -114,4 +150,8 @@ func beforeUsageCutoff(fact reportingv1.Contribution, cutoff int64) bool {
 
 func inUsageCoverage(fact reportingv1.Contribution, start int64) bool {
 	return fact.ObservedAtMS == nil || *fact.ObservedAtMS >= start
+}
+
+func correctsCodex(session string, old, corrected reportingv1.Contribution) bool {
+	return old.CodexInclusiveOrdinal == nil && corrected.CodexInclusiveOrdinal != nil && old.ID == corrected.ID && reportingv1.ValidCodexCorrection("codex", session, corrected) && reportingv1.ContributionID("codex", session, old, *corrected.CodexInclusiveOrdinal) == corrected.ID
 }

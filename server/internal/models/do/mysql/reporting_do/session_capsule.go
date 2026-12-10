@@ -11,6 +11,8 @@ type SessionCapsule struct {
 	FactsDigest string
 	Throughput  *string
 	CacheUsage  *string
+	HasLineage  bool   `gorm:"-"`
+	ParentKey   string `gorm:"-"`
 	SessionRole *string
 }
 

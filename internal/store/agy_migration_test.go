@@ -82,7 +82,7 @@ func TestAGYMigrationV39ToV40PreservesExistingFactsAndChecksums(t *testing.T) {
 	if err != nil {
 		t.Fatalf("v39->v40 run() error = %v", err)
 	}
-	if report.FromVersion != 39 || report.TargetVersion != applicationSchemaVersion || !equalInts(report.AppliedVersions, []int{40, 41, 42, 43, 44}) {
+	if report.FromVersion != 39 || report.TargetVersion != applicationSchemaVersion || !equalInts(report.AppliedVersions, []int{40, 41, 42, 43, 44, 45}) {
 		t.Fatalf("report = %#v, want v39->v%d applying [40 41 42 43 44]", report, applicationSchemaVersion)
 	}
 	assertMigrationVersionAndHistory(t, database, applicationSchemaVersion, applicationSchemaVersion)

@@ -58,7 +58,7 @@ func applySessionLifecycleView(
 	limit int,
 	result *statistics_vo.ThroughputTurnsView,
 ) {
-	if item.Provider == "agy" {
+	if item.Provider == "agy" || item.Provider == "codex" {
 		item.SessionRole = sessionRolePointer(chosen.SessionRole)
 	}
 	item.CacheHitRate = cacheHitRateView(chosen, owner, item.Provider, nil)

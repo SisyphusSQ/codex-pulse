@@ -221,7 +221,7 @@ func (s *Reporting) Sync(ctx context.Context, p access_dto.Principal) (reporting
 	if client.RevokedAtMS != nil {
 		return reporting_vo.SyncView{}, utils.ErrUnauthorized
 	}
-	return reporting_vo.SyncView{OpenCodeSummary: true, ProtocolVersion: reportingv1.Version, LastReceivedAtMS: client.LastReceivedAtMS, Batches: batches, PaidCredits: true, MultiProviderAccountUsage: true, AccountUsageWindowsV2: true, CapacityEvidence: true}, nil
+	return reporting_vo.SyncView{CodexSpawnUsage: true, OpenCodeSummary: true, ProtocolVersion: reportingv1.Version, LastReceivedAtMS: client.LastReceivedAtMS, Batches: batches, PaidCredits: true, MultiProviderAccountUsage: true, AccountUsageWindowsV2: true, CapacityEvidence: true}, nil
 }
 func (s *Reporting) acceptSession(ctx context.Context, p access_dto.Principal, snapshot reportingv1.SessionSnapshot) error {
 	sessionKey := reportingv1.Key(snapshot.Provider, snapshot.SessionID)
@@ -365,6 +365,18 @@ func (s *Reporting) applySessionCommit(ctx context.Context, commit sessionCommit
 	}
 	if commit.plan.FlagsOnly {
 		return s.repository.SaveSessionFlags(ctx, commit.plan.Session)
+	}
+	var corrections []reporting_do.CodexUsageCorrection
+	for _, c := range commit.plan.Snapshot.Contributions {
+		if c.CodexInclusiveOrdinal != nil {
+			if !reportingv1.ValidCodexCorrection(commit.plan.Snapshot.Provider, commit.plan.Snapshot.SessionID, c) {
+				return utils.ErrBadParamInput
+			}
+			corrections = append(corrections, codexCorrection("codex", commit.plan.Snapshot.SessionID, c))
+		}
+	}
+	if err := s.repository.ApplyCodexCorrections(ctx, corrections); err != nil {
+		return err
 	}
 	if err := s.repository.SaveCapsule(ctx, commit.plan.Capsule); err != nil {
 		return err

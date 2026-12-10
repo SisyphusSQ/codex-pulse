@@ -30,6 +30,9 @@ func (r *Statistics) sessionFilter(q statistics_dto.StatisticsQuery, db *gorm.DB
 	if q.Provider != "" {
 		db = db.Where("s.provider = ?", q.Provider)
 	}
+	if q.MatchedSessionKeys != nil {
+		db = db.Where("s.id IN ?", q.MatchedSessionKeys)
+	}
 	if q.SessionKey != "" {
 		db = db.Where("s.id = ?", q.SessionKey)
 	}
@@ -192,4 +195,23 @@ func (r *Statistics) StreamUntimed(ctx context.Context, q statistics_dto.Statist
 		}
 	}
 	return rows.Err()
+}
+
+func (r *Statistics) SpawnBranches(ctx context.Context, root, client string) ([]statistics_dto.SpawnBranch, error) {
+	kind := "canonical"
+	if client != "" {
+		kind = "source"
+	}
+	var branches []statistics_dto.SpawnBranch
+	edges := "pulse_codex_spawn_edges"
+	if client != "" {
+		edges = "(SELECT e.* FROM pulse_codex_spawn_edges e JOIN pulse_machine_usage_sources m ON m.source_id=e.owner_key AND m.client_id=e.client_id) "
+	}
+	err := r.engine.DB(ctx).Raw(`WITH RECURSIVE tree(branch_key,child_key) AS (
+ SELECT child_key,child_key FROM `+edges+` e WHERE kind=? AND client_id=? AND parent_key=? AND child_key<>?
+ UNION
+ SELECT b.branch_key,e.child_key FROM tree b JOIN `+edges+` e ON e.parent_key=b.child_key
+ WHERE e.kind=? AND e.client_id=? AND e.child_key<>?)
+ SELECT branch_key,child_key FROM tree ORDER BY branch_key,child_key`, kind, client, root, root, kind, client, root).Scan(&branches).Error
+	return branches, err
 }

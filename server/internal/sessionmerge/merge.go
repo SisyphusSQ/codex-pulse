@@ -62,6 +62,14 @@ func enrichable(a, b reportingv1.SessionSnapshot) bool {
 			*previous.Model != "" && *c.Model != "" && *previous.Model != *c.Model {
 			return false
 		}
+		if a.Provider == "codex" && b.Provider == "codex" {
+			// A corrected copy must have the exact pre-upgrade identity. Compare price evidence on the same breakdown.
+			if correctsCodex(a.SessionID, previous, c) {
+				previous.OutputTokens, previous.TotalTokens, previous.CodexInclusiveOrdinal = c.OutputTokens, c.TotalTokens, c.CodexInclusiveOrdinal
+			} else if correctsCodex(a.SessionID, c, previous) {
+				c.OutputTokens, c.TotalTokens, c.CodexInclusiveOrdinal = previous.OutputTokens, previous.TotalTokens, previous.CodexInclusiveOrdinal
+			}
+		}
 		if previous.CostStatus == "known" && c.CostStatus == "known" && !samePricedContribution(previous, c) {
 			return false
 		}
@@ -208,7 +216,7 @@ func DecideSnapshot(sources []reporting_dto.SourceSnapshot, previous *reporting_
 			continue
 		}
 		if more && less && enrichable(current, incoming) && !correctionFence {
-			if pricingEvidence(incoming) > pricingEvidence(current) || (!hasPrevious && incoming.Complete && !current.Complete) {
+			if incoming.Complete && incoming.CodexUsageVersion > current.CodexUsageVersion || pricingEvidence(incoming) > pricingEvidence(current) || (!hasPrevious && incoming.Complete && !current.Complete) {
 				selected = c
 			}
 		}

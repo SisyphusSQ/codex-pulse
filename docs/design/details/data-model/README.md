@@ -468,3 +468,9 @@ v40（`agy-local-facts`）在保留 v1–v39 全部历史 migration checksum 与
 ### AGY 当前模型额度事实（v43，TOO-769）
 
 `agy_capacity_catalogs` 追加保存账号摘要、采集时刻、套餐和脱敏模型 JSON，每个账号最多256个目录快照。模型仅含 canonical ID、名称以及自身额度百分点/reset，不含原始LS响应、邮箱、路径或凭据；目录来自夹读确认的当前 `clientModelConfigs`。该表不保存预测结果，不改变既有配额快照或节奏表。中心schema v13的 `pulse_capacity_evidence.models_json` 对应当前模型与有界观测，训练仍依赖完整消费集合校验。
+
+## Codex 多层子代理与用量归属
+
+本地 v45 在 `light_sessions` 保存直接父 ID，在 `light_token_timed` 记录来源证实的输出含推理标记。普通和归档会话共用轻量索引。已确认 Home 的派生关系表支持一次读取所有层级；缺少相应结构时按根会话分页查后代。每个真实会话的自身增量独立落库，父子结构仅用于解释任务和下钻。采集按文件身份、解析器版本和子会话创建时间判断复用、追加及重建。子会话出生前的累计计数只建立起点，计数重置沿用已有 epoch 语义。读不到的后代使包含它的子树合计显示未知。
+
+Core 会话详情可选返回 `tree_usage`。本地展示生命周期值，中心展示当前筛选范围。中心 v14 发布来源及全局关系，在两种查询范围内分别通过入选来源去重；项目、模型和个人的基础用量只累加自身贡献。[上报契约](../../../../api/codexpulse/reporting/v1/README.md#codex-子代理与定向修订) · [回补与对账](../../../test/codex-subagent-backfill.md)

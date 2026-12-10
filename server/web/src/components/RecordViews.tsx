@@ -39,13 +39,24 @@ export function SessionTable({ rows,page,loading,zone,onPage,onOpen,compact=fals
  ]} />;
 }
 export function SessionPanel({ id,filter,onClose,backLabel='返回会话列表',projectName }: { id:string;filter:StatsFilter;onClose():void;backLabel?:string;projectName?:string }){
+ const [path,setPath]=useState<string[]>([]);
+ const selected=path.at(-1)??id;
  const [turnLimit,setTurnLimit]=useState(20);
  const [activeTab,setActiveTab]=useState('usage');
- const query=useQuery({queryKey:['sessions','detail',id,filter,turnLimit],queryFn:({signal})=>getSession(id,filter,signal,turnLimit)});
+ const query=useQuery({queryKey:['sessions','detail',selected,filter,turnLimit],queryFn:({signal})=>getSession(selected,filter,signal,turnLimit)});
  const data=query.data;
  const role=sessionRoleTag(data?.session.session_role);
- return <div className="record-detail-view"><header className="record-detail-header"><Button className="record-back" aria-label={backLabel} icon={<ArrowLeftOutlined />} onClick={onClose}>{backLabel}</Button><Typography.Text type="secondary">{projectName?`${projectName} → 会话详情`:'会话详情'}</Typography.Text></header><div className="record-detail-body">{query.isPending?<LoadingState />:query.error&&!data?<ErrorState error={query.error} retry={()=>void query.refetch()} />:data&&<>
+ return <div className="record-detail-view"><header className="record-detail-header"><Button className="record-back" aria-label={path.length ? '返回父会话' : backLabel} icon={<ArrowLeftOutlined />} onClick={path.length?()=>setPath(path.slice(0,-1)):onClose}>{path.length?'返回父会话':backLabel}</Button><Typography.Text type="secondary">{projectName?`${projectName} → 会话详情`:'会话详情'}</Typography.Text></header><div className="record-detail-body">{query.isPending?<LoadingState />:query.error&&!data?<ErrorState error={query.error} retry={()=>void query.refetch()} />:data&&<>
   <div className="record-title"><Typography.Title level={4}>{data.session.title||'未命名会话'}</Typography.Title><Tag color={providerTagColor(data.session.provider)}>{providerLabel(data.session.provider)}</Tag>{role&&<Tag color={role.color}>{role.label}</Tag>}{data.session.conflict&&<Tag color="red" title="统计采用服务端已接受事实">来源冲突</Tag>}</div>
+  {data.tree_usage && <section aria-label="任务用量">
+    <Descriptions size="small" items={[
+      {key:'own',label:'自身 Token',children:tokens(data.tree_usage.own_tokens)},
+      {key:'descendants',label:'后代 Token',children:tokens(data.tree_usage.descendant_tokens)},
+      {key:'tree',label:'任务合计',children:tokens(data.tree_usage.tree_tokens)},
+    ]}/>
+    <details><summary>直接子代理（{data.tree_usage.children.length}）</summary>
+      {data.tree_usage.children.map(child=><div key={child.session_key}><Button type="link" onClick={()=>{setTurnLimit(20);setPath([...path,child.session_key]);}}>{child.session_key.slice(0,12)} · {tokens(child.tree_tokens)} Token</Button></div>)}
+    </details></section>}
   <Descriptions size="small" column={{xs:1,sm:2}} items={[
    {key:'session',label:'原始 Session ID',children:<span className="record-id">{data.session.session_id??'未关联会话'}</span>,span:2},
    {key:'machines',label:'采集机器',children:sourceNames(data.session.sources),span:2},

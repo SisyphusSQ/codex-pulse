@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/quick"
+	"time"
 )
 
 func TestTokenScannerAttributesTimedDeltasToSafeCurrentModel(t *testing.T) {
@@ -538,4 +540,35 @@ func TestTokenScannerShrinksPendingBufferAfterOversizedLine(t *testing.T) {
 		t.Fatalf("unexpected scan result = %+v", result)
 	}
 	assertTotals(t, result.State.Aggregates, TokenTotals{Input: 15, CachedInput: 3, Output: 5, Reasoning: 2})
+}
+
+func TestSpawnedUsageOwnsOnlyPostBirthIncrements(t *testing.T) {
+	birth := time.Date(2026, 7, 19, 1, 0, 0, 0, time.UTC)
+	check := func(input, output, reasoning uint16, resets bool) bool {
+		in, out := int64(input)+1, int64(output)+1
+		r := int64(reasoning) % (out + 1)
+		line := func(at time.Time, i, o, r int64) string {
+			return strings.Replace(tokenLine(at.Format(time.RFC3339Nano), i, 0, o, r), "\"input_tokens\":", "\"total_tokens\":"+strconv.FormatInt(i+o, 10)+",\"input_tokens\":", 1)
+		}
+		baseline := int64(100000)
+		i, o, rs := in, out, r
+		if !resets {
+			i += baseline
+			o += baseline
+			rs += baseline
+		}
+		// An inherited counter is observed one millisecond before birth. An identical
+		// post-birth snapshot is replayed once; neither contributes additional usage.
+		record := line(birth, i, o, rs)
+		content := line(birth.Add(-time.Millisecond), baseline, baseline, baseline) + "\n" + record + "\n" + record + "\n"
+		result, err := NewTokenScanner(TokenScannerOptions{SpawnedAtMS: birth.UnixMilli()}).Scan(t.Context(), strings.NewReader(content), ScanState{})
+		if err != nil || len(result.TokenDeltas) != 1 {
+			return false
+		}
+		d := result.TokenDeltas[0]
+		return d.Tokens.Input == in && d.Tokens.Output == out-r && d.Tokens.Reasoning == r && d.InclusiveReasoning == (r > 0)
+	}
+	if err := quick.Check(check, nil); err != nil {
+		t.Fatal(err)
+	}
 }

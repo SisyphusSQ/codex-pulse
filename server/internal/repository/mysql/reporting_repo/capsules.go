@@ -22,10 +22,27 @@ func (r *Reporting) RetiredObservationsByIDs(ctx context.Context, ids []string) 
 	return out, nil
 }
 func (r *Reporting) SaveCapsule(ctx context.Context, row reporting_do.SessionCapsule) error {
-	return r.engine.DB(ctx).Save(&row).Error
+	db := r.engine.DB(ctx)
+	if err := db.Save(&row).Error; err != nil {
+		return err
+	}
+	if row.ParentKey == "" && row.HasLineage || row.Deleted {
+		return db.Where("kind=? AND owner_key=?", row.Kind, row.ID).Delete(&reporting_do.CodexSpawnEdge{}).Error
+	}
+	if row.ParentKey == "" {
+		return nil
+	}
+	edge := reporting_do.CodexSpawnEdge{Kind: row.Kind, OwnerKey: row.ID, ClientID: row.ClientID, ParentKey: row.ParentKey, ChildKey: row.SessionKey}
+	return db.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "kind"}, {Name: "owner_key"}}, DoUpdates: clause.AssignmentColumns([]string{"parent_key", "child_key"})}).Create(&edge).Error
 }
 func (r *Reporting) WarmCapsule(ctx context.Context, row reporting_do.SessionCapsule) error {
-	return r.engine.DB(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&row).Error
+	db := r.engine.DB(ctx)
+	result := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&row)
+	if result.Error != nil || result.RowsAffected == 0 || row.ParentKey == "" {
+		return result.Error
+	}
+	edge := reporting_do.CodexSpawnEdge{Kind: row.Kind, OwnerKey: row.ID, ClientID: row.ClientID, ParentKey: row.ParentKey, ChildKey: row.SessionKey}
+	return db.Clauses(clause.OnConflict{DoNothing: true}).Create(&edge).Error
 }
 func (r *Reporting) MissingSourceCapsule(ctx context.Context) (row reporting_do.SessionSource, err error) {
 	defer func() {

@@ -3,6 +3,8 @@ package statistics_dto
 import "time"
 
 // StatisticsQuery 是规范化后的 UTC/IANA 范围与服务端筛选，不承载凭证。
+type SpawnBranch struct{ BranchKey, ChildKey string }
+
 type StatisticsQuery struct {
 	// MatchedSessionKeys 只由 service 的字面搜索结果设置；nil 保留原会话子查询。
 	MatchedSessionKeys []string

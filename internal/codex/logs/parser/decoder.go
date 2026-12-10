@@ -619,9 +619,14 @@ func tokenCounters(value *tokenUsagePayload) TokenCounters {
 	if value == nil {
 		return TokenCounters{}
 	}
+	output := value.OutputTokens
+	if value.TotalTokens != nil && value.InputTokens != nil && output != nil && value.ReasoningOutputTokens != nil &&
+		*value.TotalTokens >= *value.InputTokens && *value.TotalTokens-*value.InputTokens == *output && *value.ReasoningOutputTokens <= *output {
+		output = new(*output - *value.ReasoningOutputTokens)
+	}
 	return TokenCounters{
 		InputTokens: cloneInt64(value.InputTokens), CachedInputTokens: cloneInt64(value.CachedInputTokens),
-		OutputTokens: cloneInt64(value.OutputTokens), ReasoningTokens: cloneInt64(value.ReasoningOutputTokens),
+		OutputTokens: cloneInt64(output), ReasoningTokens: cloneInt64(value.ReasoningOutputTokens),
 	}
 }
 

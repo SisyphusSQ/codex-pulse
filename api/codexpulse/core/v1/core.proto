@@ -614,7 +614,21 @@ message SessionTurnItem {
   ThroughputStats throughput = 11;
 }
 
+message SessionBranchUsage {
+  string session_id = 1;
+  optional int64 own_tokens = 2;
+  optional int64 tree_tokens = 3;
+}
+
+message SessionTreeUsage {
+  optional int64 own_tokens = 1;
+  optional int64 descendant_tokens = 2;
+  optional int64 tree_tokens = 3;
+  repeated SessionBranchUsage children = 4;
+}
+
 message SessionDetailResponse {
+  SessionTreeUsage tree_usage = 17;
   ResponseMeta meta = 1;
   optional string pricing_source = 2;
   optional string currency = 3;

@@ -14,6 +14,7 @@ import (
 
 	reportingv1 "github.com/SisyphusSQ/codex-pulse/api/codexpulse/reporting/v1"
 	reporting_do "github.com/SisyphusSQ/codex-pulse/server/internal/models/do/mysql/reporting_do"
+	centerfixture "github.com/SisyphusSQ/codex-pulse/server/internal/testsupport/center"
 	"github.com/SisyphusSQ/codex-pulse/server/utils"
 )
 
@@ -184,5 +185,83 @@ func TestAccountTokensSourceFailureAndCancellationRollBack(t *testing.T) {
 			}
 			tokenCounts(t, db, 0, 0, 0, 0)
 		})
+	}
+}
+
+func TestCodexReasoningCorrectionRetainsAccountSourcesOnLegacyReplay(t *testing.T) {
+	s, db, clients := reportingFixture(t)
+	s.now = func() time.Time { return time.UnixMilli(accountTokensNow) }
+	legacy := tokenBatch(1, "a")
+	fact := &legacy.AccountUsage[1].Facts[0]
+	fact.OutputTokens, fact.ReasoningTokens, fact.TotalTokens = 7, new(int64(3)), 20
+	fact.ID = reportingv1.ContributionID("codex", fact.SessionID, fact.Contribution(), 0)
+	accept := func(client int, b reportingv1.Batch) {
+		t.Helper()
+		b.ID = uuid.New().String()
+		if _, err := s.Accept(t.Context(), clients[client], b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	accept(0, legacy)
+	accept(1, legacy)
+	corrected := *fact
+	corrected.OutputTokens, corrected.TotalTokens, corrected.CodexInclusiveOrdinal = 4, 17, new(int64)
+	updated := legacy
+	updated.AccountUsage = slices.Clone(legacy.AccountUsage)
+	updated.AccountUsage[1].Facts = []reportingv1.AccountTokenFact{corrected}
+	accept(1, updated)
+	accept(0, legacy)
+	accept(0, updated)
+	tokenCounts(t, db, 1, 2, 2, 5)
+	var account reporting_do.AccountTokenFact
+	if err := db.First(&account).Error; err != nil || account.ID != corrected.ID || account.TotalTokens != 17 {
+		t.Fatalf("corrected fact: %+v, %v", account, err)
+	}
+	var audit []reporting_do.CodexUsageCorrection
+	if err := db.Find(&audit).Error; err != nil || len(audit) != 1 || audit[0].OldTotal != 20 || audit[0].NewTotal != 17 {
+		t.Fatalf("audit: %+v, %v", audit, err)
+	}
+}
+
+func TestFrozenSessionCorrectionUpdatesExistingAccountAndAcceptsLateCopy(t *testing.T) {
+	s, db, clients := reportingFixture(t)
+	s.now = func() time.Time { return time.UnixMilli(accountTokensNow).Add(9 * 24 * time.Hour) }
+	b := tokenBatch(1, "a")
+	f := &b.AccountUsage[1].Facts[0]
+	f.OutputTokens = 9
+	f.ReasoningTokens = new(int64(4))
+	f.TotalTokens = 23
+	f.ID = reportingv1.ContributionID("codex", f.SessionID, f.Contribution(), 0)
+	if _, err := s.Accept(t.Context(), clients[0], b); err != nil {
+		t.Fatal(err)
+	}
+	snap := centerfixture.Snapshot()
+	snap.SessionID = f.SessionID
+	snap.CollectedAtMS = accountTokensNow
+	snap.Contributions = []reportingv1.Contribution{f.Contribution()}
+	centerfixture.SendSnapshot(t, s, clients[0], snap)
+	old := snap
+	fixed := snap.Contributions[0]
+	fixed.OutputTokens = new(int64(5))
+	fixed.TotalTokens = new(int64(19))
+	fixed.CodexInclusiveOrdinal = new(int64)
+	snap.Contributions = []reportingv1.Contribution{fixed}
+	snap.CodexUsageVersion = 1
+	snap.Revision++
+	centerfixture.SendSnapshot(t, s, clients[0], snap)
+	old.Revision = 3
+	centerfixture.SendSnapshot(t, s, clients[0], old)
+	b.ID = uuid.New().String()
+	if _, err := s.Accept(t.Context(), clients[1], b); err != nil {
+		t.Fatal(err)
+	}
+	_, total := readSession(t, db)
+	var account reporting_do.AccountTokenFact
+	if err := db.First(&account).Error; err != nil || account.TotalTokens != 19 || total != 19 {
+		t.Fatalf("projection %d, account %d: %v", total, account.TotalTokens, err)
+	}
+	var sources int64
+	if err := db.Model(&reporting_do.AccountTokenSource{}).Where("fact_id=?", f.ID).Count(&sources).Error; err != nil || sources != 2 {
+		t.Fatalf("sources=%d: %v", sources, err)
 	}
 }

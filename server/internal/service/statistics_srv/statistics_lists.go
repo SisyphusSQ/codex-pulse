@@ -146,6 +146,10 @@ func (s *Statistics) Session(ctx context.Context, p access_dto.Principal, q stat
 			return err
 		}
 		result.Session = items[0]
+		if m.Provider == "codex" {
+			result.TreeUsage, err = s.sessionTree(ctx, q, result.Session)
+			return err
+		}
 		return nil
 	})
 	return
@@ -331,4 +335,73 @@ func (s *Statistics) Devices(ctx context.Context, p access_dto.Principal) (out [
 		return nil
 	})
 	return
+}
+
+func (s *Statistics) sessionTree(ctx context.Context, q statistics_dto.StatisticsQuery, root statistics_vo.StatisticsSession) (*statistics_vo.SessionTreeUsage, error) {
+	edges, err := s.repository.SpawnBranches(ctx, root.ID, q.ClientID)
+	if err != nil || len(edges) == 0 {
+		return nil, err
+	}
+	q.SessionKey = ""
+	q.Search = ""
+	q.MatchedSessionKeys = make([]string, 0, len(edges))
+	assigned := make(map[string]string, len(edges))
+	for _, edge := range edges {
+		if parent, ok := assigned[edge.ChildKey]; ok && parent != edge.BranchKey {
+			return nil, utils.ErrConflict
+		}
+		assigned[edge.ChildKey] = edge.BranchKey
+		q.MatchedSessionKeys = append(q.MatchedSessionKeys, edge.ChildKey)
+	}
+	read, err := s.readFor(ctx, q, "sessions")
+	if err != nil {
+		return nil, err
+	}
+	tree := &statistics_vo.SessionTreeUsage{OwnTokens: root.Totals.TotalTokens}
+	total := new(big.Int)
+	complete := true
+	for start := 0; start < len(edges); {
+		branch := edges[start].BranchKey
+		child := statistics_vo.SessionBranchUsage{SessionKey: branch}
+		sum := new(big.Int)
+		known := true
+		for start < len(edges) && edges[start].BranchKey == branch {
+			id := edges[start].ChildKey
+			start++
+			meta, ok := read.metadata[id]
+			if !ok || !meta.Complete || meta.Conflict {
+				known = false
+				continue
+			}
+			v := read.sessionView(meta).Totals.TotalTokens
+			if id == branch {
+				child.OwnTokens = v
+			}
+			if v == nil {
+				known = false
+				continue
+			}
+			n, ok := new(big.Int).SetString(*v, 10)
+			if !ok {
+				return nil, utils.ErrBadParamInput
+			}
+			sum.Add(sum, n)
+		}
+		if known {
+			child.TreeTokens = new(sum.String())
+			total.Add(total, sum)
+		} else {
+			complete = false
+		}
+		tree.Children = append(tree.Children, child)
+	}
+	if complete {
+		tree.DescendantTokens = new(total.String())
+		if root.Complete && !root.Conflict && tree.OwnTokens != nil {
+			if own, ok := new(big.Int).SetString(*tree.OwnTokens, 10); ok {
+				tree.TreeTokens = new(total.Add(total, own).String())
+			}
+		}
+	}
+	return tree, nil
 }

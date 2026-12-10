@@ -158,3 +158,18 @@ func stringContains(value, substring string) bool {
 	}
 	return false
 }
+
+func TestFallbackDiscoversArchivedNestedAgentsOnce(t *testing.T) {
+	home := t.TempDir()
+	child := func(id, parent string) threadRecord {
+		return threadRecord{ID: id, ParentID: parent, CreatedAt: 100, UpdatedAt: 150}
+	}
+	rpc := &fakeThreadRPC{responses: []threadListResult{
+		{Data: []threadRecord{child("root", "ordinary-fork")}}, {},
+		{Data: []threadRecord{child("child", "root")}}, {Data: []threadRecord{child("child", "root"), child("grandchild", "child")}},
+	}}
+	l, err := NewThreadLister(rpc, ThreadListerOptions{DiscoverSpawned: true}).List(t.Context(), home)
+	if err != nil || len(l.Threads) != 3 || l.Threads[0].ParentID != "" || l.Threads[1].ParentID != "root" || l.Threads[2].ParentID != "child" || len(rpc.calls) != 4 || rpc.calls[3].Params.AncestorThreadID != "root" || !rpc.calls[3].Params.Archived {
+		t.Fatalf("lineage=%+v error=%v", l, err)
+	}
+}

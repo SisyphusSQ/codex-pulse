@@ -3655,10 +3655,95 @@ public nonisolated struct Codexpulse_Core_V1_SessionTurnItem: @unchecked Sendabl
   fileprivate var _storage = _StorageClass.defaultInstance
 }
 
+public nonisolated struct Codexpulse_Core_V1_SessionBranchUsage: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var sessionID: String = String()
+
+  public var ownTokens: Int64 {
+    get {_ownTokens ?? 0}
+    set {_ownTokens = newValue}
+  }
+  /// Returns true if `ownTokens` has been explicitly set.
+  public var hasOwnTokens: Bool {self._ownTokens != nil}
+  /// Clears the value of `ownTokens`. Subsequent reads from it will return its default value.
+  public mutating func clearOwnTokens() {self._ownTokens = nil}
+
+  public var treeTokens: Int64 {
+    get {_treeTokens ?? 0}
+    set {_treeTokens = newValue}
+  }
+  /// Returns true if `treeTokens` has been explicitly set.
+  public var hasTreeTokens: Bool {self._treeTokens != nil}
+  /// Clears the value of `treeTokens`. Subsequent reads from it will return its default value.
+  public mutating func clearTreeTokens() {self._treeTokens = nil}
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _ownTokens: Int64? = nil
+  fileprivate var _treeTokens: Int64? = nil
+}
+
+public nonisolated struct Codexpulse_Core_V1_SessionTreeUsage: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var ownTokens: Int64 {
+    get {_ownTokens ?? 0}
+    set {_ownTokens = newValue}
+  }
+  /// Returns true if `ownTokens` has been explicitly set.
+  public var hasOwnTokens: Bool {self._ownTokens != nil}
+  /// Clears the value of `ownTokens`. Subsequent reads from it will return its default value.
+  public mutating func clearOwnTokens() {self._ownTokens = nil}
+
+  public var descendantTokens: Int64 {
+    get {_descendantTokens ?? 0}
+    set {_descendantTokens = newValue}
+  }
+  /// Returns true if `descendantTokens` has been explicitly set.
+  public var hasDescendantTokens: Bool {self._descendantTokens != nil}
+  /// Clears the value of `descendantTokens`. Subsequent reads from it will return its default value.
+  public mutating func clearDescendantTokens() {self._descendantTokens = nil}
+
+  public var treeTokens: Int64 {
+    get {_treeTokens ?? 0}
+    set {_treeTokens = newValue}
+  }
+  /// Returns true if `treeTokens` has been explicitly set.
+  public var hasTreeTokens: Bool {self._treeTokens != nil}
+  /// Clears the value of `treeTokens`. Subsequent reads from it will return its default value.
+  public mutating func clearTreeTokens() {self._treeTokens = nil}
+
+  public var children: [Codexpulse_Core_V1_SessionBranchUsage] = []
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _ownTokens: Int64? = nil
+  fileprivate var _descendantTokens: Int64? = nil
+  fileprivate var _treeTokens: Int64? = nil
+}
+
 public nonisolated struct Codexpulse_Core_V1_SessionDetailResponse: @unchecked Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
+
+  public var treeUsage: Codexpulse_Core_V1_SessionTreeUsage {
+    get {_storage._treeUsage ?? Codexpulse_Core_V1_SessionTreeUsage()}
+    set {_uniqueStorage()._treeUsage = newValue}
+  }
+  /// Returns true if `treeUsage` has been explicitly set.
+  public var hasTreeUsage: Bool {_storage._treeUsage != nil}
+  /// Clears the value of `treeUsage`. Subsequent reads from it will return its default value.
+  public mutating func clearTreeUsage() {_uniqueStorage()._treeUsage = nil}
 
   public var meta: Codexpulse_Core_V1_ResponseMeta {
     get {_storage._meta ?? Codexpulse_Core_V1_ResponseMeta()}
@@ -14246,11 +14331,105 @@ nonisolated extension Codexpulse_Core_V1_SessionTurnItem: SwiftProtobuf.Message,
   }
 }
 
+nonisolated extension Codexpulse_Core_V1_SessionBranchUsage: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".SessionBranchUsage"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}session_id\0\u{3}own_tokens\0\u{3}tree_tokens\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.sessionID) }()
+      case 2: try { try decoder.decodeSingularInt64Field(value: &self._ownTokens) }()
+      case 3: try { try decoder.decodeSingularInt64Field(value: &self._treeTokens) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    if !self.sessionID.isEmpty {
+      try visitor.visitSingularStringField(value: self.sessionID, fieldNumber: 1)
+    }
+    try { if let v = self._ownTokens {
+      try visitor.visitSingularInt64Field(value: v, fieldNumber: 2)
+    } }()
+    try { if let v = self._treeTokens {
+      try visitor.visitSingularInt64Field(value: v, fieldNumber: 3)
+    } }()
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Codexpulse_Core_V1_SessionBranchUsage, rhs: Codexpulse_Core_V1_SessionBranchUsage) -> Bool {
+    if lhs.sessionID != rhs.sessionID {return false}
+    if lhs._ownTokens != rhs._ownTokens {return false}
+    if lhs._treeTokens != rhs._treeTokens {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Codexpulse_Core_V1_SessionTreeUsage: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".SessionTreeUsage"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}own_tokens\0\u{3}descendant_tokens\0\u{3}tree_tokens\0\u{1}children\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularInt64Field(value: &self._ownTokens) }()
+      case 2: try { try decoder.decodeSingularInt64Field(value: &self._descendantTokens) }()
+      case 3: try { try decoder.decodeSingularInt64Field(value: &self._treeTokens) }()
+      case 4: try { try decoder.decodeRepeatedMessageField(value: &self.children) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    try { if let v = self._ownTokens {
+      try visitor.visitSingularInt64Field(value: v, fieldNumber: 1)
+    } }()
+    try { if let v = self._descendantTokens {
+      try visitor.visitSingularInt64Field(value: v, fieldNumber: 2)
+    } }()
+    try { if let v = self._treeTokens {
+      try visitor.visitSingularInt64Field(value: v, fieldNumber: 3)
+    } }()
+    if !self.children.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.children, fieldNumber: 4)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Codexpulse_Core_V1_SessionTreeUsage, rhs: Codexpulse_Core_V1_SessionTreeUsage) -> Bool {
+    if lhs._ownTokens != rhs._ownTokens {return false}
+    if lhs._descendantTokens != rhs._descendantTokens {return false}
+    if lhs._treeTokens != rhs._treeTokens {return false}
+    if lhs.children != rhs.children {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
 nonisolated extension Codexpulse_Core_V1_SessionDetailResponse: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".SessionDetailResponse"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}meta\0\u{3}pricing_source\0\u{1}currency\0\u{3}pricing_versions\0\u{3}unpriced_reasons\0\u{1}item\0\u{3}turn_page\0\u{1}turns\0\u{3}degraded_reason\0\u{3}reporting_time_zone\0\u{2}\u{2}trend\0\u{3}trend_granularity\0\u{3}provider_context\0\u{1}models\0\u{3}throughput_turns\0\u{b}daily\0\u{c}\u{b}\u{1}")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}meta\0\u{3}pricing_source\0\u{1}currency\0\u{3}pricing_versions\0\u{3}unpriced_reasons\0\u{1}item\0\u{3}turn_page\0\u{1}turns\0\u{3}degraded_reason\0\u{3}reporting_time_zone\0\u{2}\u{2}trend\0\u{3}trend_granularity\0\u{3}provider_context\0\u{1}models\0\u{3}throughput_turns\0\u{3}tree_usage\0\u{b}daily\0\u{c}\u{b}\u{1}")
 
   fileprivate class _StorageClass {
+    var _treeUsage: Codexpulse_Core_V1_SessionTreeUsage? = nil
     var _meta: Codexpulse_Core_V1_ResponseMeta? = nil
     var _pricingSource: String? = nil
     var _currency: String? = nil
@@ -14276,6 +14455,7 @@ nonisolated extension Codexpulse_Core_V1_SessionDetailResponse: SwiftProtobuf.Me
     private init() {}
 
     init(copying source: _StorageClass) {
+      _treeUsage = source._treeUsage
       _meta = source._meta
       _pricingSource = source._pricingSource
       _currency = source._currency
@@ -14324,6 +14504,7 @@ nonisolated extension Codexpulse_Core_V1_SessionDetailResponse: SwiftProtobuf.Me
         case 14: try { try decoder.decodeSingularMessageField(value: &_storage._providerContext) }()
         case 15: try { try decoder.decodeRepeatedMessageField(value: &_storage._models) }()
         case 16: try { try decoder.decodeRepeatedMessageField(value: &_storage._throughputTurns) }()
+        case 17: try { try decoder.decodeSingularMessageField(value: &_storage._treeUsage) }()
         default: break
         }
       }
@@ -14381,6 +14562,9 @@ nonisolated extension Codexpulse_Core_V1_SessionDetailResponse: SwiftProtobuf.Me
       if !_storage._throughputTurns.isEmpty {
         try visitor.visitRepeatedMessageField(value: _storage._throughputTurns, fieldNumber: 16)
       }
+      try { if let v = _storage._treeUsage {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 17)
+      } }()
     }
     try unknownFields.traverse(visitor: &visitor)
   }
@@ -14390,6 +14574,7 @@ nonisolated extension Codexpulse_Core_V1_SessionDetailResponse: SwiftProtobuf.Me
       let storagesAreEqual: Bool = withExtendedLifetime((lhs._storage, rhs._storage)) { (_args: (_StorageClass, _StorageClass)) in
         let _storage = _args.0
         let rhs_storage = _args.1
+        if _storage._treeUsage != rhs_storage._treeUsage {return false}
         if _storage._meta != rhs_storage._meta {return false}
         if _storage._pricingSource != rhs_storage._pricingSource {return false}
         if _storage._currency != rhs_storage._currency {return false}

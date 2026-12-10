@@ -218,7 +218,7 @@ func accountTokenFacts(session reportingv1.SessionSnapshot, ranges []store.Repor
 		if !within || at >= reset || c.InputTokens == nil || c.CachedTokens == nil || c.OutputTokens == nil || c.ReasoningTokens == nil || c.TotalTokens == nil {
 			continue
 		}
-		facts = append(facts, reportingv1.AccountTokenFact{SessionID: session.SessionID, ID: c.ID, ObservedAtMS: at, InputTokens: *c.InputTokens, CachedTokens: *c.CachedTokens, OutputTokens: *c.OutputTokens, ReasoningTokens: new(*c.ReasoningTokens), TotalTokens: *c.TotalTokens, Ordinal: ordinal})
+		facts = append(facts, reportingv1.AccountTokenFact{CodexInclusiveOrdinal: c.CodexInclusiveOrdinal, SessionID: session.SessionID, ID: c.ID, ObservedAtMS: at, InputTokens: *c.InputTokens, CachedTokens: *c.CachedTokens, OutputTokens: *c.OutputTokens, ReasoningTokens: new(*c.ReasoningTokens), TotalTokens: *c.TotalTokens, Ordinal: ordinal})
 	}
 	return facts
 }

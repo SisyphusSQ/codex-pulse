@@ -41,6 +41,28 @@ describe('server records and explicit project relationship',()=>{
   expect(screen.queryByText('数据未能读取')).not.toBeInTheDocument();
   expect(document.querySelector('.ant-alert')).toBeNull();
  });
+ it('opens a descendant and returns to the root without changing the range',async()=>{
+  const root='a'.repeat(64),child='b'.repeat(64);
+  fetcher.mockImplementation(async path=>{
+   const url=new URL(String(path),'http://localhost');
+   if(url.pathname==='/api/v1/devices/status') return success([]);
+   if(url.pathname.endsWith('/'+root) || url.pathname.endsWith('/'+child)){
+    const isRoot=url.pathname.endsWith('/'+root);
+    return success({session:session(isRoot?root:child,isRoot?'根任务':'子任务'),range:summary.range,trend:[],tools:[],skills:[],coverage:partialCoverage,
+     tree_usage:isRoot?{own_tokens:'10',descendant_tokens:'20',tree_tokens:'30',children:[{session_key:child,own_tokens:'20',tree_tokens:'20'}]}:null});
+   }
+   return success(records([session(root,'根任务')]));
+  });
+  render(<OperationNotifications><QueryClientProvider client={createQueryClient()}><MemoryRouter><Sessions /></MemoryRouter></QueryClientProvider></OperationNotifications>);
+  const user=userEvent.setup();await user.click(await screen.findByRole('button',{name:'根任务'}));
+  await user.click(await screen.findByText(/直接子代理/));
+  await user.click(screen.getByRole('button',{name:new RegExp(child.slice(0,12))}));
+  await screen.findByRole('heading',{name:'子任务'});
+  await user.click(screen.getByRole('button',{name:'返回父会话'}));
+  await screen.findByRole('heading',{name:'根任务'});
+  const detailURLs=fetcher.mock.calls.map(([path])=>new URL(String(path),'http://localhost')).filter(url=>url.pathname.endsWith('/'+child)||url.pathname.endsWith('/'+root));
+  expect(new Set(detailURLs.map(url=>url.search)).size).toBe(1);
+ });
  it('paginates and searches on Server, keeps full totals, opens escaped session details',async()=>{
   const unsafe='<img src=x onerror=alert(1)>';
   fetcher.mockImplementation(async path=>{

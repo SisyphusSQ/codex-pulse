@@ -526,3 +526,8 @@
 "OpenCodePartialUnpriced" = "仅展示已采集用量 · OpenCode 2 未计价。";
 "DashboardAllClientSubtitle" = "查看各客户端已记录的 Token、已计价成本和可用额度";
 "OpenCodeUnpricedLabel" = "未计价";
+"任务用量" = "任务用量";
+"自身 Token" = "自身 Token";
+"后代 Token" = "后代 Token";
+"任务合计" = "任务合计";
+"直接子代理" = "直接子代理";

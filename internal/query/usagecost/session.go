@@ -333,7 +333,7 @@ func mapSessionDetailResponse(
 		return SessionDetailResponse{}, err
 	}
 	response := SessionDetailResponse{
-		Meta: meta, Item: item, PricingVersions: versions, UnpricedReasons: reasons,
+		TreeUsage: snapshot.TreeUsage, Meta: meta, Item: item, PricingVersions: versions, UnpricedReasons: reasons,
 		ReportingTimeZone: snapshot.ReportingTimezone,
 		TrendGranularity:  trendGranularity,
 		Trend:             trend,

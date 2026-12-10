@@ -37,7 +37,7 @@ func (s *Schema) upgrade(ctx context.Context) error {
 	v10 := map[string]string{"mysql": "2c267679ea270287ed691a9315e6921e33d8011a2da8c14f2fff35c7257b464f", "sqlite": "ca49f8facf10578de111d673cce9149d3f95bfbbbed84b2846e69d22f9651148"}
 	v11 := map[string]string{"mysql": "5463aa3ced4fee4ae72e1c495fcf40be3e6bbc8833dd1bc0722fca5780e1e152", "sqlite": "f7606bcfdac976c0a2b7bffee1e55cb81d91b672220119ee3c90e162a6638b3a"}
 	v12 := map[string]string{"mysql": "2f1ab7ed08849ec95be890232eff4333d197a0002d7b65293f00fcee818de634", "sqlite": "f7606bcfdac976c0a2b7bffee1e55cb81d91b672220119ee3c90e162a6638b3a"}
-	prior := map[int64]map[string]string{1: legacy, 2: v2, 3: v3, 4: v4, 5: v5, 6: v6, 7: v7, 8: v8, 9: v9, 10: v10, 11: v11, 12: v12}
+	prior := map[int64]map[string]string{1: legacy, 2: v2, 3: v3, 4: v4, 5: v5, 6: v6, 7: v7, 8: v8, 9: v9, 10: v10, 11: v11, 12: v12, 13: {"mysql": "5b2f5d32a007e5f7082ee88af9c713b2c029b3a30c5a29c75c518ed11ae488b8", "sqlite": "50e6d4c35d2a40b5897eef29374291b158f32f7fba6e47693b6e8efa18f24d8f"}}
 	driver := db.Dialector.Name()
 	expected := prior[marker.Version][driver]
 	knownV6CRLF := marker.Version == 6 && driver == "mysql" && marker.Checksum == "7f4c7f80de583a8e268c527cf5d3e6404b25edbe723345838607097bf17812d7"
@@ -88,9 +88,9 @@ func (s *Schema) upgrade(ctx context.Context) error {
 		}
 		if driver == "sqlite" {
 			for _, ddl := range statements {
-				if strings.HasPrefix(ddl, "CREATE TABLE IF NOT EXISTS pulse_capacity_evidence ") {
+				if strings.HasPrefix(ddl, "CREATE TABLE IF NOT EXISTS pulse_capacity_evidence ") || strings.HasPrefix(ddl, "CREATE TABLE IF NOT EXISTS pulse_codex_spawn_edges ") || strings.HasPrefix(ddl, "CREATE TABLE IF NOT EXISTS pulse_codex_usage_corrections ") {
 					if err := s.engine.DB(ctx).Exec(ddl).Error; err != nil {
-						return fmt.Errorf("create capacity evidence: %w", err)
+						return fmt.Errorf("create reporting tables: %w", err)
 					}
 				}
 			}

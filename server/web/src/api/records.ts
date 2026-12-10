@@ -9,7 +9,13 @@ export interface SessionRecord { cache_hit_rate?:CacheHitRateStats|null; through
 export interface ProjectRecord { id:string;name:string;members:string[];machines:{client_id:string;client_name:string}[];totals:Totals;last_active_at_ms:number|null;conflict:boolean }
 export interface Page { page:number;limit:number;total:number }
 export interface Records<T> { range:ReportingRange;scope:string;page:Page;items:T[];totals:Totals;coverage:Coverage }
-export interface SessionDetail { throughput_turns?:ThroughputTurns;session:SessionRecord;range:ReportingRange;trend:Day[];tools:Slice[];skills:Slice[];coverage:Coverage }
+export interface SessionTreeUsage {
+ own_tokens: string|null;
+ descendant_tokens: string|null;
+ tree_tokens: string|null;
+ children: {session_key:string;own_tokens:string|null;tree_tokens:string|null}[];
+}
+export interface SessionDetail { tree_usage?:SessionTreeUsage; throughput_turns?:ThroughputTurns;session:SessionRecord;range:ReportingRange;trend:Day[];tools:Slice[];skills:Slice[];coverage:Coverage }
 export interface ProjectDetail { project:ProjectRecord;sessions:Records<SessionRecord>;trend:Day[];models:Slice[] }
 export interface ListFilter extends StatsFilter { search:string;model:string;sort:string;direction:string;page:number;limit:number }
 const params=(filter:ListFilter)=>({...statsParams(filter),page:String(filter.page),limit:String(filter.limit)});

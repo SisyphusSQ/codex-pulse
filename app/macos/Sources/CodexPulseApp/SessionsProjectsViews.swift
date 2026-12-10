@@ -327,6 +327,7 @@ struct SessionsView: View {
                 SessionDetailView(
                     response: response,
                     isLoading: model.sessionDetailState.isLoading,
+                    openChild: { model.selectSession($0) },
                     loadMore: model.loadMoreSessionTurns
                 )
             }
@@ -409,6 +410,7 @@ private struct SessionRow: View {
 private struct SessionDetailView: View {
     let response: Codexpulse_Core_V1_SessionDetailResponse
     let isLoading: Bool
+    let openChild: (String) -> Void
     let loadMore: () -> Void
 
     private var cacheHitRate: SessionCacheHitRatePresentation {
@@ -427,6 +429,21 @@ private struct SessionDetailView: View {
                         .font(.title2.bold())
                     if let role = SessionRolePresentation(titleReason: response.item.titleReason) {
                         SessionRoleBadge(role: role)
+                    }
+                }
+                if response.hasTreeUsage {
+                    let tree = response.treeUsage
+                    SectionCard(title: "任务用量") {
+                        KeyValueRow(key: "自身 Token", value: tree.hasOwnTokens ? tree.ownTokens.formatted() : "—")
+                        KeyValueRow(key: "后代 Token", value: tree.hasDescendantTokens ? tree.descendantTokens.formatted() : "—")
+                        KeyValueRow(key: "任务合计", value: tree.hasTreeTokens ? tree.treeTokens.formatted() : "—")
+                        DisclosureGroup("\(localizedCopy("直接子代理")) (\(tree.children.count))") {
+                            ForEach(tree.children, id: \.sessionID) { child in
+                                Button { openChild(child.sessionID) } label: {
+                                    KeyValueRow(key: child.sessionID, value: child.hasTreeTokens ? child.treeTokens.formatted() : "—")
+                                }
+                            }
+                        }
                     }
                 }
                 SectionCard(title: "使用概览") {

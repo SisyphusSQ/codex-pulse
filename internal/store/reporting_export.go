@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"path/filepath"
 	"strconv"
+	"strings"
+
+	"github.com/SisyphusSQ/codex-pulse/internal/throughput"
 
 	"gorm.io/gorm"
 
@@ -67,6 +70,9 @@ func (r *Repository) ReportingCodexAccountPage(ctx context.Context, source Repor
 func assignReportingIDs(s *reportingv1.SessionSnapshot) {
 	ordinals := make(map[string]int64)
 	for i := range s.Contributions {
+		if c := &s.Contributions[i]; c.CodexInclusiveOrdinal != nil {
+			*c.CodexInclusiveOrdinal = ordinals[reportingv1.ContributionID(s.Provider, s.SessionID, *c, 0)]
+		}
 		s.Contributions[i].ID = reportingContributionID(s.Provider, s.SessionID, s.Contributions[i], ordinals)
 	}
 }
@@ -113,6 +119,7 @@ func exportReportingCodexTokens(db *gorm.DB, source ReportingSource, after strin
 	}
 	page.Authority = state.TokenScanState == "complete"
 	var sessions []struct {
+		ParentSessionID          *string
 		SessionID                string
 		ThreadName               *string
 		CWD                      string `gorm:"column:cwd"`
@@ -144,6 +151,10 @@ func exportReportingCodexTokens(db *gorm.DB, source ReportingSource, after strin
 	for _, row := range sessions {
 		s := reportingv1.SessionSnapshot{Provider: "codex", HomeID: source.HomeID, SessionID: row.SessionID, CreatedAtMS: &row.CreatedAtMS, CollectedAtMS: state.UpdatedAtMS, Complete: row.ScanState == "complete", Contributions: []reportingv1.Contribution{}}
 		if includeSessionDetails {
+			if row.ParentSessionID != nil {
+				s.ParentSessionKey = reportingv1.Key("codex", *row.ParentSessionID)
+				s.SessionRole = "subagent"
+			}
 			s.SessionKind, s.SourceKind, s.LastActiveAtMS = "session", "light_index", row.RecencyAtMS
 			s.ProjectID, s.ProjectName = reportingv1.Key("project", row.CWD), filepath.Base(row.CWD)
 			if row.CWD == "" {
@@ -156,14 +167,26 @@ func exportReportingCodexTokens(db *gorm.DB, source ReportingSource, after strin
 			}
 		}
 		var scan struct {
+			ParserVersion                                                 string
 			Complete                                                      bool
 			InputTokens, CachedInputTokens, OutputTokens, ReasoningTokens int64
 			UpdatedAtMS                                                   int64
 		}
 		s.CacheUsage = &reportingv1.CacheUsageCapsule{Version: 1, Basis: "lifetime_cached_input", Reason: "rollup_missing"}
 		if row.ActiveTokenGeneration > 0 {
-			if err := db.Table("light_token_scans").Select("complete,input_tokens,cached_input_tokens,output_tokens,reasoning_tokens,updated_at_ms").Where("session_id = ? AND generation = ? AND state = 'active'", row.SessionID, row.ActiveTokenGeneration).Take(&scan).Error; err != nil {
+			if err := db.Table("light_token_scans").Select("parser_version,complete,input_tokens,cached_input_tokens,output_tokens,reasoning_tokens,updated_at_ms").Where("session_id = ? AND generation = ? AND state = 'active'", row.SessionID, row.ActiveTokenGeneration).Take(&scan).Error; err != nil {
 				return err
+			}
+			born := int64(0)
+			if row.ParentSessionID != nil {
+				born = row.CreatedAtMS
+			}
+			if scan.ParserVersion == throughput.ParserVersion || strings.HasPrefix(scan.ParserVersion, throughput.ParserVersion+"@") {
+				if scan.ParserVersion != throughput.ScanVersion(born) {
+					s.Complete = false
+				}
+
+				s.CodexUsageVersion = 1
 			}
 			s.Complete = s.Complete && scan.Complete
 			s.CacheUsage.Reason = ""
@@ -173,12 +196,13 @@ func exportReportingCodexTokens(db *gorm.DB, source ReportingSource, after strin
 			}
 			s.CollectedAtMS = max(s.CollectedAtMS, scan.UpdatedAtMS)
 			var timed []struct {
+				InclusiveReasoning                                            bool
 				ObservedAtMS                                                  int64
 				ModelKey                                                      *string
 				ModelSource                                                   string
 				InputTokens, CachedInputTokens, OutputTokens, ReasoningTokens int64
 			}
-			if err := db.Table("light_token_timed").Select("observed_at_ms,model_key,model_source,input_tokens,cached_input_tokens,output_tokens,reasoning_tokens").Where("session_id = ? AND generation = ?", row.SessionID, row.ActiveTokenGeneration).Order("source_offset").Limit(reportingv1.MaxSnapshotFacts + 1).Find(&timed).Error; err != nil {
+			if err := db.Table("light_token_timed").Select("observed_at_ms,model_key,model_source,input_tokens,cached_input_tokens,output_tokens,reasoning_tokens,inclusive_reasoning").Where("session_id = ? AND generation = ?", row.SessionID, row.ActiveTokenGeneration).Order("source_offset").Limit(reportingv1.MaxSnapshotFacts + 1).Find(&timed).Error; err != nil {
 				return err
 			}
 			if len(timed) > reportingv1.MaxSnapshotFacts {
@@ -197,6 +221,9 @@ func exportReportingCodexTokens(db *gorm.DB, source ReportingSource, after strin
 					return err
 				}
 				c := reportingv1.Contribution{ObservedAtMS: &t.ObservedAtMS, InputTokens: &t.InputTokens, CachedTokens: &t.CachedInputTokens, OutputTokens: &t.OutputTokens, ReasoningTokens: &t.ReasoningTokens, TotalTokens: &total, CostStatus: "unpriced", PricingMode: "codex_model_sum"}
+				if t.InclusiveReasoning {
+					c.CodexInclusiveOrdinal = new(int64)
+				}
 				dimension := lightModelDimension(t.ModelKey, t.ModelSource)
 				c.Model = dimension.identity
 				catalog := effectiveLightPricingCatalog(catalogs, t.ObservedAtMS)

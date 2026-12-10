@@ -152,7 +152,19 @@ type StatisticsSessions struct {
 	Totals   StatisticsTotals    `json:"totals"`
 	Coverage StatisticsCoverage  `json:"coverage"`
 }
+type SessionBranchUsage struct {
+	SessionKey string  `json:"session_key"`
+	OwnTokens  *string `json:"own_tokens"`
+	TreeTokens *string `json:"tree_tokens"`
+}
+type SessionTreeUsage struct {
+	OwnTokens        *string              `json:"own_tokens"`
+	DescendantTokens *string              `json:"descendant_tokens"`
+	TreeTokens       *string              `json:"tree_tokens"`
+	Children         []SessionBranchUsage `json:"children"`
+}
 type StatisticsSessionDetail struct {
+	TreeUsage       *SessionTreeUsage   `json:"tree_usage,omitempty"`
 	ThroughputTurns ThroughputTurnsView `json:"throughput_turns"`
 	Session         StatisticsSession   `json:"session"`
 	Range           StatisticsRange     `json:"range"`

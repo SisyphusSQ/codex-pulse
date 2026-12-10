@@ -56,3 +56,23 @@ func TestNonCodexTombstoneKeepsConfirmedHistoricalFacts(t *testing.T) {
 		t.Fatalf("global publication changed retained source facts: %+v", second)
 	}
 }
+
+func TestCodexFrozenReasoningCorrectionAndOldReplay(t *testing.T) {
+	old := reportingv1.Contribution{ObservedAtMS: new(int64(100)), InputTokens: new(int64(10)), CachedTokens: new(int64(2)), OutputTokens: new(int64(7)), ReasoningTokens: new(int64(3)), TotalTokens: new(int64(20))}
+	old.ID = reportingv1.ContributionID("codex", "session", old, 0)
+	legacy := reportingv1.SessionSnapshot{Provider: "codex", SessionID: "session", Complete: true, Contributions: []reportingv1.Contribution{old}}
+	fixed := old
+	fixed.OutputTokens = new(int64(4))
+	fixed.TotalTokens = new(int64(17))
+	fixed.CodexInclusiveOrdinal = new(int64)
+	current := legacy
+	current.CodexUsageVersion = 1
+	current.Contributions = []reportingv1.Contribution{fixed}
+	for _, cut := range []int64{1, 101} {
+		first := ProtectUsage(legacy, current, cut)
+		replay := ProtectUsage(first, legacy, cut)
+		if !reflect.DeepEqual(first, current) || !reflect.DeepEqual(replay, current) {
+			t.Fatalf("correction lost at cutoff %d", cut)
+		}
+	}
+}
