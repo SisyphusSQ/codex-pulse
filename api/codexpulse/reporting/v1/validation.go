@@ -120,7 +120,7 @@ func (b Batch) validate(factBudget int) error {
 			if len(c.ID) != 64 || !optionalTimestamp(c.ObservedAtMS) || !optionalText(c.Model, 128) || !counter(c.InputTokens) || !counter(c.CachedTokens) || !counter(c.CacheWriteTokens) || !counter(c.OutputTokens) || !counter(c.ReasoningTokens) || !counter(c.TotalTokens) || !counter(c.CostMicroUSD) || !counter(c.ReportedChargeMicroUSD) || !optionalText(c.PricingVersion, 128) || !slices.Contains([]string{"known", "partial", "unpriced"}, c.CostStatus) {
 				return ErrInvalid
 			}
-			if c.CodexOwnership != nil && (snapshot.CodexUsageVersion != 1 || snapshot.SessionRole != "subagent" || !ValidCodexOwnership(snapshot.Provider, snapshot.SessionID, c)) {
+			if c.CodexOwnership != nil && (snapshot.CodexUsageVersion != 1 || (snapshot.SessionRole != "subagent" && c.CodexOwnership.Basis != RolloutPageBasis) || !ValidCodexOwnership(snapshot.Provider, snapshot.SessionID, c)) {
 				return ErrInvalid
 			}
 			if c.CodexOwnership == nil && c.CodexInclusiveOrdinal != nil && (snapshot.CodexUsageVersion != 1 || !ValidCodexCorrection(snapshot.Provider, snapshot.SessionID, c)) {

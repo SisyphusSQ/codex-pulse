@@ -379,6 +379,9 @@ func (r *Runtime) cycle(ctx context.Context, cfg credentialSettings) (again bool
 				return err
 			}
 			// Outbox bodies are generated JSON. An exact unescaped field name cannot match a title string.
+			if !caps.CodexRolloutPages && bytes.Contains(item.Body, []byte(`"basis":"matched_rollout_page"`)) {
+				return ErrProtocol
+			}
 			if !caps.CodexOwnership && bytes.Contains(item.Body, []byte(`"codex_ownership":`)) {
 				return ErrProtocol
 			}

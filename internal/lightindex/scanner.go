@@ -145,6 +145,7 @@ type ScanState struct {
 }
 
 type ScanResult struct {
+	pageGap          bool
 	State            ScanState
 	DurableOffset    int64
 	BytesRead        int64
@@ -168,6 +169,8 @@ type TokenScannerOptions struct {
 }
 
 type TokenScanner struct {
+	missingHistory  bool
+	pageFirst       pageCounters
 	parentCounters  ParentCounters
 	parentCollector ParentCounters
 	parentID        string
@@ -454,6 +457,19 @@ func (scanner *TokenScanner) processLine(
 		result.State.LastRaw = current
 		return
 	}
+	if scanner.missingHistory {
+		// An unobserved component starts at its first raw value. Subsequent
+		// adjacent observations can still prove deltas while the prefix is absent.
+		result.State.LastRaw = overlayCounters(current, result.State.LastRaw)
+	}
+	// At a page boundary a newly appearing nonzero component (or a reset)
+	// has no preceding balance. Only a source-proven fresh counter can start
+	// from zero there. Keep the currently published generation otherwise.
+	oldPageCharge, pageBoundary := scanner.pageFirst[endOffset]
+	if pageBoundary && !pageCountersContinuous(result.State.LastRaw, current, payload.Info.Total, payload.Info.Last) {
+		result.pageGap = true
+		return
+	}
 	before := result.State.Aggregates
 	previous, epoch := result.State.LastRaw, result.State.CounterEpoch
 	delta := applySessionCounterDelta(&result.State, current)
@@ -477,7 +493,7 @@ func (scanner *TokenScanner) processLine(
 	var prior *reportingv1.CodexOwnership
 	// Replayed records before the first owned charge can have post-fork timestamps.
 	// Match both cumulative and per-request counters against a pre-fork observation.
-	if scanner.spawnedAtMS > 0 && before == (TokenTotals{}) {
+	if !scanner.missingHistory && scanner.spawnedAtMS > 0 && before == (TokenTotals{}) {
 		copied := scanner.parentCounters.copied(payload.Info.Total, payload.Info.Last, scanner.spawnedAtMS)
 		old := delta
 		oldInclusive := inclusiveReasoning
@@ -511,6 +527,16 @@ func (scanner *TokenScanner) processLine(
 		if old != delta {
 			prior = &reportingv1.CodexOwnership{Basis: basis, Input: old.Input, Cached: old.CachedInput, Output: old.Output, Reasoning: old.Reasoning, Inclusive: oldInclusive}
 			result.State.Aggregates = addTotals(before, delta)
+		}
+	}
+	if pageBoundary && prior == nil {
+		old := TokenTotals{Input: oldPageCharge.Input, CachedInput: oldPageCharge.Cached, Output: oldPageCharge.Output, Reasoning: oldPageCharge.Reasoning}
+		if old != delta {
+			if delta.Input > old.Input || delta.CachedInput > old.CachedInput || delta.Output > old.Output || delta.Reasoning > old.Reasoning {
+				result.pageGap = true
+				return
+			}
+			prior = &oldPageCharge
 		}
 	}
 	turnID := safeThroughputID(payload.TurnID)

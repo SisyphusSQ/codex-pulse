@@ -16,6 +16,10 @@ import (
 
 var ErrLightTokenConflict = errors.New("light token generation conflict")
 
+// Source IDs of logical page streams are distinct from physical file IDs.
+const PageSourcePrefix = "pages:"
+const PageGapSourcePrefix = PageSourcePrefix + "gap:"
+
 type LightRolloutIdentity struct {
 	Path              string
 	SourceFileID      string
@@ -80,6 +84,7 @@ type LightTokenBatch struct {
 	InvocationDeltas []LightInvocationDelta
 	TurnEvents       []throughput.Event
 	Activate         bool
+	HistoryGap       bool
 	UpdatedAtMS      int64
 }
 
@@ -659,6 +664,9 @@ func (repository *Repository) CommitLightTokenBatch(ctx context.Context, batch L
 			Where("session_id = ? AND generation = ?", batch.SessionID, batch.Generation).Take(&scan).Error; err != nil {
 			return err
 		}
+		if session.RolloutPath == nil || *session.RolloutPath != scan.RolloutPath {
+			return ErrLightTokenConflict
+		}
 		target, err := loadLightTokenAppendTarget(ctx, transaction, batch.SessionID, batch.Generation)
 		if err != nil {
 			return err
@@ -776,6 +784,9 @@ func (repository *Repository) CommitLightTokenBatch(ctx context.Context, batch L
 		session.ActiveTokenGeneration = batch.Generation
 		session.PendingGeneration = nil
 		session.ScanState = "complete"
+		if batch.HistoryGap {
+			session.ScanState = "deferred"
+		}
 		session.RowUpdatedAtMS = batch.UpdatedAtMS
 		if err := transaction.WithContext(ctx).Save(&session).Error; err != nil {
 			return err
@@ -952,7 +963,7 @@ func (repository *Repository) LightSessionTokenUsage(ctx context.Context, sessio
 	return LightSessionTokenUsage{
 		SessionID: scan.SessionID, Generation: scan.Generation, InputTokens: scan.InputTokens,
 		CachedInputTokens: scan.CachedInputTokens, OutputTokens: scan.OutputTokens,
-		ReasoningTokens: scan.ReasoningTokens, LatestEventAtMS: scan.LatestEventAtMS, Complete: scan.Complete,
+		ReasoningTokens: scan.ReasoningTokens, LatestEventAtMS: scan.LatestEventAtMS, Complete: scan.Complete && !strings.HasPrefix(scan.SourceFileID, PageGapSourcePrefix),
 	}, nil
 }
 

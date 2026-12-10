@@ -2,6 +2,8 @@ package reportingv1
 
 import "math"
 
+const RolloutPageBasis = "matched_rollout_page"
+
 // CodexOwnership preserves the former disjoint counters and their stable identity.
 // Owned contributions retain the original position, including a zero for a copied request.
 type CodexOwnership struct {
@@ -33,10 +35,10 @@ func ValidCodexOwnership(provider, session string, c Contribution) bool {
 		return false
 	}
 	i, k, o, r, n := *c.InputTokens, *c.CachedTokens, *c.OutputTokens, *c.ReasoningTokens, *c.TotalTokens
-	if i < 0 || k < 0 || o < 0 || r < 0 || i > p.Input || k > p.Cached || o > p.Output || r > p.Reasoning || n != i+o+r || n >= p.Total() {
+	if i < 0 || k < 0 || o < 0 || r < 0 || i > p.Input || k > p.Cached || o > p.Output || r > p.Reasoning || n != i+o+r || n > p.Total() || n == p.Total() && (p.Basis != RolloutPageBasis || k == p.Cached) {
 		return false
 	}
-	if p.Basis != "matched_parent_prefix" && p.Basis != "matched_parent_balance" && p.Basis != "first_request_only" || p.Basis == "matched_parent_prefix" && n != 0 || c.CodexInclusiveOrdinal != nil && (*c.CodexInclusiveOrdinal != p.Ordinal || r <= 0) {
+	if p.Basis != "matched_parent_prefix" && p.Basis != "matched_parent_balance" && p.Basis != "first_request_only" && p.Basis != RolloutPageBasis || p.Basis == "matched_parent_prefix" && n != 0 || c.CodexInclusiveOrdinal != nil && (*c.CodexInclusiveOrdinal != p.Ordinal || r <= 0) {
 		return false
 	}
 	return c.ID == ContributionID(provider, session, p.previous(c), p.Ordinal)
