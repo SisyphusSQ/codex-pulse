@@ -41,7 +41,7 @@ func exportReportingOpenCode(db *gorm.DB, source ReportingSource, after string, 
 	for _, id := range sessions {
 		var rows []OpenCodeUsage
 		observations := db.Model(&OpenCodeUsage{}).
-			Select("*, ROW_NUMBER() OVER (PARTITION BY id ORDER BY updated_at_ms DESC, source_id) AS pick").
+			Select("*, ROW_NUMBER() OVER (PARTITION BY id ORDER BY updated_at_ms DESC, known DESC, source_id) AS pick").
 			Where("session_id = ? AND source_id IN ?", id, source.OpenCodeSourceIDs)
 		if err := db.Table("(?) AS observations", observations).Where("pick = 1").
 			Order("occurred_at_ms, id").Limit(reportingv1.MaxSnapshotFacts + 1).Scan(&rows).Error; err != nil {

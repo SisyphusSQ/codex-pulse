@@ -21,7 +21,6 @@ var (
 )
 
 type session struct {
-	version          string
 	forkParent       string
 	boundaryType     string
 	boundaryID       string
@@ -32,7 +31,7 @@ type session struct {
 
 // SQLite extracts the metadata at the read boundary. No row payload crosses into Go.
 const sessionSQL = `
-SELECT s.id,s.version,COALESCE(s.fork_session_id,''),
+SELECT s.id,COALESCE(s.fork_session_id,''),
        COALESCE(json_extract(IIF(json_valid(s.fork_boundary),s.fork_boundary,NULL),'$.type'),''),
        COALESCE(json_extract(IIF(json_valid(s.fork_boundary),s.fork_boundary,NULL),'$.messageID'),''),
        boundary.seq,s.tokens_input+s.tokens_output+s.tokens_reasoning+s.tokens_cache_read+s.tokens_cache_write
@@ -53,7 +52,7 @@ SELECT id,session_id,seq,type,time_created,time_updated,valid,
        CASE WHEN json_type(metadata,'$.status')='text' THEN json_extract(metadata,'$.status') END,
        CASE WHEN json_type(metadata,'$.model.providerID')='text' THEN json_extract(metadata,'$.model.providerID') END,
        CASE WHEN json_type(metadata,'$.model.id')='text' THEN json_extract(metadata,'$.model.id') END,
-       json_type(metadata,'$.tokens')='object',
+       json_type(metadata,'$.tokens')='object' AND %s,
        CASE WHEN json_type(metadata,'$.tokens.input')='integer' THEN json_extract(metadata,'$.tokens.input') END,
        CASE WHEN json_type(metadata,'$.tokens.output')='integer' THEN json_extract(metadata,'$.tokens.output') END,
        CASE WHEN json_type(metadata,'$.tokens.reasoning')='integer' THEN json_extract(metadata,'$.tokens.reasoning') END,
@@ -78,7 +77,14 @@ func readSource(ctx context.Context, path, sourceID string) ([]store.OpenCodeUsa
 	if err != nil {
 		return nil, 0, false, err
 	}
-	rows, err := tx.QueryContext(ctx, messageSQL)
+	// V1 forks copied prior usage under new message IDs without a boundary.
+	// Keep identifiable V1 imports unknown, including in sessions resumed in V2.
+	nativeMessage := "1"
+	if platformfs.HasColumns(ctx, tx, "message", "id", "session_id") {
+		nativeMessage = `NOT EXISTS (SELECT 1 FROM message v1
+			WHERE v1.id = selected.id AND v1.session_id = selected.session_id)`
+	}
+	rows, err := tx.QueryContext(ctx, fmt.Sprintf(messageSQL, nativeMessage))
 	if err != nil {
 		return nil, 0, false, err
 	}
@@ -131,7 +137,7 @@ func readSource(ctx context.Context, path, sourceID string) ([]store.OpenCodeUsa
 		if validModelLabel(modelProvider.String) && validModelLabel(modelID.String) {
 			fact.ModelProvider, fact.ModelID = modelProvider.String, modelID.String
 		}
-		if nativeVersion(parent.version) && hasTokens.Bool {
+		if hasTokens.Bool {
 			total, ok := tokenTotal(buckets)
 			if !ok {
 				authoritative = false
@@ -152,9 +158,7 @@ func readSource(ctx context.Context, path, sourceID string) ([]store.OpenCodeUsa
 
 	var unassigned int64
 	for _, value := range sessions {
-		if nativeVersion(value.version) {
-			unassigned += max(0, value.cumulative-value.recorded)
-		}
+		unassigned += max(0, value.cumulative-value.recorded)
 	}
 	return usage, unassigned, authoritative, nil
 }
@@ -169,7 +173,7 @@ func readSessions(ctx context.Context, tx *sql.Tx) (map[string]*session, error) 
 	for rows.Next() {
 		var id string
 		value := new(session)
-		if err := rows.Scan(&id, &value.version, &value.forkParent, &value.boundaryType, &value.boundaryID,
+		if err := rows.Scan(&id, &value.forkParent, &value.boundaryType, &value.boundaryID,
 			&value.boundarySequence, &value.cumulative); err != nil {
 			return nil, err
 		}
@@ -180,15 +184,6 @@ func readSessions(ctx context.Context, tx *sql.Tx) (map[string]*session, error) 
 
 func validModelLabel(value string) bool {
 	return modelPattern.MatchString(value) && !reportingv1.OpenCodeModelContainsPath(value)
-}
-
-func nativeVersion(version string) bool {
-	switch version {
-	case "2.0.30", "2.0.31", "2.4.5":
-		return true
-	default:
-		return false
-	}
 }
 
 func tokenTotal(buckets [5]sql.NullInt64) (int64, bool) {

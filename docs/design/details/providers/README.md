@@ -214,4 +214,4 @@ Cursor collector 在写盘前丢弃 prompt、response、thought、tool input/out
 
 ## OpenCode 2
 
-`opencode` 只参与现有本机汇总和中心同步。默认和显式来源、V2 版本支持、五桶及覆盖语义见 [OpenCode 2](opencode.md)。
+`opencode` 只参与现有本机汇总和中心同步。默认和显式来源、V2 数据结构、五桶及覆盖语义见 [OpenCode 2](opencode.md)。

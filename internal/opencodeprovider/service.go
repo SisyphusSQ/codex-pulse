@@ -35,7 +35,7 @@ func ReportingLocations(configured []string, prior []store.OpenCodeSource) (ids 
 	for _, location := range paths {
 		index := slices.IndexFunc(prior, func(source store.OpenCodeSource) bool { return source.ID == location.id })
 		collected := index >= 0 && prior[index].LastSuccessAtMS > 0
-		signature, available := platformfs.SQLiteWALSignature(location.path)
+		signature, available := SourceSignature(location.path)
 		if !available && !collected && !slices.Contains(configured, location.path) {
 			continue
 		}
@@ -52,6 +52,16 @@ type databaseLocation struct {
 	path string
 	id   string
 	info fs.FileInfo
+}
+
+// SourceSignature includes the projection revision so a database collected by
+// the version-gated reader is refreshed even if its files have not changed.
+func SourceSignature(path string) (string, bool) {
+	signature, available := platformfs.SQLiteWALSignature(path)
+	if !available {
+		return "", false
+	}
+	return "usage-v2:" + signature, true
 }
 
 func locations(configured []string) []databaseLocation {
@@ -91,7 +101,7 @@ func (s *Service) RefreshIfDue(ctx context.Context) (bool, error) {
 		if i := slices.IndexFunc(prior, func(value store.OpenCodeSource) bool { return value.ID == candidate.id }); i >= 0 {
 			source = prior[i]
 		}
-		signature, available := platformfs.SQLiteWALSignature(candidate.path)
+		signature, available := SourceSignature(candidate.path)
 		if available && source.Signature == signature && source.LastSuccessAtMS > 0 {
 			continue
 		}

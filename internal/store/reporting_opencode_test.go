@@ -1,10 +1,47 @@
 package store
 
 import (
+	"fmt"
 	"testing"
 
 	reportingv1 "github.com/SisyphusSQ/codex-pulse/api/codexpulse/reporting/v1"
 )
+
+func TestOpenCodeCopiesPreferFreshestThenKnownUsage(t *testing.T) {
+	repo := openRuntimeRepository(t)
+	ids := []string{"a", "b"}
+	for _, knownID := range ids {
+		for _, delta := range []int64{-1, 0, 1} {
+			t.Run(fmt.Sprintf("known_%s_delta_%d", knownID, delta), func(t *testing.T) {
+				ctx := t.Context()
+				for _, id := range ids {
+					source := OpenCodeSource{ID: id, State: "complete", LastSuccessAtMS: 3000}
+					fact := OpenCodeUsage{ID: "turn", SessionID: "session", SourceID: id, OccurredAtMS: 1000, UpdatedAtMS: 2000}
+					if id == knownID {
+						fact.Known, fact.Input = true, 17
+						fact.UpdatedAtMS += delta
+					}
+					if err := repo.SaveOpenCodeSource(ctx, source, []OpenCodeUsage{fact}, true); err != nil {
+						t.Fatal(err)
+					}
+				}
+				wantKnown := delta >= 0
+				_, local, err := repo.OpenCodeUsageBySource(ctx, ids)
+				if err != nil || len(local) != 2 || local[0].Known != wantKnown {
+					t.Fatalf("local preferred copy, want known=%t: %+v, %v", wantKnown, local, err)
+				}
+				page, err := repo.ReportingPage(ctx, reportingv1.OpenCodeProvider, ReportingSource{OpenCodeSourceIDs: ids}, "")
+				if err != nil || len(page.Sessions) != 1 || len(page.Sessions[0].Contributions) != 1 {
+					t.Fatalf("exported copies: %+v, %v", page, err)
+				}
+				total := page.Sessions[0].Contributions[0].TotalTokens
+				if (total != nil) != wantKnown || (total != nil && *total != 17) {
+					t.Fatalf("exported total = %v, want known=%t", total, wantKnown)
+				}
+			})
+		}
+	}
+}
 
 func TestOpenCodeExportRetainsPartialSourceAndConfirmDeletes(t *testing.T) {
 	repo := openRuntimeRepository(t)
