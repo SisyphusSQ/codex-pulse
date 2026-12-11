@@ -112,7 +112,7 @@ func (repository *Repository) OpenCodeUsageBySource(ctx context.Context, ids []s
 		if err := tx.Where("id IN ?", ids).Order("id").Find(&sources).Error; err != nil {
 			return err
 		}
-		return tx.Where("source_id IN ?", ids).Order("session_id, id, updated_at_ms DESC, source_id").Find(&usage).Error
+		return tx.Where("source_id IN ?", ids).Order("session_id, id, updated_at_ms DESC, known DESC, source_id").Find(&usage).Error
 	})
 	return sources, usage, err
 }
