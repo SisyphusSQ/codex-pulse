@@ -91,6 +91,7 @@ func TestAstraAndSolExactPricingEffectiveBoundaries(t *testing.T) {
 	}
 	astraAt := pricing.BuiltinOpenAI20260903().EffectiveFromMS
 	solAt := pricing.BuiltinOpenAI20260905().EffectiveFromMS
+	astra63At := pricing.BuiltinOpenAI20261211().EffectiveFromMS
 	for _, tc := range []struct {
 		model     string
 		at, input int64
@@ -100,6 +101,9 @@ func TestAstraAndSolExactPricingEffectiveBoundaries(t *testing.T) {
 		{"gpt-6-astra-future", solAt, -1},
 		{"gpt-5.6-sol", solAt - 1, 5_000_000}, {"gpt-5.6-sol", solAt, 4_000_000},
 		{"gpt-5.6", solAt - 1, 5_000_000}, {"gpt-5.6", solAt, 4_000_000},
+		{"gpt-6.2-astra", astra63At - 1, 8_000_000}, {"gpt-6.2-astra", astra63At, 8_000_000},
+		{"gpt-6.3-astra", astra63At - 1, -1}, {"gpt-6.3-astra", astra63At, 8_000_000},
+		{"gpt-6.3", astra63At, -1}, {"gpt-6.3-astra-healthcare", astra63At, -1},
 	} {
 		got, err := repository.PricingForModelAt(ctx, "openai-api", "USD", tc.model, tc.at)
 		if tc.input < 0 {

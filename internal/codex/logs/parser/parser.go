@@ -154,7 +154,7 @@ func validSeedEffort(effort *string) bool {
 		return true
 	}
 	switch *effort {
-	case "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "custom":
+	case "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent", "custom":
 		return true
 	default:
 		return false

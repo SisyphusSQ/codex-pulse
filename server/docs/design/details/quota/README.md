@@ -1,6 +1,6 @@
 # 中心配额与节奏
 
-TOO-769（算法 quota-capacity-v3）仅由中心 `server/internal/quotacapacity` 计算，通过 `/api/v1/quotas/capacity` 返回整窗与剩余容量、实测/参考估算、有效区间数和同池倍率。选中账号详情末尾的折叠区是唯一预测入口。schema v13 追加消费完整性证明与可选 AGY 当前模型元数据；只读查询核对同账号/设备/Home/池/规则事实集合和发布状态。详见 [API](../../../../api/quotas.md) 和 [算法与范围](../../../../../docs/design/details/quota/README.md)。
+TOO-769、TOO-784（算法 quota-capacity-v4）仅由中心 `server/internal/quotacapacity` 计算，通过 `/api/v1/quotas/capacity` 返回整窗与剩余容量、实测/参考估算、有效区间数和同池倍率。选中账号详情末尾的折叠区是唯一预测入口。schema v13 追加消费完整性证明与可选 AGY 当前模型元数据；只读查询核对同账号/设备/Home/池/规则事实集合和发布状态。详见 [API](../../../../api/quotas.md) 和 [算法与范围](../../../../../docs/design/details/quota/README.md)。
 
 目标是汇总多机观测并保留身份、周期和可信边界，而非叠加三台机器的额度百分比。网络白名单事实由 reporting 域持久化，quota 域只读并重建周期/当前投影；没有额外的周期真相表或自动 schema 写入。
 

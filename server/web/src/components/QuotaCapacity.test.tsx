@@ -1,7 +1,7 @@
 import { render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { CapacityContent } from './QuotaCapacity';
-import { capacityFixture } from '../test/capacityFixture';
+import { astraScenarios, capacityFixture } from '../test/capacityFixture';
 
 describe('capacity presentation',()=>{
  it('shows all mutually exclusive model scenarios and independent unknown values',()=>{
@@ -14,6 +14,22 @@ describe('capacity presentation',()=>{
   expect(screen.getByTitle('0')).toHaveTextContent('0');
   expect(screen.getByText('参考估算')).toBeInTheDocument();
   expect(screen.getByText('实测')).toBeInTheDocument();
+ });
+ it('separates the conditional Astra estimate from measurement, access and credit billing',()=>{
+  const data=capacityFixture(),window=data.windows[0];
+  window.models=astraScenarios();
+  const {rerender}=render(<CapacityContent data={data}/>);
+  expect(screen.getByText('官方政策参考')).toBeInTheDocument();
+  expect(screen.getByText(/假设两款模型都用 Standard/)).toHaveTextContent(/GPT-6.2 Astra 的 6 个实测区间.*约为其 3 倍.*输入、缓存和输出占比.*不适用于购买的 Credits/);
+  expect(screen.getByText('本模型 1 个区间')).toBeInTheDocument();
+  expect(screen.getByTitle('120000000')).toHaveTextContent('$120.00');
+  expect(screen.getByTitle('36000000')).toHaveTextContent('$36.00');
+  expect(screen.getByRole('link',{name:'官方说明'})).toHaveAttribute('href','https://openai.com/index/introducing-gpt-6-3-astra/');
+  const [baseline,target]=window.models;
+  window.models=[baseline,{...target,estimate:{...baseline.estimate,method:'model_calibration'}}];
+  rerender(<CapacityContent data={data}/>);
+  expect(screen.queryByText('官方政策参考')).not.toBeInTheDocument();
+  expect(screen.queryByRole('link',{name:'官方说明'})).not.toBeInTheDocument();
  });
  it('preserves integer precision before formatting',()=>{
   const data=capacityFixture();data.windows[0].models[0].estimate.full_tokens={value:'900719925474099312345',reason:''};

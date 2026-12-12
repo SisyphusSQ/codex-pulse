@@ -184,7 +184,29 @@ func openPage(ctx context.Context, r *logsource.SnapshotReader, s logsource.Snap
 
 // A canonical file name can rule out another session before opening its
 // source. For renamed files only the header can establish ownership.
-var canonicalRolloutName = regexp.MustCompile(`(?i)^rollout-[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}-[0-9]{2}-[0-9]{2}-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}(_[0-9a-f-]{36})?\.jsonl(\.zst)?$`)
+const rolloutUUID = `[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}`
+
+var canonicalRolloutName = regexp.MustCompile(`(?i)^rollout-[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}-[0-9]{2}-[0-9]{2}-(` + rolloutUUID + `)(?:_(` + rolloutUUID + `))?\.jsonl(?:\.zst)?$`)
+
+// New continuation pages keep the root session ID in both header fields.
+// Their physical thread ID is the second UUID in the canonical file name.
+// Offsets are page-local, but ordinal numbers include all preceding prefixes.
+func parentBoundary(path, id string, meta pageMeta, b historyBase) (historyBase, bool) {
+	if !meta.belongsTo(id) {
+		return historyBase{}, false
+	}
+	if meta.Base != nil && meta.ID == id {
+		name := canonicalRolloutName.FindStringSubmatch(filepath.Base(path))
+		if name != nil && name[2] != "" {
+			if meta.Session != id || name[1] != id || name[2] != b.Thread || meta.Base.Ordinal <= 0 || b.Ordinal <= meta.Base.Ordinal {
+				return historyBase{}, false
+			}
+			b.Ordinal -= meta.Base.Ordinal
+			return b, true
+		}
+	}
+	return b, meta.ID == b.Thread
+}
 
 func rolloutCandidates(ctx context.Context, home, id, thread string) (paths []string, err error) {
 	for _, dir := range []string{"sessions", "archived_sessions"} {
@@ -232,10 +254,11 @@ func inspectParent(ctx context.Context, r *logsource.SnapshotReader, ins rollout
 	if err != nil {
 		return
 	}
-	if meta.ID != b.Thread || !meta.belongsTo(id) {
+	boundary, ok := parentBoundary(path, id, meta, b)
+	if !ok {
 		return
 	}
-	match, err = matchesBoundary(ctx, view, s, b)
+	match, err = matchesBoundary(ctx, view, s, boundary)
 	if err != nil || !match {
 		return
 	}

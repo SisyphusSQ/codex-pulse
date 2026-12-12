@@ -1,6 +1,7 @@
 package quotacapacity
 
 import (
+	"slices"
 	"testing"
 
 	reportingv1 "github.com/SisyphusSQ/codex-pulse/api/codexpulse/reporting/v1"
@@ -41,13 +42,12 @@ func TestForecastTargetsExcludeHistoricalCatalogEvenWhenObserved(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(out.Models) != 7 {
-		t.Fatal("wrong target model count", len(out.Models))
-	}
+	ids := make([]string, 0, len(out.Models))
 	for _, m := range out.Models {
-		if m.ID == "gpt-5.6-sol" {
-			t.Fatal("observed historical model leaked")
-		}
+		ids = append(ids, m.ID)
+	}
+	if len(ids) != len(in.Targets) || !slices.Contains(ids, "gpt-6.3-astra") || slices.Contains(ids, "gpt-5.6-sol") {
+		t.Fatal("forecast targets diverged from the supported series", ids)
 	}
 	for _, provider := range []string{"cursor", "grok", "agy"} {
 		if len(ForecastTargets(provider)) != 0 {

@@ -12,6 +12,7 @@ import {CacheHitRateCell} from '../components/CacheHitRate';
 import {CoverageNotice} from '../components/CoverageNotice';
 import {EmptyState,ErrorState,LoadingState} from '../components/QueryState';
 import {usageChartOption} from '../components/ModelTrend';
+import {modelLabel} from '../components/modelNames';
 export {usageChartOption} from '../components/ModelTrend';
 const Chart=lazy(()=>import('../components/Chart'));
 type Metric='tokens'|'cost';
@@ -31,7 +32,7 @@ export default function Usage(){
  const selection=chosen?.filter(v=>available.some(r=>key(r)===v))??available.slice(0,12).map(key);
  const option=useMemo(()=>data?usageChartOption(data,metric,selection):{},[data,metric,selection.join('\x00')]);
  return <section className="usage-page">
- <StatsFilters value={filter} onChange={changeFilter} refresh={()=>void query.refetch()} busy={query.isFetching} extra={<Select className="model-filter" aria-label="用量模型" value={filter.model} showSearch={{optionFilterProp:'label'}} onChange={model=>changeFilter({...filter,model})} options={[{value:'',label:'全部模型'},...[...new Set(available.map(r=>r.model))].map(value=>({value,label:value==='unknown'?'模型未归因':value}))]} />} />
+ <StatsFilters value={filter} onChange={changeFilter} refresh={()=>void query.refetch()} busy={query.isFetching} extra={<Select className="model-filter" aria-label="用量模型" value={filter.model} showSearch={{optionFilterProp:['label','value']}} onChange={model=>changeFilter({...filter,model})} options={[{value:'',label:'全部模型'},...[...new Set(available.map(r=>r.model))].map(value=>({value,label:value==='unknown'?'模型未归因':modelLabel(value)}))]} />} />
  {query.isPending?<LoadingState />:query.error&&!data?<ErrorState error={query.error} retry={()=>void query.refetch()} />:data&&<>
 
  <Card className="summary-band"><div className="metric-grid usage-kpis"><div><Statistic title="Token 总量" value={data.totals.total_tokens??'未知'} formatter={()=>tokens(data.totals.total_tokens)} /><div className="metric-note">输入 {tokens(data.totals.input_tokens)} · 输出 {tokens(data.totals.output_tokens)}</div></div>
@@ -40,7 +41,7 @@ export default function Usage(){
  <div><Statistic title="未定价记录" value={data.coverage.unpriced_facts} formatter={()=>integer(data.coverage.unpriced_facts)} /><div className="metric-note">缺失Token或价格不计作免费</div></div></div></Card>
  <CoverageNotice coverage={data.coverage} zone={filter.time_zone} />
  <Card title="按模型的用量趋势" className="section-card" extra={<Segmented aria-label="用量趋势指标" value={metric} onChange={v=>setMetric(v as Metric)} options={[{label:'Token',value:'tokens'},{label:'估算成本',value:'cost'}]} />}>
- <Select className="usage-model-selector" aria-label="趋势模型" mode="multiple" maxCount={12} maxTagCount="responsive" value={selection} onChange={setChosen} options={available.map(r=>({value:key(r),label:`${providerLabel(r.provider)} · ${r.model}`}))} placeholder="选择趋势模型" />
+ <Select className="usage-model-selector" aria-label="趋势模型" mode="multiple" showSearch={{optionFilterProp:['label','value']}} maxCount={12} maxTagCount="responsive" value={selection} onChange={setChosen} options={available.map(r=>({value:key(r),label:`${providerLabel(r.provider)} · ${modelLabel(r.model)}`}))} placeholder="选择趋势模型" />
 
  {available.length&&selection.length?<Suspense fallback={<LoadingState label="正在加载模型趋势…" />}><Chart option={option} height={300} label="按模型的真实用量折线" /></Suspense>:<EmptyState description="当前筛选范围暂无模型用量。" />}
  <div className="metric-note">最多12个模型 · 实际日桶 · 未知日期留空</div>
@@ -48,7 +49,7 @@ export default function Usage(){
  <Card size="small" className="section-card"><Descriptions size="small" column={{xs:1,md:3}} items={[...totalDetails(data.totals).slice(0,5),{key:'cache-rate',label:'范围缓存命中率',children:<CacheHitRateCell value={data.cache_hit_rate} />}]} /></Card>
  {data.cursor_pools.length>0&&<Card title="Cursor 用量池" className="section-card"><Table size="small" rowKey="key" pagination={false} dataSource={data.cursor_pools} columns={[{title:'用量池',render:(_,r)=>r.key==='cursor.models'?'Cursor Models':r.key==='cursor.other_models'?'Other Models':'未归类'},{title:'Token',...decimalSorter<Slice>(r=>r.totals.total_tokens,true),render:(_,r)=>tokens(r.totals.total_tokens)},{title:'Dashboard 上报费用',...decimalSorter<Slice>(r=>r.totals.reported_charge_micro_usd),render:(_,r)=>dollars(r.totals.reported_charge_micro_usd)},{title:'文档价目估算',...decimalSorter<Slice>(r=>r.totals.cost_micro_usd),render:(_,r)=>dollars(r.totals.cost_micro_usd)}]} /><Typography.Text type="secondary">上报费用已经包含适用的Cursor Token Rate，不再次相加；缺少归类证据保留未归类。</Typography.Text></Card>}
  <Card title="模型用量与成本" className="section-card"><Table<UsageModel> rowKey={key} size="small" dataSource={available} pagination={{pageSize:15,showSizeChanger:true}} scroll={{x:1080}} expandable={{expandedRowRender:r=><><Descriptions size="small" column={{xs:1,md:2}} items={totalDetails(r.totals)} /><div className="catalog-toolbar">{r.totals.pricing_versions.map(v=><Link key={v} to={`/pricing?provider=${r.provider}&model=${encodeURIComponent(r.model)}&version=${encodeURIComponent(v)}`}>查看 {v}</Link>)}</div></>}} columns={[
- {title:'模型',width:230,render:(_,r)=><><Typography.Text strong>{r.model==='unknown'?'模型未归因':r.model}</Typography.Text><div className="metric-note">{providerLabel(r.provider)}</div></>},
+ {title:'模型',width:230,render:(_,r)=><><Typography.Text strong title={r.model}>{r.model==='unknown'?'模型未归因':modelLabel(r.model)}</Typography.Text><div className="metric-note">{providerLabel(r.provider)}</div></>},
  {title:'输入',align:'right',...decimalSorter<UsageModel>(r=>r.totals.input_tokens),render:(_,r)=>tokens(r.totals.input_tokens)},{title:'缓存读取',align:'right',...decimalSorter<UsageModel>(r=>r.totals.cached_tokens),render:(_,r)=>tokens(r.totals.cached_tokens)},{title:'缓存命中率',align:'right',render:(_,r)=><CacheHitRateCell value={r.cache_hit_rate} />},
  {title:'输出',align:'right',...decimalSorter<UsageModel>(r=>r.totals.output_tokens),render:(_,r)=>tokens(r.totals.output_tokens)},{title:'总 Token',align:'right',...decimalSorter<UsageModel>(r=>r.totals.total_tokens,true),render:(_,r)=>tokens(r.totals.total_tokens)},
  {title:'估算成本',align:'right',...decimalSorter<UsageModel>(r=>r.totals.cost_micro_usd),render:(_,r)=>r.provider==='opencode'?'未计价':<>{dollars(r.totals.cost_micro_usd)}{r.totals.cost_status==='partial'&&<div className="metric-note">已知小计</div>}</>},

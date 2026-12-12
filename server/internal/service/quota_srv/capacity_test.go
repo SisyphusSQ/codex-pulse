@@ -32,7 +32,7 @@ func TestCapacityRequiresCompletePublishedConsumptionAndAccountScope(t *testing.
 			continue
 		}
 		c := centerfixture.Contribution(2_500_000, at)
-		c.Model = new("gpt-6.2-sol")
+		c.Model = new("gpt-6.2-astra")
 		c.ID = reportingv1.ContributionID("codex", snapshot.SessionID, c, 0)
 		snapshot.Contributions = append(snapshot.Contributions, c)
 		ids = append(ids, c.ID)
@@ -50,6 +50,16 @@ func TestCapacityRequiresCompletePublishedConsumptionAndAccountScope(t *testing.
 	after, err := s.Capacity(t.Context(), admin, q)
 	if err != nil || len(after.Windows) != 1 || after.Windows[0].Recent.Tokens.Value == nil || *after.Windows[0].Recent.Tokens.Value != "40000000" {
 		t.Fatal("published complete facts did not calibrate actual short window", after, err)
+	}
+	foundPolicy := false
+	for _, m := range after.Windows[0].Models {
+		if m.ID == "gpt-6.3-astra" {
+			foundPolicy = m.Estimate.Method == "policy_reference" && m.Estimate.Basis != nil && m.Estimate.Basis.BaselineSamples == 4 &&
+				m.Estimate.Tokens.Value != nil && *m.Estimate.Tokens.Value == "120000000"
+		}
+	}
+	if after.Windows[0].WindowMinutes != 300 || !foundPolicy {
+		t.Fatal("published 6.2 evidence did not reach the 6.3 conditional forecast", after.Windows[0])
 	}
 	// 第二台设备的相同历史不能让已选设备的端点全部因 epoch 不同而失效。
 	sendQuota(t, reporting, clients[1], b)
@@ -71,7 +81,7 @@ func TestCapacityRequiresCompletePublishedConsumptionAndAccountScope(t *testing.
 		t.Fatal("another Home changed a scoped capacity estimate", err)
 	}
 	late := centerfixture.Contribution(500_000, start+5*60000)
-	late.Model = new("gpt-6.2-sol")
+	late.Model = new("gpt-6.2-astra")
 	late.ID = reportingv1.ContributionID("codex", snapshot.SessionID, late, 0)
 	snapshot.Revision++
 	snapshot.Contributions = append(snapshot.Contributions, late)

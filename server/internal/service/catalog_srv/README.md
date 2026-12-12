@@ -1,5 +1,9 @@
 # 中心参考价目维护
 
+`models-20261212.json` 与 `releases-20261212.json` 追加 GPT-6.3 Astra（TOO-784）。[发布日期](https://developers.openai.com/api/docs/changelog)为 2026-12-11，核对日为 2026-12-12。当前目录 `reference-2026-12-12` 与本机历史版本 `openai-api-2026-12-11` 独立，后者也用于 DSH 的 openai-codex 路由。原有模型与订阅快照保留各自版本和核对日。
+
+[API 价格](https://developers.openai.com/api/docs/models/gpt-6.3-astra)包含 Standard、Fast 和 Batch 的短长上下文与 30 分钟、12 小时缓存写入。单次请求输入超过 272,000 Token 时整次使用长上下文价。后台完成窗口折扣仅在适用说明展示，不推断实际请求条件。[购买 Credits](https://learn.chatgpt.com/docs/pricing)单列 Standard、Fast 和截至 2026-12-31 的 Business 例外，并标明音频、视频的输入口径。无 Ultrafast 或 Flex 价目。订阅内可用量不改变 API 单价或购买 Credits 单价。
+
 `models-20261118.json` 和 `releases-20261118.json` 在既有快照上追加 GPT-6.2 Astra 与 Sol。公开 API 价覆盖 Standard、Batch、Fast、Ultrafast、长短上下文和 30 分钟／12 小时缓存写入。Codex Credits 单独显示，Ultrafast 促销与 2027-03-01（太平洋时间）后的费率按适用期标注。基础消费估算继续读取本机历史目录，上报由新修订补齐 6.2 已有用量。
 
 模型基线为 `models-20261027.json`，在 2026-10-02 目录上增补 GPT-6.1 Terra。旧条目保留原始版本与核对日期，`models-20261002.json` 保留为旧快照。订阅入口仍为 `plans-20261002.json`，不因模型目录更新刷新订阅核对日。字段记录计费平台、模式、模态/单位、货币、nullable价格、来源和版本。来源分别为OpenAI API/Codex pricing、Cursor models-and-pricing、xAI developer pricing及Grok pricing/FAQ。完整来源URL留在每条记录，缺失价格保持NULL。

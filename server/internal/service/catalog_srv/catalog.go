@@ -24,6 +24,9 @@ var publicModels []byte
 //go:embed models-20261118.json
 var publicModels20261118 []byte
 
+//go:embed models-20261212.json
+var publicModels20261212 []byte
+
 //go:embed plans-20261002.json
 var publicPlans []byte
 
@@ -54,26 +57,32 @@ func (s *Catalog) Current(ctx context.Context, p access_dto.Principal) (out cata
 	return
 }
 
+// 只拼接显式指定的基线和增量，旧的全量快照不重复导入。
+func readSnapshots[T any](baseline []byte, additions ...[]byte) ([]T, error) {
+	var all []T
+	if err := json.Unmarshal(baseline, &all, json.RejectUnknownMembers(true)); err != nil {
+		return nil, fmt.Errorf("baseline: %w", err)
+	}
+	for i, snapshot := range additions {
+		var rows []T
+		if err := json.Unmarshal(snapshot, &rows, json.RejectUnknownMembers(true)); err != nil {
+			return nil, fmt.Errorf("addition %d: %w", i, err)
+		}
+		all = append(all, rows...)
+	}
+	return all, nil
+}
+
 func (s *Catalog) current(ctx context.Context) (out catalog_vo.Response, err error) {
-	out.Version = "reference-2026-11-18"
-	out.Models = []catalog_vo.Model{}
-	out.Plans = []catalog_vo.Plan{}
-	if err = json.Unmarshal(publicModels, &out.Models, json.RejectUnknownMembers(true)); err != nil {
+	out.Version = "reference-2026-12-12"
+	out.Models, err = readSnapshots[catalog_vo.Model](publicModels, publicModels20261118, publicModels20261212)
+	if err != nil {
 		return out, fmt.Errorf("read public model catalog: %w", err)
 	}
-	var additions []catalog_vo.Model
-	if err = json.Unmarshal(publicModels20261118, &additions, json.RejectUnknownMembers(true)); err != nil {
-		return out, fmt.Errorf("read public model catalog additions: %w", err)
-	}
-	out.Models = append(out.Models, additions...)
-	if err = json.Unmarshal(publicPlans, &out.Plans, json.RejectUnknownMembers(true)); err != nil {
+	out.Plans, err = readSnapshots[catalog_vo.Plan](publicPlans, publicPlans20261126)
+	if err != nil {
 		return out, fmt.Errorf("read public plan catalog: %w", err)
 	}
-	var planAdditions []catalog_vo.Plan
-	if err = json.Unmarshal(publicPlans20261126, &planAdditions, json.RejectUnknownMembers(true)); err != nil {
-		return out, fmt.Errorf("read public plan catalog additions: %w", err)
-	}
-	out.Plans = append(out.Plans, planAdditions...)
 	openAICatalog := pricing.BuiltinOpenAICatalog()
 	for _, version := range openAICatalog {
 		for _, m := range version.Models {

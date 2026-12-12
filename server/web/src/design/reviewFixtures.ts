@@ -11,21 +11,26 @@ import {dayjs} from '../format';
 import {heatmapDays,modelSeries,modelRows,sampleTotals,sessions,projects} from './fixtures';
 import publicModels from '../../../internal/service/catalog_srv/models-20261027.json';
 import publicModelsAdditions from '../../../internal/service/catalog_srv/models-20261118.json';
+import astra63Models from '../../../internal/service/catalog_srv/models-20261212.json';
 import publicPlans from '../../../internal/service/catalog_srv/plans-20261002.json';
 import publicPlansAdditions from '../../../internal/service/catalog_srv/plans-20261126.json';
 import releases from '../../../internal/service/catalog_srv/releases-20261027.json';
 import releasesAdditions from '../../../internal/service/catalog_srv/releases-20261118.json';
 import releasesAgy from '../../../internal/service/catalog_srv/releases-20261126.json';
+import astra63Release from '../../../internal/service/catalog_srv/releases-20261212.json';
 
 export type ReviewScenario='current'|'expired'|'conflict'|'unknown'|'empty'|'error'|'anonymous';
-export const reviewNow=Date.UTC(2026,10,26,8,30);
+export const reviewNow=Date.UTC(2026,11,12,8,30);
 const agyVerifiedAt=Date.UTC(2026,10,25);
 const agyCarbonPhase2At=Date.UTC(2026,11,1);
 const key=(model:string)=>model.toLowerCase().replace(/\s+/g,'-');
-const releaseByModel=new Map([...releases,...releasesAdditions,...releasesAgy].flatMap(r=>r.models.map(model=>[key(model),{released_at_ms:Date.parse(`${r.released_on}T00:00:00Z`),release_source_url:r.source_url}] as const)));
+const releaseByModel=new Map([...releases,...releasesAdditions,...releasesAgy,...astra63Release].flatMap(r=>r.models.map(model=>[key(model),{released_at_ms:Date.parse(`${r.released_on}T00:00:00Z`),release_source_url:r.source_url}] as const)));
 const agyRelease=(model:string)=>releaseByModel.get(key(model))??releaseByModel.get(key(model).replace(/-(?:thinking|xhigh|high|medium|low|max|tiered|extra-low|preview)$/,''));
-const models:ModelPrice[]=[...publicModels,...publicModelsAdditions].map(r=>({...r,evidence:'current' as const,...releaseByModel.get(key(r.model))})).sort((a,b)=>(b.released_at_ms??-Infinity)-(a.released_at_ms??-Infinity)||a.model.localeCompare(b.model)||a.key.localeCompare(b.key));
-const history:ModelPrice[]=models.filter(r=>r.provider==='codex'&&r.model==='gpt-6.1-sol'&&r.mode==='Standard · 短上下文').map(r=>({...r,key:'synthetic:history:gpt-6.1-sol',evidence:'historical',version:'openai-api-2026-09-29',cache_write_price:null,effective_from_ms:Date.UTC(2026,8,29),notes:'合成历史证据，演示版本查阅；不读取实际历史费用。'}));
+const models:ModelPrice[]=[...publicModels,...publicModelsAdditions,...astra63Models].map(r=>({...r,evidence:'current' as const,...releaseByModel.get(key(r.model))})).sort((a,b)=>(b.released_at_ms??-Infinity)-(a.released_at_ms??-Infinity)||a.model.localeCompare(b.model)||a.key.localeCompare(b.key));
+const history:ModelPrice[]=models.filter(r=>r.provider==='codex'&&['gpt-6.1-sol','gpt-6.3-astra'].includes(r.model)&&r.mode==='Standard · 短上下文').map(r=>({
+ ...r,key:'synthetic:history:'+r.model,evidence:'historical',version:r.model==='gpt-6.3-astra'?'openai-api-2026-12-11':'openai-api-2026-09-29',
+ cache_write_price:null,effective_from_ms:r.released_at_ms??null,notes:'合成历史证据，演示版本查阅，不读取实际历史费用。'
+}));
 const agyCatalogNotes='Antigravity 公开 API 参考价格目录，按请求时间适用生效阶段单价；不是实际订阅账单，未收录模型保持未定价。';
 const agyModels:ModelPrice[]=[
  {key:'agy:gemini-4-carbon:agy-api-2026-11-25:phase1:reference',provider:'agy',model:'gemini-4-carbon',mode:'Antigravity · API 参考目录 (phase1)',currency:'USD',unit:'1M tokens',input_price:'2',cached_price:'0.1',cache_write_price:null,output_price:'10',version:'agy-api-2026-11-25:phase1',source_url:'agy_provider_api_pricing',verified_at_ms:agyVerifiedAt,effective_from_ms:agyVerifiedAt,evidence:'current',notes:agyCatalogNotes},
@@ -35,7 +40,7 @@ const agyModels:ModelPrice[]=[
  {key:'agy:claude-opus-4-6-thinking:agy-api-2026-11-25:reference',provider:'agy',model:'claude-opus-4-6-thinking',mode:'Antigravity · API 参考目录',currency:'USD',unit:'1M tokens',input_price:'5',cached_price:'0.5',cache_write_price:null,output_price:'25',version:'agy-api-2026-11-25',source_url:'agy_provider_api_pricing',verified_at_ms:agyVerifiedAt,effective_from_ms:agyVerifiedAt,evidence:'current',notes:agyCatalogNotes,...agyRelease('claude-opus-4-6-thinking')},
  {key:'agy:observed:gemini-experimental-preview',provider:'agy',model:'gemini-experimental-preview',mode:'已观测 · 参考价未知',currency:'USD',unit:'未知',input_price:null,cached_price:null,cache_write_price:null,output_price:null,version:'',source_url:'',verified_at_ms:0,effective_from_ms:null,evidence:'observed',notes:'保留实际模型名；没有匹配公开价格证据，不猜价或视为免费。'},
 ];
-export const reviewCatalog:Catalog={version:'reference-2026-11-18',models:[...models,...history,...agyModels,{key:'codex:observed:unpublished-model',provider:'codex',model:'unpublished-model',mode:'已观测 · 参考价未知',currency:'USD',unit:'未知',input_price:null,cached_price:null,cache_write_price:null,output_price:null,version:'',source_url:'',verified_at_ms:0,effective_from_ms:null,evidence:'observed',notes:'设计用未知型号；没有发布日期和公开价格。'}],plans:[...publicPlans,...publicPlansAdditions] as PlanPrice[]};
+export const reviewCatalog:Catalog={version:'reference-2026-12-12',models:[...models,...history,...agyModels,{key:'codex:observed:unpublished-model',provider:'codex',model:'unpublished-model',mode:'已观测 · 参考价未知',currency:'USD',unit:'未知',input_price:null,cached_price:null,cache_write_price:null,output_price:null,version:'',source_url:'',verified_at_ms:0,effective_from_ms:null,evidence:'observed',notes:'设计用未知型号；没有发布日期和公开价格。'}],plans:[...publicPlans,...publicPlansAdditions] as PlanPrice[]};
 
 const definitions=[
  ...modelRows.slice(0,4).map((m,i)=>({...m,provider:m.provider.toLowerCase(),model:['gpt-6.1-sol','gpt-4.1','Claude Sonnet 5.5','grok-4.7'][i]})),
@@ -277,7 +282,7 @@ export const reviewDevices:Device[]=[{id:'machine-one',name:'SQMC03',revoked_at_
 export const reviewClients:Client[]=[{id:'story-browser',name:'Storybook · 合成管理浏览器',purpose:'admin',created_at_ms:quotaNow,expires_at_ms:null,revoked_at_ms:null,last_received_at_ms:null},{id:'machine-one',name:'SQMC03',purpose:'collector',created_at_ms:quotaNow,expires_at_ms:null,revoked_at_ms:null,last_received_at_ms:reviewNow}];
 export function reviewSubscription(account:string):Subscription {
  const plan=account==='account-agy'?'Google AI Ultra':account==='account-one'?'Pro':'Plus';
- return {account_key:account,revision:'1',alias:null,automatic_plan:plan,manual_plan:null,resolved_plan:plan,date_kind:'monthly_renewal',renewal_day:15,membership_date:null,next_date:'2026-12-15',day_delta:19,date_state:'future',time_zone:'Asia/Shanghai',updated_at_ms:reviewNow};
+ return {account_key:account,revision:'1',alias:null,automatic_plan:plan,manual_plan:null,resolved_plan:plan,date_kind:'monthly_renewal',renewal_day:15,membership_date:null,next_date:'2026-12-15',day_delta:3,date_state:'future',time_zone:'Asia/Shanghai',updated_at_ms:reviewNow};
 }
 const baseSessions:SessionRecord[]=sessions.map(s=>({id:s.key,provider:s.provider.toLowerCase(),session_id:s.key,title:s.title,session_kind:'interactive',project_id:projects.find(p=>p.name===s.project)?.key??'unknown',project_group_id:projects.find(p=>p.name===s.project)?.key??'unknown',project_name:s.project,created_at_ms:quotaNow-86400000,last_active_at_ms:quotaNow,collected_at_ms:quotaNow,complete:true,conflict:false,sources:[{id:`source-${s.key}`,client_id:'machine-one',client_name:'SQMC03',collected_at_ms:reviewNow,revision:2,source_kind:'synthetic',complete:true,deleted:false}],totals:totals(s.tokens,s.cost)}));
 const agySessions:SessionRecord[]=[

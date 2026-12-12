@@ -4,7 +4,7 @@
 
 `GET /api/v1/quotas/capacity` 要求管理员会话，接受 `account_key`、`provider=codex|cursor|grok|agy`、`client_id`，不接受 `window_key`。没有 `account_key` 时须明确四平台之一，仅返回范围内的身份未确认候选；AGY 没有当前账号目录时为空，Cursor/Grok 为空。匿名/collector 沿用 401/403，非法参数 400，预算超限 413；查询不触发采集端刷新。
 
-响应 `data` 包含 `version`、`evaluated_at_ms`、`scope=center_observed_only`、`windows`、`constraints`。每个窗口绑定账号、池、真实起止、原始观测/评估时间、规则/价格版本、预算单位及完整样本证据，含默认 `recent` 和所有 `models` 情景。估算的 `tokens` / `api_micros` / `full_tokens` / `full_api_micros` 均为 `{value: 十进制字符串或null, reason}`，Token 与费用可以分别未知。`method` 为 `none|recent_calibration|official_rate|model_calibration|api_reference|confirmed_zero`。`constraints` 只在同一池、模型与费率条件的必要窗口间求连续可用最小值；必要窗口未知时不声称完整容量。
+响应 `data` 包含 `version`、`evaluated_at_ms`、`scope=center_observed_only`、`windows`、`constraints`。每个窗口绑定账号、池、真实起止、原始观测/评估时间、规则/价格版本、预算单位及完整样本证据，含默认 `recent` 和所有 `models` 情景。估算的 `tokens` / `api_micros` / `full_tokens` / `full_api_micros` 均为 `{value: 十进制字符串或null, reason}`，Token 与费用可以分别未知。`method` 为 `none|recent_calibration|official_rate|model_calibration|api_reference|policy_reference|reference_budget|confirmed_zero`。`constraints` 只在同一池、模型与费率条件的必要窗口间求连续可用最小值。必要窗口未知时不声称完整容量。
 
 账号、证明、原始观测、稳定事实和发布贡献共用只读快照。最多 1024 个有效范围证明、200000 条被检查事实、每窗口 100000 条观测、2048 个模型；超限拒绝，不截断训练。中心只接纳已完成发布且数量、ID 集合摘要完全一致的范围，未知分量不能以可计价小计替代。Cursor/Grok 保持空模型；AGY 仅保留当前目录中的模型及未知原因；API 目录不证明当前账号可使用。订阅百分比与独立购买 Credits 分开。
 
@@ -75,11 +75,32 @@ Pace 接受 window_key，当前与历史每周期最多 512 个真实显示点�
 - 账号身份仅使用 64 位 SHA-256 `account_scope` 摘要与非敏感标准化 `plan`（不含邮箱原文）；多机同账号观测按 `(provider, account_key, limit_id, window_kind, window_minutes)` 聚合仲裁，不相加设备百分比，同时保留各设备 `client_id` 证据供 `client_id` 筛选。
 - 复用共享 `ComputeQuotaWindow` 与 `ComputePaceWindow`，支持 `/api/v1/quotas`、`view=summary`/`evidence`、`/api/v1/quotas/accounts` 与 `/api/v1/quotas/pace`。
 
-### TOO-769 中心容量口径 v3
+### 中心容量口径 v4（TOO-769、TOO-784）
 
-`GET /api/v1/quotas/capacity?provider=codex&account_key=...` 仍要求管理员会话，并遵守 `client_id`、账号和 Home 来源边界。算法版本为 `quota-capacity-v3`，只返回 Codex 的 GPT-6 Astra 起目标型号及 AGY 当前账号模型；Cursor/Grok 无预测模型。历史计价目录不等于预测目录。
+`GET /api/v1/quotas/capacity?provider=codex&account_key=...` 仍要求管理员会话，并遵守 `client_id`、账号和 Home 来源边界。算法版本为 `quota-capacity-v4`，只返回 Codex 的 GPT-6 Astra 起目标型号及 AGY 当前账号模型。Cursor/Grok 无预测模型。历史计价目录与预测目录分开维护。
 
 `windows[].models[]` 的 `estimate.full_tokens` / `full_api_micros` 为主口径，`tokens` / `api_micros` 为当前剩余。`method=model_calibration` 为直接单模型实测，`api_reference` 为已校准同池预算的参考估算。新增 `samples`（有效纯模型区间数）、`rate_pp_per_usd`（百分点/美元，十进制字符串或 null）、`multiplier`（相对同池同窗口实测基准，十进制字符串或 null），`windows[].baseline_model` 标识基准。没有基准不输出假定1×。缺值保留指标原因，不将未知视为零；额度耗尽时保留已知整窗容量。独立 Credits 只显示当前余额容量。
+
+#### GPT-6.3 Astra
+
+Codex 订阅窗口返回 `window_minutes`。`gpt-6.3-astra` 追加在原有倍率基准顺序末尾。自身纯模型样本达到至少 3 个有效区间、累计至少 30 分钟且额度变化达到 `max(5pp, 5 × 精度)` 时，直接返回 `model_calibration`，不叠加政策倍数。
+
+自身样本不足时，只有同账号、同 `codex` 池、同套餐规则、同窗口长度的 GPT-6.2 Astra 纯模型实测也达到上述门槛，才可返回 `policy_reference`。政策适用明确的 Plus、Pro（含 prolite、pro5x、pro20x）和 Business。中心窗口筛选仍只纳入前述 Plus 与 Pro 系列。其他套餐、混用区间、已知非 Standard 档位均不能提供此基准。证据不足时保留 `evidence_sparse` 或具体不可用原因，不按相同 API 单价借用整池容量。确认耗尽时剩余为 0，整窗容量仍须有依据。
+
+依据 [OpenAI 的订阅用量说明](https://openai.com/index/introducing-gpt-6-3-astra/)，假设 6.2 样本和 6.3 均使用 Standard，且输入、缓存、输出结构不变，以 6.2 实测整窗用量的约 3 倍估算 6.3 情景，再按 6.3 单价计算 API 等价费用。该假设不确认实际速度或账号访问权限，不改变 `recent`、其他模型或购买 Credits。情景的 `samples` 仍为 6.3 自身样本数，`multiplier`、`rate_pp_per_usd` 均为 null。`estimate.basis` 返回以下依据。
+
+| 字段 | 值或含义 |
+| --- | --- |
+| `source` / `version` | `codex_astra_standard` / `codex-astra-standard-2026-12-11` |
+| `token_basis` / `usage_factor` | `assumed_standard` / `"3"`（近似倍数） |
+| `baseline_model` / `baseline_samples` | `gpt-6.2-astra` / 6.2 纯模型有效区间数 |
+| `source_url` | 上述官方政策链接 |
+
+`constraints` 无法表达速度假设。政策情景只在单窗模型行展示，约束值保留 `constraint_unknown`。若同一账号、池、模型及档位的任一必要窗口已确认耗尽（`state=exhausted` 且剩余为 0），跨窗约束确定为 0，`limiting_window` 指向耗尽窗口，与窗口顺序无关。正余额估算向下取整所得的 0 不作为耗尽证据。
+
+购买 Credits 走独立的 `official_rate` 路径，规则版本为 `codex-credits-standard-2026-12-11`。按照 [Codex Standard 费率](https://learn.chatgpt.com/docs/pricing)，6.3 每百万未缓存输入、缓存读取和输出 Token 分别需要 200、10、1000 Credits。输出含推理，缓存写入不单独计费。
+
+#### AGY
 
 AGY 优先使用来源明确声明的共享组，`pool=agy.group:<key>`，并返回 `pool_name`、`window_minutes`；旧元数据仍为 `agy.model:<id>`。组成员、模型档位、5h/周窗必须有来源声明，不按名称或相同比例猜测。已声明窗口但未提供reset时仍保留 `reset_ms=0,start_ms=0`，可给带假设的参考容量，不伪造周期起点。
 

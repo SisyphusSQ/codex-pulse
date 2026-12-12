@@ -3,7 +3,7 @@ package quotacapacity
 
 import "github.com/SisyphusSQ/codex-pulse/internal/quotaevidence"
 
-const Version = "quota-capacity-v3"
+const Version = "quota-capacity-v4"
 
 const (
 	DayMS           = int64(86_400_000)
@@ -24,9 +24,11 @@ type Model struct {
 	ID, Name, Pool, Variant string
 	Support, Access         string
 	AccessAtMS              int64
-	API                     Rates
-	Official                *Rates
-	OfficialUnit            string
+	// referencePool 保留确认访问前的参考目录归属，回测不能用未来消费推断权限或池。
+	referencePool string
+	API           Rates
+	Official      *Rates
+	OfficialUnit  string
 }
 
 type Budget struct {
@@ -80,6 +82,10 @@ type EstimateBasis struct {
 	TokenBasis            string  `json:"token_basis"`
 	FullAPIMicros         string  `json:"full_api_micros"`
 	InputMicrosPerMillion *string `json:"input_micros_per_million,omitempty"`
+	BaselineModel         string  `json:"baseline_model,omitempty"`
+	BaselineSamples       int64   `json:"baseline_samples,omitempty"`
+	UsageFactor           string  `json:"usage_factor,omitempty"`
+	SourceURL             string  `json:"source_url,omitempty"`
 }
 
 type Scenario struct {

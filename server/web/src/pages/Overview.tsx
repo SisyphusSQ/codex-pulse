@@ -7,6 +7,7 @@ import type { EChartsCoreOption } from 'echarts/core';
 import { getDevices, getAnnual, getBreakdown, statsParams, type StatsFilter, type Decimal, type Slice } from '../api/statistics';
 import { getUsage, type Usage } from '../api/usage';
 import { usageChartOption } from '../components/ModelTrend';
+import { modelLabel } from '../components/modelNames';
 import { SourceTable } from '../components/SourceTable';
 import { IndependentOverviewActivity, MachineUsage, sessionsTarget } from '../components/OverviewActivity';
 import { decimalSorter } from '../components/sorting';
@@ -28,9 +29,11 @@ const metricCoordinate = (value: Decimal, metric: Metric) => value === null ? nu
 const tooltip = { renderMode: 'richText' as const, confine: true };
 const palette = ['#2678f5', '#3e9e82', '#8a70cf', '#d3a34b', '#6b8aad', '#c0779b'];
 
+const sliceLabel = (name: string) => providerNames[name] ?? modelLabel(name);
+
 function SliceTable({ rows }: { rows: Slice[] }) {
   return <Table<Slice> size="small" rowKey="key" dataSource={rows} pagination={rows.length > 8 ? { pageSize: 8, showSizeChanger: false } : false} scroll={{ x: 420 }} columns={[
-    { title: '名称', dataIndex: 'name', render: (name: string) => providerNames[name] ?? name },
+    { title: '名称', dataIndex: 'name', render: (name: string) => sliceLabel(name) },
     { title:'会话',align:'right',...decimalSorter<Slice>(r=>r.totals.sessions),render:(_,row)=>integer(row.totals.sessions) },
     { title: 'Token', align: 'right', ...decimalSorter<Slice>(r=>usageDecimal(r.totals,'total_tokens'),true), render: (_, row) => usageTokens(usageDecimal(row.totals,'total_tokens')) },
     { title: 'API 等价成本', align: 'right', ...decimalSorter<Slice>(r=>usageDecimal(r.totals,'cost_micro_usd')), render: (_, row) => <UsageCost value={usageDecimal(row.totals,'cost_micro_usd')} status={row.totals.cost_status}/> },
@@ -49,18 +52,18 @@ function Distribution({ rows, title }: { rows: Slice[]; title: string }) {
   const option = useMemo<EChartsCoreOption>(() => ({
     tooltip: { ...tooltip, trigger: 'item', formatter: (params: unknown) => {
       const row = slices[(params as { dataIndex: number }).dataIndex];
-      return row ? `${providerNames[row.name] ?? row.name}\n${metricLabel(metricValue(row, metric), metric)}` : '';
+      return row ? `${sliceLabel(row.name)}\n${metricLabel(metricValue(row, metric), metric)}` : '';
     } },
     series: [{ type: 'pie', radius: ['60%', '82%'], center: ['50%', '50%'], padAngle: 1.4, minAngle: 0,
       label: { show: false }, labelLine: { show: false }, itemStyle: { borderRadius: 3 },
-      data: slices.map((row, index) => ({ name: providerNames[row.name] ?? row.name, value: metricCoordinate(metricValue(row, metric), metric), itemStyle: { color: color(row, index) } })) }],
+      data: slices.map((row, index) => ({ name: sliceLabel(row.name), value: metricCoordinate(metricValue(row, metric), metric), itemStyle: { color: color(row, index) } })) }],
   }), [slices, metric]);
   return <Card title={title} className="overview-distribution" extra={<Segmented aria-label={`${title}指标`} size="small" options={metricOptions} value={metric} onChange={value => setMetric(value as Metric)} />}>
     {slices.length ? <div className="distribution-layout">
       <div className="distribution-chart"><Suspense fallback={<LoadingState label="正在加载图表…" />}><Chart option={option} label={`${title}环图`} height={228} /></Suspense><span className="donut-caption" style={{ color: token.colorTextSecondary }}>{metric === 'tokens' ? 'Token' : 'API 等价成本'}</span></div>
       <div className="distribution-legend">{slices.slice(0, 8).map((row, index) => <div className="distribution-legend-row" key={row.key}>
         <span className="distribution-dot" style={{ background: color(row, index) }} />
-        <Tooltip title={providerNames[row.name] ?? row.name}><span className="distribution-name">{providerNames[row.name] ?? row.name}</span></Tooltip>
+        <Tooltip title={sliceLabel(row.name)}><span className="distribution-name">{sliceLabel(row.name)}</span></Tooltip>
         <span className="numeric">{metricLabel(metricValue(row, metric), metric)}</span>
       </div>)}{slices.length > 8 && <div className="metric-note">另有 {slices.length - 8} 项，环图已包含；见全部明细</div>}</div>
     </div> : <EmptyState description={rows.some(row=>metricValue(row,metric)===null)?metric==='cost'?'暂无计价数据':'暂无用量数据':'暂无用量'} />}
@@ -88,7 +91,7 @@ function OverviewUsageTrend({ filter, usage }: { filter: StatsFilter; usage: { d
     <Card className="section-card overview-trend" title={<div className="trend-title"><span>模型用量趋势</span>{coverage && <span className="metric-note">{coverage.stale?'采集陈旧 · ':''}{coverage.collected_at_ms===null?'暂无采集':`更新 ${dayjs(coverage.collected_at_ms).tz(filter.time_zone).format('MM-DD HH:mm')}`}</span>}{usage.data?.cache_hit_rate?.basis_points!=null&&<span className="metric-note">范围缓存命中率 <CacheHitRateCell value={usage.data.cache_hit_rate} /></span>}</div>} extra={<div className="overview-chart-controls">
       <Segmented aria-label="图表指标" size="small" options={metricOptions} value={metric} onChange={value => setMetric(value as Metric)} />
     </div>}>
-      <Select aria-label="概览趋势模型" className="usage-model-selector" mode="multiple" maxCount={12} maxTagCount="responsive" value={selection} onChange={setChosen} options={available.map(r=>({value:`${r.provider}:${r.model}`,label:`${providerLabel(r.provider)} · ${r.model==='unknown'?'模型未归因':r.model}`}))} placeholder="选择趋势模型" />
+      <Select aria-label="概览趋势模型" className="usage-model-selector" mode="multiple" showSearch={{optionFilterProp:['label','value']}} maxCount={12} maxTagCount="responsive" value={selection} onChange={setChosen} options={available.map(r=>({value:`${r.provider}:${r.model}`,label:`${providerLabel(r.provider)} · ${r.model==='unknown'?'模型未归因':modelLabel(r.model)}`}))} placeholder="选择趋势模型" />
       {usage.isPending?<LoadingState label="正在读取模型日桶…" />:usage.error&&!usage.data?<ErrorState error={usage.error} retry={()=>void usage.refetch()} />:<>
         {selection.length && usage.data?<UsageChart data={usage.data} metric={metric} selection={selection} />:<EmptyState description="暂无模型用量" />}
       </>}

@@ -382,3 +382,111 @@ func TestPageRestoresIdentityWhenCachedInputAppearsLater(t *testing.T) {
 		t.Fatal("same-total cache correction rejected")
 	}
 }
+
+// Canonical continuation pages keep the root ID in both header fields, but
+// reference the preceding page's file suffix and the cumulative line ordinal.
+func TestRolloutThreadSuffixUsesCumulativeOrdinals(t *testing.T) {
+	const session = "00000000-0000-4000-8000-000000000001"
+	const middle = "00000000-0000-4000-8000-000000000002"
+	const last = "00000000-0000-4000-8000-000000000003"
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(home, "sessions")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	prefix := filepath.Join(dir, "rollout-2026-12-12T01-02-03-"+session)
+	write := func(path string, data []byte) {
+		t.Helper()
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	page := func(base *historyBase, n int64) string {
+		header, err := json.Marshal(map[string]any{"type": "session_meta", "payload": pageMeta{ID: session, Session: session, Base: base}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(header) + "\n" + `{"type":"turn_context","payload":{"model":"gpt-6.3-astra","effort":"persistent"}}` + "\n" + tokenLine("2026-12-12T01:03:00Z", n, 0, 0, 0) + "\n"
+	}
+	first := strings.Replace(page(nil, 100), "gpt-6.3-astra", "gpt-6.2-astra", 1)
+	enc, err := zstd.NewWriter(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(prefix+".jsonl.zst", enc.EncodeAll([]byte(first), nil))
+	enc.Close()
+	base := historyBase{Thread: session, Ordinal: int64(strings.Count(first, "\n")), Bytes: int64(len(first))}
+	second := page(&base, 150)
+	path := prefix + "_" + middle + ".jsonl"
+	write(path, []byte(second+tokenLine("2026-12-12T01:05:00Z", 600, 0, 0, 0)+"\n"))
+	leaf := prefix + "_" + last + ".jsonl"
+	next := historyBase{Thread: middle, Ordinal: base.Ordinal + int64(strings.Count(second, "\n")), Bytes: int64(len(second))}
+	preview := func(b historyBase) (PagePreview, error) {
+		write(leaf, []byte(page(&b, 170)))
+		return PreviewRolloutPages(t.Context(), home, leaf, session, time.Unix(0, 0), time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC))
+	}
+	if got, err := preview(next); err != nil || !reflect.DeepEqual(got.TokensByPage, []int64{100, 50, 20}) {
+		t.Fatalf("multi-page prefix lost or charged twice: %+v %v", got, err)
+	}
+	for _, bad := range []historyBase{
+		{Thread: middle, Ordinal: next.Ordinal - base.Ordinal, Bytes: next.Bytes},
+		{Thread: middle, Ordinal: next.Ordinal + 1, Bytes: next.Bytes},
+		{Thread: middle, Ordinal: next.Ordinal, Bytes: next.Bytes - 1},
+		{Thread: last, Ordinal: next.Ordinal, Bytes: next.Bytes},
+	} {
+		if _, err := preview(bad); !errors.Is(err, errPageHistory) {
+			t.Fatal("accepted unproven boundary", bad, err)
+		}
+	}
+	duplicate := strings.Replace(path, "T01-02-03-", "T01-02-04-", 1)
+	write(duplicate, []byte(second))
+	if _, err := preview(next); !errors.Is(err, errPageHistory) {
+		t.Fatal("accepted ambiguous predecessor", err)
+	}
+	if err := os.Remove(duplicate); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path, filepath.Join(dir, "renamed_"+middle+".jsonl")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := preview(next); !errors.Is(err, errPageHistory) {
+		t.Fatal("trusted suffix on noncanonical filename", err)
+	}
+}
+
+func TestSuffixPageBoundaryRequiresBothIdentitiesAndPhysicalOrdinal(t *testing.T) {
+	const id = "00000000-0000-4000-8000-000000000001"
+	const thread = "00000000-0000-4000-8000-000000000002"
+	const sibling = "00000000-0000-4000-8000-000000000003"
+	const prefix = "rollout-2026-12-12T01-02-03-"
+	check := func(previous, lines, offset uint32, compressed bool) bool {
+		path := prefix + id + "_" + thread + ".jsonl"
+		if compressed {
+			path += ".zst"
+		}
+		start := int64(previous) + 1
+		meta := pageMeta{ID: id, Session: id, Base: &historyBase{Ordinal: start}}
+		b := historyBase{Thread: thread, Bytes: int64(offset) + 1, Ordinal: start + int64(lines) + 1}
+		got, ok := parentBoundary(path, id, meta, b)
+		if !ok || got.Ordinal != int64(lines)+1 || got.Bytes != b.Bytes {
+			return false
+		}
+		for _, other := range []string{strings.Replace(path, id, sibling, 1), strings.Replace(path, thread, sibling, 1)} {
+			if _, ok := parentBoundary(other, id, meta, b); ok {
+				return false
+			}
+		}
+		if _, ok := parentBoundary(path, sibling, meta, b); ok {
+			return false
+		}
+		b.Thread = id
+		_, ok = parentBoundary(path, id, meta, b)
+		return !ok
+	}
+	if err := quick.Check(check, nil); err != nil {
+		t.Fatal(err)
+	}
+}

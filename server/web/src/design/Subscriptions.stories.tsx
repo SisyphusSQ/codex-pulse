@@ -14,3 +14,4 @@ export const Business:Story={name:'05 个人、团队与其他渠道切换'};
 export const ModelPrices:Story={name:'06 当前价目表页面',render:()=> <ReviewApp initialPath="/pricing"/>};
 export const FocusedModelPrices:Story={name:'07 模型与历史版本',render:()=> <ReviewApp initialPath="/pricing?provider=codex&model=gpt-6.1-sol"/>};
 export const ProductionSubscriptions:Story={name:'08 价目表与订阅页签',render:()=> <ReviewApp initialPath="/pricing?provider=agy&tab=plans"/>};
+export const Astra63:Story={name:'09 GPT-6.3 Astra 价目与历史',render:()=> <ReviewApp initialPath="/pricing?provider=codex&model=gpt-6.3-astra"/>};

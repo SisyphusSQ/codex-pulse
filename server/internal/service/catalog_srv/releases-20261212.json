@@ -1,0 +1,7 @@
+[
+  {
+    "models": ["gpt-6.3-astra"],
+    "released_on": "2026-12-11",
+    "source_url": "https://developers.openai.com/api/docs/changelog"
+  }
+]

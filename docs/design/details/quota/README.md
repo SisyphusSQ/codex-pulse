@@ -1,18 +1,24 @@
 # Quota Trust Model
 
-## 中心额度容量预测（TOO-769）
+## 中心额度容量预测（TOO-769、TOO-784）
 
 容量预测仅在中心 Server 计算和展示。`server/internal/quotacapacity` 是中心纯 Go 算法包；Helper 只采集、保存和上报结构化事实，macOS、Windows 不再提供预测 UI 或 Core RPC。原有额度、节奏、历史和 Credits 展示继续沿用。
 
 账号页 `/quota` 将“模型额度容量预估”放在选中账号详情的最后，位于模型用量、Reset Credits、节奏/历史、购买 Credits 之后，默认收起。展开后按模型显示各实际窗口的 **100% 整窗 API 等价值与 Token 容量**，当前剩余容量为次要信息。完整账号 Storybook 复用同一页面和折叠组件，不使用独立预测卡作为验收入口。
 
-模型范围与历史计价目录分开：Codex 仅预测 GPT-6 Astra 起的 6 / 6.1 / 6.2 系列（Astra、Sol、Luna、Terra 的已登记型号）；旧模型仅用于完整消费计价，不重新加入预测行。AGY 仅使用账号夹读确认后 `clientModelConfigs` 返回的当前模型目录；Cursor、Grok 保持空列表。
+模型范围与历史计价目录分开：Codex 仅预测 GPT-6 Astra 起的 6 / 6.1 / 6.2 系列及 GPT-6.3 Astra（Astra、Sol、Luna、Terra 的已登记型号）；旧模型仅用于完整消费计价，不重新加入预测行。AGY 仅使用账号夹读确认后 `clientModelConfigs` 返回的当前模型目录；Cursor、Grok 保持空列表。
 
 默认样本为最近 7 天与可信账号、池、实际周期的交集，半衰期 3 天；单模型历史最多回看 28 天、4 个实际周期。至少 3 个非重叠区间、累计 30 分钟、额度变化达到 `max(5pp, 5×来源精度)`。reset、回补、换号、规则变化及来源冲突切断配对。稳定事实 ID 去重；不完整消费不能删除后继续训练。
 
 以百分点表示额度变化时，`k = Σ(w×消耗百分点) / Σ(w×API美元)`；整窗金额 `100/k`，当前剩余金额 `remaining_pp/k`。单模型实测直接使用该模型纯消费区间的 `Σ(w×Token)/Σ(w×额度比例)` 和费用比例，不再按混合模型结构二次折算。5h 与周窗独立校准。API 费用按同版本参考价格计算，缺价不隐藏已知 Token；整数使用十进制字符串，未知不等于零。耗尽时剩余为零，但已有整窗校准仍保留。
 
 “实测”优先；新模型样本不足时，在 **同账号、同池、同规则、同窗口已有可信预算和近期使用结构** 的前提下按参考价格折算并标注“参考估算”，不据此声称账号模型权限。API 价格本身不能推导订阅预算。倍率只相对同池、同窗口首个实测目标模型；没有实测基准不显示 1×。模型行互斥，不能相加。
+
+GPT-6.3 Astra 追加为第八个预测目标，保留原有基准顺序。该型号自身实测未达门槛时，禁止按 API 同价直接沿用其他型号的订阅容量。只有明确适用的套餐、同设备与账号、同规则、同池、同窗口长度的 GPT-6.2 Astra 纯消费区间达到实测门槛，才可使用 [OpenAI 公布的套餐内用量关系](https://openai.com/index/introducing-gpt-6-3-astra/)。中心仍只接纳已有的 Plus 和 Pro 系列可信订阅窗口，不根据 Team 名称推断 Business 资格。
+
+`policy_reference` 假设两款模型都使用 Standard，且输入、缓存和输出占比不变。以 6.2 加权分量及约三分之一的消耗比例估算 6.3 容量，按 6.3 单价计算等价值，最后再取整。页面列出基准样本数、两款模型的速度假设、政策版本与来源。该情景不表示已观测到速度、账号权限或固定 Token 配额，不参与实测倍率及无条件跨窗约束。任一必要窗口确认耗尽时保留该窗口及零剩余。自身实测足够后直接替换参考值，不再乘三。
+
+购买 Credits 采用独立 `codex-credits-standard-2026-12-11` 版本，6.3 每百万输入、缓存输入、输出 Token 分别为 200、10、1000 Credits，缓存写入不单独计费。不将套餐政策用于购买余额或 Reset Credits。字段与失效条件见 [容量 API](../../../../server/api/quotas.md)。
 
 AGY 保存脱敏当前模型目录、自有 `quotaInfo`，以及来源明确声明的共享组和窗口。本机 schema v43 的 JSON 事实继续承载这些字段，不新增迁移。只有 `RetrieveUserQuotaSummary.groups[].description` 的明确成员声明，并结合 `GetUserStatus.groupedModels` 的 thinking 档位映射，才能归入共享池；相同百分比、reset 或名称家族不构成归池证据。5h/周窗取自明确的 bucket.window，未提供 reset 时保留0，不伪造活跃周期。旧元数据仍用模型自有额度。
 
@@ -22,7 +28,7 @@ AGY 的参考估算分三层，5h与周窗分别处理：
 2. 已有至少1个完整区间、5个非零用量点、额度变化达到 `max(3pp, 3×精度)`、费用至少$0.15时，可按同池完整区间费用比先给小样本参考估算，标明来源 `small_sample_ratio`。没有将它当作正式实测门槛达标。
 3. 完全没有可用实测预算时，采用需求参考图的显式示例假设：5h $150、周 $600，不按套餐倍数放大。这些数不是官方配额、套餐保证或来自其他账号/额度池的预算。Token 按纯未缓存输入及当前型号参考输入价换算；剩余用本账号、本池、本窗口的最新比例。响应为 `reference_budget`，必须展示 `basis.source=example_budget`、预算、价格和情景。实测或小样本预算可用后自动替换。身份未确认、无明确池/窗口、来源冲突、陈旧剩余观测仍不伪造数值。
 
-整窗与剩余计算全部在中心执行，前端只格式化。算法口径为 `quota-capacity-v3`；示例假设单独版本为 `agy-example-budget-v1`。设计参考 [antigravity-usage-monitor 的分层费率估算](https://github.com/yuhuan-dev/antigravity-usage-monitor/blob/fbb452e383250f6fb1a8b9c3ffcd45e743b94518/sidecars/panel/backend/quota/reservation-estimates.mjs)：借鉴小样本费用比、实测/初步状态与成本密度思路，独立实现；该项目本身不会以$150/$600作为固定额度。未引入其预占、外部消耗归因或凭据/登录逻辑。
+整窗与剩余计算全部在中心执行，前端只格式化。算法口径为 `quota-capacity-v4`；示例假设单独版本为 `agy-example-budget-v1`。设计参考 [antigravity-usage-monitor 的分层费率估算](https://github.com/yuhuan-dev/antigravity-usage-monitor/blob/fbb452e383250f6fb1a8b9c3ffcd45e743b94518/sidecars/panel/backend/quota/reservation-estimates.mjs)：借鉴小样本费用比、实测/初步状态与成本密度思路，独立实现；该项目本身不会以$150/$600作为固定额度。未引入其预占、外部消耗归因或凭据/登录逻辑。
 
 Codex 独立缓存更新先在完整区间内按模型合并，合并后按四个互斥分量计价：未缓存输入、缓存读取、缓存写入、计费输出。Codex 推理计入输出，AGY 推理不重复增加。独立购买 Credits 在 `credits:<limit_id>` 结果中按适用官方 Standard 费率计算，属于当前余额容量，没有“100% 订阅整窗”；不与订阅预算混用，不生成实际扣费流水。
 

@@ -24,7 +24,7 @@ export default function Pricing({subscriptionContent,initialTab='models'}:{subsc
  {query.isPending?<LoadingState />:query.error&&!data?<ErrorState error={query.error} retry={()=>void query.refetch()} />:data&&<>
 
  <Tabs activeKey={tab} onChange={key=>setTab(key==='plans'?'plans':'models')} items={[{key:'models',label:'模型价格',children:<ModelPriceCatalog models={data.models} used={used} provider={provider} initialSearch={params.get('model')??''} initialVersion={params.get('version')??''} usageError={usage.error} usageLoading={usage.isPending}/>},{key:'plans',label:'订阅与额度',children:subscriptionContent??<SubscriptionPlans plans={data.plans} initialProvider={provider||'codex'}/>}]} />
- {tab==='plans'&&<Collapse ghost size="small" items={[{key:'basis',label:'订阅与实际费用的关系',children:<Typography.Paragraph type="secondary">套餐支出、API 参考折算与订阅 Credits 分开显示；订阅价格不推算固定 Token 配额，实际额度与 reset 来自账号观测。Cursor 和 Grok 的上报费用与参考估算分别保留，不重复相加。</Typography.Paragraph>}]} />}
+ {tab==='plans'&&<Collapse ghost size="small" items={[{key:'basis',label:'订阅与实际费用的关系',children:<Typography.Paragraph type="secondary">套餐支出、API 参考折算与购买 Credits 分开显示。订阅价格不推算固定 Token 配额，实际额度与重置时间来自账号观测。Cursor 和 Grok 的上报费用与参考估算分别保留，不重复相加。</Typography.Paragraph>}]} />}
  </>}
  </section>;
 }
