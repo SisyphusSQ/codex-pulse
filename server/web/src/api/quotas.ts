@@ -76,7 +76,10 @@ export async function getAccountModelUsage(accountKey:string,windowKey:string,cl
 }
 
 export interface CapacityMetric { value:string|null; reason:string }
-export interface CapacityEstimateBasis {source:string;version:string;token_basis:string;full_api_micros:string;input_micros_per_million?:string}
+export interface CapacityEstimateBasis {
+ source:string; version:string; token_basis:string; full_api_micros:string; input_micros_per_million?:string;
+ baseline_model?:string; baseline_samples?:number; usage_factor?:string; source_url?:string;
+}
 export interface CapacityEstimate { tokens:CapacityMetric; api_micros:CapacityMetric; full_tokens:CapacityMetric; full_api_micros:CapacityMetric; method:string;basis?:CapacityEstimateBasis }
 export interface CapacityScenario { id:string; name:string; pool:string; variant:string; support:string; access:string; estimate:CapacityEstimate; samples?:number; rate_pp_per_usd?:string|null; multiplier?:string|null }
 export interface CapacityWindow {

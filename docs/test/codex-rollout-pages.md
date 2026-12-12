@@ -28,3 +28,11 @@ go run ./scripts/codex-page-audit \
 2026-12-10 北京时间 13:00–14:00，源日志预演得到旧页 59,205,011、新页 1,416,836，目标会话共 60,621,847。新页 13:56:47 首条为 279,011；旧版单页重算为 1,750,709,184。固定工单快照的其他贡献后，全范围从 1,969,117,440 调整到 279,030,103，净调减 1,690,087,337。这些数字用于固定快照验收；生产修订和其他设备盘点单独执行。
 
 开发验证入口为根模块的 `go test ./internal/lightindex` 和中心模块的 `go test ./internal/service/reporting_srv -run TestMainSessionPageCorrection`。合成源验证分页切换、缺口、重启和稳定身份，隔离 SQLite 中心覆盖窗口内外、账号事实、重放和其他平台。
+
+## 三页及以上的同会话续写（TOO-784）
+
+第 3 页可能用 `history_base.thread_id` 指向第 2 页的文件名后缀，而两页头部的 `id` 与 `session_id` 仍同为根会话。此时只接受规范文件名中同时匹配的根 UUID 与线程 UUID，并核对页头归属。前缀字节数按解压后的单页计算，必须停在完整换行处。物理行数应等于当前页声明的排他序号减去前页继承的排他序号。旧格式仍按页头身份与物理行号校验。候选不唯一、缺页、身份不符或序号不匹配均不能覆盖已确认历史。
+
+合成复现入口为 `go test ./internal/lightindex -run 'RolloutThreadSuffix|SuffixPageBoundary|RolloutPageSwitch|PageBoundary|PageGap'`。覆盖压缩首页、有效前缀后的额外数据、第三页跨模型续写、错误身份及累计序号。中心修订重放见 `server/` 的 `go test ./internal/service/reporting_srv -run TestMainSessionPageCorrectionRestoresHourAndSurvivesReplay`。
+
+2026-12-12 真实 Home 私有副本有一个三页会话停在旧活动代。只读预演三段分别为 347,621,835、1,235,339,739 和 22,333,545 Token。开发版开始增量扫描后退出，复用同一私有目录的轻索引续扫完成。活动代合计 1,605,295,119 Token，与预演一致。再次启动轻索引后，导出仍有 6,185 个唯一贡献、两处边界修订，逐条 ID 与 Token 摘要不变。真实长会话只验证本机扫描和导出，中心重放使用合成数据。

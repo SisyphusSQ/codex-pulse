@@ -162,6 +162,8 @@ func TestMixedSessionCatalogUpgradeKeepsCostAndDeduplicates(t *testing.T) {
 		{"dsh", "gpt-6.1-terra", "openai-api-2026-10-26", 1_000_000, 50_000, 5_000_000, 5_000, "15000"},
 		{"codex", "gpt-6.2-astra", "openai-api-2026-11-17", 8_000_000, 400_000, 40_000_000, 40_000, "50000"},
 		{"codex", "gpt-6.2-sol", "openai-api-2026-11-17", 2_000_000, 100_000, 10_000_000, 10_000, "20000"},
+		{"codex", "gpt-6.3-astra", "openai-api-2026-12-11", 8_000_000, 400_000, 40_000_000, 40_000, "50000"},
+		{"dsh", "gpt-6.3-astra", "openai-api-2026-12-11", 8_000_000, 400_000, 40_000_000, 40_000, "50000"},
 	} {
 		t.Run(tc.provider+"/"+tc.model, func(t *testing.T) {
 			provider := tc.provider

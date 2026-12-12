@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -35,8 +36,9 @@ func TestDSHCollectorExporterDurableQueueAndDisable(t *testing.T) {
 		{"opencode-go", "deepseek-v4.1-flash", 136},
 		{"openai-codex", "gpt-6.1-sol", 2230},
 		{"openai-codex", "gpt-6.1-terra", 1115},
+		{"openai-codex", "gpt-6.3-astra", 8920},
 	} {
-		t.Run(tc.route, func(t *testing.T) {
+		t.Run(tc.route+"/"+tc.model, func(t *testing.T) {
 			ctx := t.Context()
 			root := filepath.Join(t.TempDir(), "private")
 			if err := platformfs.Mkdir(root, 0700); err != nil {
@@ -54,8 +56,11 @@ func TestDSHCollectorExporterDurableQueueAndDisable(t *testing.T) {
 			state, statePath := testState(t)
 			prefs := &testPreferences{snapshot: preferences.Snapshot{Providers: preferences.DefaultProviderPreferences()}}
 			at := time.Date(2026, 10, 6, 2, 0, 0, 0, time.UTC).UnixMilli()
-			if tc.model == "gpt-6.1-terra" {
+			switch tc.model {
+			case "gpt-6.1-terra":
 				at = time.Date(2026, 10, 27, 2, 0, 0, 0, time.UTC).UnixMilli()
+			case "gpt-6.3-astra":
+				at = time.Date(2026, 12, 11, 2, 0, 0, 0, time.UTC).UnixMilli()
 			}
 			logs := filepath.Join(root, "sessions")
 			sessionDir := filepath.Join(logs, "project", "session")
@@ -169,71 +174,35 @@ func TestDSHCollectorExporterDurableQueueAndDisable(t *testing.T) {
 	}
 }
 
-func TestDSHCostRevisionKeepsContributionAndQueuedHistory(t *testing.T) {
-	state, _ := testState(t)
-	ctx := t.Context()
-	snap := testSnapshot()
-	snap.Provider, snap.SourceKind = "dsh", "dsh_local"
-	snap.Contributions[0].Model = new("gpt-6.1-sol")
-	snap.Contributions[0].PricingMode = "event_cost"
-	snap.Contributions[0].ID = reportingv1.ContributionID(snap.Provider, snap.SessionID, snap.Contributions[0], 0)
-	if err := state.Enqueue(ctx, "center", "old", snap); err != nil {
-		t.Fatal(err)
-	}
-	old, err := state.next(ctx, "center")
-	if err != nil {
-		t.Fatal(err)
-	}
-	snap.Contributions[0].CostStatus = "known"
-	snap.Contributions[0].CostMicroUSD = new(int64(20))
-	snap.Contributions[0].PricingVersion = new("openai-api-2026-09-29")
-	if id := reportingv1.ContributionID(snap.Provider, snap.SessionID, snap.Contributions[0], 0); id != snap.Contributions[0].ID {
-		t.Fatal("price altered contribution identity")
-	}
-	if err := state.Enqueue(ctx, "center", "new", snap); err != nil {
-		t.Fatal(err)
-	}
-	unchanged, err := state.next(ctx, "center")
-	if err != nil || string(unchanged.Body) != string(old.Body) {
-		t.Fatal("pending old batch mutated", err)
-	}
-	if err := state.Ack(ctx, old, reportingv1.Receipt{Version: 1, BatchID: old.BatchID}); err != nil {
-		t.Fatal(err)
-	}
-	next, err := state.next(ctx, "center")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var batch reportingv1.Batch
-	if err := json.Unmarshal(next.Body, &batch); err != nil {
-		t.Fatal(err)
-	}
-	if err := batch.Validate(); err != nil {
-		t.Fatal(err)
-	}
-	revision := batch.Sessions[0]
-	if revision.Revision != 2 || len(revision.Contributions) != 1 || revision.Contributions[0].ID != snap.Contributions[0].ID || revision.Contributions[0].CostMicroUSD == nil || *revision.Contributions[0].CostMicroUSD != 20 {
-		t.Fatal("historical price revision lost", revision)
-	}
-	if err := state.Enqueue(ctx, "center", "repeat", snap); err != nil {
-		t.Fatal(err)
-	}
-	if err := state.Ack(ctx, next, reportingv1.Receipt{Version: 1, BatchID: next.BatchID}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := state.next(ctx, "center"); err == nil {
-		t.Fatal("same price revision was repeated")
+func TestCostRevisionKeepsContributionAndQueuedHistory(t *testing.T) {
+	for _, tc := range []struct {
+		provider, model, version string
+	}{
+		{"dsh", "gpt-6.1-sol", "openai-api-2026-09-29"},
+		{"dsh", "gpt-6.1-terra", "openai-api-2026-10-26"},
+		{"dsh", "gpt-6.3-astra", "openai-api-2026-12-11"},
+		{"codex", "gpt-6.3-astra", "openai-api-2026-12-11"},
+	} {
+		t.Run(tc.provider+"/"+tc.model, func(t *testing.T) {
+			assertPriceRevision(t, tc.provider, tc.model, tc.version)
+		})
 	}
 }
 
-func TestTerraCostRevisionKeepsContributionAndQueuedHistory(t *testing.T) {
+func assertPriceRevision(t *testing.T, provider, model, version string) {
+	t.Helper()
 	state, _ := testState(t)
 	ctx := t.Context()
 	snap := testSnapshot()
-	snap.Provider, snap.SourceKind = "dsh", "dsh_local"
-	snap.Contributions[0].Model = new("gpt-6.1-terra")
-	snap.Contributions[0].PricingMode = "event_cost"
-	snap.Contributions[0].ID = reportingv1.ContributionID(snap.Provider, snap.SessionID, snap.Contributions[0], 0)
+	c := &snap.Contributions[0]
+	c.Model = &model
+	if provider == "dsh" {
+		snap.Provider, snap.SourceKind = "dsh", "dsh_local"
+		c.PricingMode = "event_cost"
+	} else {
+		c.PricingMode = "codex_model_sum"
+	}
+	c.ID = reportingv1.ContributionID(snap.Provider, snap.SessionID, *c, 0)
 	if err := state.Enqueue(ctx, "center", "old", snap); err != nil {
 		t.Fatal(err)
 	}
@@ -241,10 +210,13 @@ func TestTerraCostRevisionKeepsContributionAndQueuedHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	snap.Contributions[0].CostStatus = "known"
-	snap.Contributions[0].CostMicroUSD = new(int64(20))
-	snap.Contributions[0].PricingVersion = new("openai-api-2026-10-26")
-	if id := reportingv1.ContributionID(snap.Provider, snap.SessionID, snap.Contributions[0], 0); id != snap.Contributions[0].ID {
+	c.CostStatus, c.PricingVersion = "known", &version
+	if provider == "dsh" {
+		c.CostMicroUSD = new(int64(20))
+	} else {
+		c.Rates = &reportingv1.Rates{InputMicroUSD: new(int64(8_000_000)), CachedMicroUSD: new(int64(400_000)), OutputMicroUSD: new(int64(40_000_000))}
+	}
+	if id := reportingv1.ContributionID(snap.Provider, snap.SessionID, *c, 0); id != c.ID {
 		t.Fatal("price altered contribution identity")
 	}
 	if err := state.Enqueue(ctx, "center", "new", snap); err != nil {
@@ -269,7 +241,12 @@ func TestTerraCostRevisionKeepsContributionAndQueuedHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	revision := batch.Sessions[0]
-	if revision.Revision != 2 || len(revision.Contributions) != 1 || revision.Contributions[0].ID != snap.Contributions[0].ID || revision.Contributions[0].CostMicroUSD == nil || *revision.Contributions[0].CostMicroUSD != 20 {
+	if revision.Revision != 2 || len(revision.Contributions) != 1 {
+		t.Fatal("expected a replacement revision", revision)
+	}
+	got := revision.Contributions[0]
+	if got.ID != c.ID || got.PricingVersion == nil || *got.PricingVersion != version ||
+		!reflect.DeepEqual(got.CostMicroUSD, c.CostMicroUSD) || !reflect.DeepEqual(got.Rates, c.Rates) {
 		t.Fatal("historical price revision lost", revision)
 	}
 	if err := state.Enqueue(ctx, "center", "repeat", snap); err != nil {

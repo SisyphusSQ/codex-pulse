@@ -3,7 +3,6 @@ package catalog_srv
 import (
 	"cmp"
 	_ "embed"
-	"encoding/json/v2"
 	"fmt"
 	"strings"
 	"time"
@@ -23,21 +22,14 @@ var publicReleases20261118 []byte
 //go:embed releases-20261126.json
 var publicReleases20261126 []byte
 
+//go:embed releases-20261212.json
+var publicReleases20261212 []byte
+
 func applyModelReleases(models []catalog_vo.Model) error {
-	var records []catalog_dto.ModelRelease
-	if err := json.Unmarshal(publicReleases, &records, json.RejectUnknownMembers(true)); err != nil {
+	records, err := readSnapshots[catalog_dto.ModelRelease](publicReleases, publicReleases20261118, publicReleases20261126, publicReleases20261212)
+	if err != nil {
 		return fmt.Errorf("read model releases: %w", err)
 	}
-	var additions []catalog_dto.ModelRelease
-	if err := json.Unmarshal(publicReleases20261118, &additions, json.RejectUnknownMembers(true)); err != nil {
-		return fmt.Errorf("read model release additions: %w", err)
-	}
-	records = append(records, additions...)
-	var agyAdditions []catalog_dto.ModelRelease
-	if err := json.Unmarshal(publicReleases20261126, &agyAdditions, json.RejectUnknownMembers(true)); err != nil {
-		return fmt.Errorf("read agy model release additions: %w", err)
-	}
-	records = append(records, agyAdditions...)
 	releases := make(map[string]catalog_dto.ReleaseInfo)
 	for _, record := range records {
 		date, err := time.Parse(time.DateOnly, record.ReleasedOn)

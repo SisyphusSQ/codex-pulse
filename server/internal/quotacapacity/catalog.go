@@ -111,6 +111,9 @@ func ConfirmObserved(models []Model, provider, pool string, facts []Fact, at int
 			if out[i].Support == "retired" || out[i].Access == "denied" {
 				continue
 			}
+			if out[i].Support == "reference" {
+				out[i].referencePool = out[i].Pool
+			}
 			available := max(f.AtMS, f.AvailableAtMS)
 			if out[i].Access != "confirmed" || out[i].AccessAtMS > available {
 				out[i].AccessAtMS = available
@@ -123,6 +126,18 @@ func ConfirmObserved(models []Model, provider, pool string, facts []Fact, at int
 	return out
 }
 
+// modelsAt 只撤回预测时尚未知的访问确认。原本没有同池参考身份的模型仍受权限门槛限制。
+func modelsAt(models []Model, pool string, at int64) []Model {
+	past := slices.Clone(models)
+	for i, m := range past {
+		if m.Support == "confirmed" && m.Access == "confirmed" && m.AccessAtMS > at &&
+			m.referencePool != "" && m.referencePool == pool && m.Pool == pool {
+			past[i].Support, past[i].Access, past[i].AccessAtMS = "reference", "unknown", 0
+		}
+	}
+	return past
+}
+
 // Unconfirmed 保留没有可信账号或额度窗口时的模型条目，不读取未归属历史。
 func Unconfirmed(provider, scope string, at int64) (Result, error) {
 	models, version := ReferenceModels(provider, at)
@@ -132,7 +147,7 @@ func Unconfirmed(provider, scope string, at int64) (Result, error) {
 // ForecastTargets 将展示范围与历史计价目录分开，旧模型仍参与完整消费计价。
 func ForecastTargets(provider string) []string {
 	if provider == "codex" {
-		return []string{"gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6.2-astra", "gpt-6.2-sol"}
+		return []string{"gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-6.1-sol", "gpt-6.1-terra", astra62, "gpt-6.2-sol", astra63}
 	}
 	return []string{}
 }

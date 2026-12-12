@@ -10,11 +10,12 @@ import (
 )
 
 // CodexCreditVersion 对应 https://learn.chatgpt.com/docs/pricing 的 Standard Token rates。
-const CodexCreditVersion = "codex-credits-standard-2026-12-06"
+const CodexCreditVersion = "codex-credits-standard-2026-12-11"
 
 // 单位是 microcredits / 百万 Token；这是单位缩放，不是 Credits/USD 汇率。
 var codexCreditRates = map[string][3]int64{
-	"gpt-6.2-astra": {200_000_000, 10_000_000, 1_000_000_000},
+	astra63:         {200_000_000, 10_000_000, 1_000_000_000},
+	astra62:         {200_000_000, 10_000_000, 1_000_000_000},
 	"gpt-6.2-sol":   {50_000_000, 2_500_000, 250_000_000},
 	"gpt-6.1-sol":   {50_000_000, 2_500_000, 250_000_000},
 	"gpt-6.1-terra": {25_000_000, 1_250_000, 125_000_000},
@@ -31,6 +32,7 @@ func CreditInput(base Input, credit creditbalance.View, models []Model) Input {
 	plan := strings.ToLower(base.Rule)
 	base.Pool = "credits:" + credit.LimitID
 	base.Window = base.Pool
+	base.WindowMinutes = 0
 	base.StartMS = 0
 	base.ResetMS = 0
 	base.Observations = nil
@@ -112,7 +114,7 @@ func officialRecent(in Input, facts []Fact, models map[string]Model, totalParts 
 		k := key{f.Epoch, f.Model}
 		g := groups[k]
 		if g == nil {
-			g = &group{parts: [4]*big.Rat{new(big.Rat), new(big.Rat), new(big.Rat), new(big.Rat)}, weighted: [4]*big.Rat{new(big.Rat), new(big.Rat), new(big.Rat), new(big.Rat)}}
+			g = &group{parts: newParts(), weighted: newParts()}
 			groups[k] = g
 		}
 		w := new(big.Rat).SetFloat64(math.Exp2(-float64(in.EvaluatedAtMS-f.AtMS) / float64(3*DayMS)))

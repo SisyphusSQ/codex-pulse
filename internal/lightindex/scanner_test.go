@@ -542,6 +542,45 @@ func TestTokenScannerShrinksPendingBufferAfterOversizedLine(t *testing.T) {
 	assertTotals(t, result.State.Aggregates, TokenTotals{Input: 15, CachedInput: 3, Output: 5, Reasoning: 2})
 }
 
+func TestGPT63ModelSwitchAndResumePreserveDisjointUsage(t *testing.T) {
+	t.Parallel()
+	// 在换模后、下一笔增量前重启。等待期间重放相同累计值不能重复计费。
+	check := func(input, cached, output, reasoning uint16, chunk uint8) bool {
+		in, out := int64(input)+1, int64(output)+1
+		cache, think := int64(cached)%(in+1), int64(reasoning)%(out+1)
+		line := func(at string, n int64) string {
+			raw := tokenLine(at, n*in, n*cache, n*out, n*think)
+			return strings.Replace(raw, `"input_tokens":`, `"total_tokens":`+intString(n*(in+out))+`,"cache_write_input_tokens":0,"input_tokens":`, 1)
+		}
+		scan := func(state ScanState, lines ...string) (ScanResult, error) {
+			scanner := NewTokenScanner(TokenScannerOptions{ChunkBytes: int(chunk) + 1})
+			return scanner.Scan(t.Context(), strings.NewReader(strings.Join(lines, "\n")+"\n"), state)
+		}
+		before, err := scan(ScanState{},
+			`{"type":"turn_context","payload":{"model":"gpt-6.2-astra"}}`,
+			line("2026-12-11T23:59:58Z", 1),
+			`{"type":"turn_context","payload":{"model":" OpenAI/GPT-6.3-Astra ","effort":"persistent"}}`)
+		if err != nil || len(before.TokenDeltas) != 1 {
+			return false
+		}
+		after, err := scan(before.State, line("2026-12-12T00:01:20Z", 1), line("2026-12-12T01:15:30Z", 2),
+			`{"type":"turn_context","payload":{"model":"gpt-6.2-astra"}}`, line("2026-12-12T02:15:30Z", 3))
+		if err != nil || len(after.TokenDeltas) != 2 || len(after.DailyDeltas) != 1 || after.DailyDeltas[0].Day != "2026-12-12" {
+			return false
+		}
+		for i, d := range append(before.TokenDeltas, after.TokenDeltas...) {
+			want := []string{"gpt-6.2-astra", "gpt-6.3-astra", "gpt-6.2-astra"}[i]
+			if d.ModelKey == nil || *d.ModelKey != want || d.Tokens != (TokenTotals{Input: in, CachedInput: cache, Output: out - think, Reasoning: think}) {
+				return false
+			}
+		}
+		return after.State.Aggregates == (TokenTotals{Input: 3 * in, CachedInput: 3 * cache, Output: 3 * (out - think), Reasoning: 3 * think})
+	}
+	if err := quick.Check(check, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestSpawnedUsageOwnsOnlyPostBirthIncrements(t *testing.T) {
 	birth := time.Date(2026, 7, 19, 1, 0, 0, 0, time.UTC)
 	check := func(input, output, reasoning uint16, resets bool) bool {

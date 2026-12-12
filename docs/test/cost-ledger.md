@@ -251,3 +251,20 @@ make verify
 升级后沿用原代际、扫描位点、贡献 ID 和 Token。临时中心接收已持久化队列中的修订 1 和 2，先得到未计价，再得到已计价。修订 2 按原批次重试的回执相同。第二采集器随后提交未定价的修订 3，中心仍为 2 个会话、69,899 Token、250,698 微美元，无冲突。中心使用环回 SQLite，使用不同但覆盖同一事实的时间范围进行即时阶段对账，避免等待读缓存轮转。
 
 回归入口为根 module 的 `go test ./internal/pricing ./internal/attribution ./internal/query/pricingcatalog ./internal/store ./internal/reporting -run 'GPT6|NormalizeModel|Catalog|Terra|CostRevision'`，与 server module 的 `go test ./internal/service/catalog_srv ./internal/service/reporting_srv ./internal/service/statistics_srv ./internal/http -run 'GPT62|Catalog|Terra|TestNativeCoreReporting|TestMixedSessionCatalog'`。Web 使用 `npm test -- src/pages/Pricing.test.tsx` 和 `npm run build`。原始证据位于忽略目录 `.artifacts/too-714/`。Windows 验证为 Helper 交叉构建，真实桌面验收在 macOS。
+
+## GPT-6.3 Astra（TOO-784）
+
+先使用隔离 Home 运行计价、归因、解析、检查点、轻索引、吞吐、DSH 与上报测试。覆盖生效日两侧、未知变体、切换模型、等待恢复、跨日、分页、分叉及计数器回退。中心覆盖不改价的版本升级、真实冲突、分片原子发布、七日冻结、迟到副本和重试。公开价目核对 12 个美元条件与 2 个购买 Credits 条件。账号预测见[容量验证](quota-capacity.md)。
+
+真实验收必须显式绑定真实 Home，并用权限 0700 的私有运行目录。保存旧版核心数据库的一致性副本，排除正式上报配置和队列。先读旧值，再启动开发版 UI smoke，核对偏好物理身份、App 与 Helper 环境及数据库参数。每次按活动代独立复算，比较会话、同时间范围的项目与用量、上报修订和中心汇总。原始样本、会话标识和运行目录不得提交。
+
+2026-12-12 本机复验选取同一条 6.3 → 6.2 → 6.3 混合会话，含 5 次请求。6.3 的 145,929 输入中有 61,312 缓存读取，输出 20，按模型汇总后四舍五入，新增 `(145929 - 61312) × 8 + 61312 × 0.40 + 20 × 40 ≈ 702261` 微美元。
+
+| 比较范围 | Token | 旧版微美元 | 升级后微美元 |
+| --- | ---: | ---: | ---: |
+| 选定会话 | 188,167 | 337,904 | 1,040,165 |
+| 同期项目，含并行消费 | 1,075,576 | 337,904 | 1,518,509 |
+
+活动代、耐久偏移和贡献 ID 一致。原生 UI smoke 渲染 10 页并正常退出。隔离 SQLite 中心经本机 HTTP 收到选定会话的两个修订，未计价贡献由 4 降到 0。重复批次回执相同，另一采集端迟到的旧口径副本未覆盖已知成本。样本队列确认到修订 2，无待发批次。该证据只覆盖选定会话，未执行生产同步。
+
+真实请求包含默认档、请求 Fast、Persistent 与换模。日志确认 `persistent`，未提供可靠速度档位。未验证实际 Fast 扣费、非零缓存写入、音视频及多小时连续运行。Windows Helper 交叉构建不代表 Windows 原生验收。

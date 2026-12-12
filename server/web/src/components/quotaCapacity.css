@@ -10,5 +10,7 @@
 .capacity-remaining { color: var(--ant-color-text-secondary); font-size: 12px; overflow-wrap: anywhere; }
 .capacity-remaining strong { font-weight: normal; }
 .capacity-basis { margin-block-start: 6px; color: var(--ant-color-text-secondary); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+.capacity-policy { max-width: 48em; }
+.capacity-policy-version { display: block; margin-block-start: 2px; }
 .capacity-missing { color: var(--ant-color-text-secondary); font-size: 12px; font-weight: normal; }
 @media(max-width:700px) { .capacity-model-windows { grid-template-columns: minmax(0,1fr); } }

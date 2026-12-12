@@ -4,9 +4,7 @@ import {Card,Collapse,Descriptions,Input,Segmented,Select,Table,Tag,Typography} 
 import {Link} from 'react-router-dom';
 import {referenceAmount,sourceLink,type ModelPrice} from '../api/catalog';
 import {dayjs,dateTime,providerLabel,providerTagColor} from '../format';
-
-// https://learn.chatgpt.com/docs/models；旧型号可从实际用量和历史证据查阅。
-const codexReferenceModels=new Set(['gpt-6.2-astra','gpt-6.2-sol','gpt-6.1-terra','gpt-6.1-sol','gpt-6-astra','gpt-6-sol','gpt-6-luna','gpt-5.6-sol','gpt-5.6-terra','gpt-5.6-luna']);
+import {codexReferenceNames,modelLabel} from './modelNames';
 type Scope='related'|'used'|'history';
 interface ModelGroup extends ModelPrice {rates:ModelPrice[];used:boolean;usageModel:string}
 interface Props {models:ModelPrice[];used:ReadonlySet<string>;provider:string;initialSearch?:string;initialVersion?:string;usageError?:Error|null;usageLoading?:boolean}
@@ -50,8 +48,11 @@ function RateDetails({row}:{row:ModelGroup}) {
  const special=row.rates.filter(r=>r.evidence==='current'&&(isReferenceRate(r,row.used)||r.currency==='USD'&&r.unit==='1M tokens'&&/Batch|Flex/i.test(r.mode))&&r.key!==row.key).sort(baselineOrder);
  const credits=row.rates.filter(r=>r.evidence==='current'&&r.currency==='credits');
  const historical=row.rates.filter(r=>r.evidence==='historical');
- const ratesTable=(rates:ModelPrice[])=><Table<ModelPrice> rowKey="key" size="small" dataSource={rates} pagination={false} scroll={{x:850}} columns={[{title:'生效／核对日期',...decimalSorter<ModelPrice>(r=>r.effective_from_ms??r.verified_at_ms,true),render:(_,r)=>dayjs(r.effective_from_ms??r.verified_at_ms).utc().format('YYYY-MM-DD')},{title:'计费条件',width:240,render:(_,r)=><>{r.mode}{r.model!==row.model&&<div className="metric-note">{r.model}</div>}<div className="metric-note">{r.currency} / {r.unit}</div></>},...priceColumns(['input_price','cached_price','cache_write_price','output_price']),{title:'来源与说明',width:240,render:(_,r)=><>{source(r.source_url)}<div className="metric-note">{r.version}</div><div className="metric-note">{r.notes}</div></>}]} />;
+ // 日期列预留 140px，其他列共 920px。窄屏在明细表内滚动，避免列名逐字换行。
+ const ratesTable=(rates:ModelPrice[])=><Table<ModelPrice> rowKey="key" size="small" dataSource={rates} pagination={false}
+  tableLayout="fixed" scroll={{x:1060}} columns={[{title:'生效／核对日期',...decimalSorter<ModelPrice>(r=>r.effective_from_ms??r.verified_at_ms,true),render:(_,r)=>dayjs(r.effective_from_ms??r.verified_at_ms).utc().format('YYYY-MM-DD')},{title:'计费条件',width:240,render:(_,r)=><>{r.mode}{r.model!==row.model&&<div className="metric-note">{r.model}</div>}<div className="metric-note">{r.currency} / {r.unit}</div></>},...priceColumns(['input_price','cached_price','cache_write_price','output_price']),{title:'来源与说明',width:240,render:(_,r)=><>{source(r.source_url)}<div className="metric-note">{r.version}</div><div className="metric-note">{r.notes}</div></>}]} />;
  return <div className="catalog-details"><Descriptions size="small" column={{xs:1,md:2}} items={[
+  {key:'model',label:'模型 ID',children:row.model},
   {key:'release',label:'发布时间',children:releaseDate(row)},
   {key:'release-source',label:'发布来源',children:source(row.release_source_url??'','发布说明')},
   {key:'version',label:'价格版本',children:row.version||'未定价'},
@@ -62,7 +63,7 @@ function RateDetails({row}:{row:ModelGroup}) {
   {key:'basis',label:'适用说明',children:row.notes||'按该模型官方规则使用'},
  ]}/><Collapse ghost size="small" items={[
   ...(special.length?[{key:'special',label:`其他计费条件（${special.length}）`,children:ratesTable(special)}]:[]),
-  ...(credits.length?[{key:'credits',label:'订阅 Credits 参考',children:<><p className="metric-note">Credits 与 API 美元单价分别计价，额度以账号实际观测为准。</p>{ratesTable(credits)}</>}]:[]),
+  ...(credits.length?[{key:'credits',label:'购买 Credits 参考',children:<><p className="metric-note">购买 Credits 与 API 美元单价分别列示，套餐内额度以账号观测为准。</p>{ratesTable(credits)}</>}]:[]),
   ...(historical.length?[{key:'history',label:`历史计价证据（${historical.length}）`,children:ratesTable(historical)}]:[]),
  ]}/></div>;
 }
@@ -71,7 +72,13 @@ export function ModelPriceCatalog({models,used,provider,initialSearch='',initial
  const [scope,setScope]=useState<Scope>(initialVersion?'history':'related');
  const [search,setSearch]=useState(initialSearch);
  const [version,setVersion]=useState(initialVersion);
- const usedModels=new Set([...used].map(value=>{const split=value.indexOf(':');return modelKey({provider:value.slice(0,split),model:value.slice(split+1)});}));
+ const usedModels=new Map<string,string>();
+ for(const value of used){
+  const split=value.indexOf(':'),model=value.slice(split+1);
+  const key=modelKey({provider:value.slice(0,split),model});
+  if(!usedModels.has(key))usedModels.set(key,model);
+ }
+ const query=search.trim().toLowerCase().replace(/\s+/g,' ');
  const grouped=new Map<string,ModelPrice[]>();
  for(const row of models){const key=modelKey(row),group=grouped.get(key);if(group)group.push(row);else grouped.set(key,[row]);}
  const rows:ModelGroup[]=[];
@@ -80,11 +87,10 @@ export function ModelPriceCatalog({models,used,provider,initialSearch='',initial
   const candidates=rates.filter(r=>scope==='history'?r.evidence==='historical'&&(!version||r.version===version):r.evidence==='observed'||r.evidence==='current'&&isReferenceRate(r,isUsed));
   const primary=[...candidates].sort(baselineOrder)[0];
   if(!primary||provider&&primary.provider!==provider)continue;
-  const relevant=primary.evidence==='observed'||isUsed||rates.some(r=>r.model.toLowerCase()===search.trim().toLowerCase())||primary.provider==='cursor'||primary.provider==='grok'||primary.provider==='dsh'||primary.provider==='agy'||primary.provider==='codex'&&codexReferenceModels.has(modelKey(primary).slice('codex:'.length));
+  const relevant=primary.evidence==='observed'||isUsed||rates.some(r=>r.model.toLowerCase()===search.trim().toLowerCase())||primary.provider==='cursor'||primary.provider==='grok'||primary.provider==='dsh'||primary.provider==='agy'||primary.provider==='codex'&&codexReferenceNames.has(key.slice('codex:'.length));
   if(scope==='related'&&!relevant||scope==='used'&&!isUsed)continue;
-  if(search&&!rates.some(r=>r.model.toLowerCase().includes(search.toLowerCase())))continue;
-  const usageKey=[...used].find(value=>{const split=value.indexOf(':');return modelKey({provider:value.slice(0,split),model:value.slice(split+1)})===key;});
-  rows.push({...primary,model:modelName(primary),rates,used:isUsed,usageModel:usageKey?.slice(usageKey.indexOf(':')+1)??primary.model});
+  if(query&&!rates.some(r=>r.model.toLowerCase().includes(query)||modelLabel(r.model).toLowerCase().includes(query)))continue;
+  rows.push({...primary,model:modelName(primary),rates,used:isUsed,usageModel:usedModels.get(key)??primary.model});
  }
  rows.sort(releaseOrder);
  const versions=[...new Set(models.filter(r=>r.evidence==='historical'&&(!provider||r.provider===provider)).map(r=>r.version).filter(Boolean))];
@@ -93,8 +99,8 @@ export function ModelPriceCatalog({models,used,provider,initialSearch='',initial
   <div className="catalog-toolbar"><Segmented aria-label="使用目录" value={scope} onChange={value=>setScope(value as Scope)} options={[{value:'related',label:'相关模型'},{value:'used',label:'近30天已使用'},{value:'history',label:'历史计价'}]}/><Input.Search aria-label="搜索模型价格" placeholder="搜索模型" value={search} onChange={event=>setSearch(event.target.value)} allowClear style={{maxWidth:320}}/>{scope==='history'&&<Select aria-label="价格版本" value={version} onChange={setVersion} showSearch={{optionFilterProp:'label'}} options={[{value:'',label:'全部历史价格版本'},...versions.map(value=>({value,label:value}))]}/>}</div>
 
   <div className="metric-note catalog-note">{scope==='history'?'历史费率证据 · 展开查看各版本 · 不改写已记录成本':provider==='agy'?'Antigravity 版本化 API 参考目录（agy-api-2026-11-25）· USD / 百万 Token · 按请求时间适用阶段单价（Carbon/Argon 2026-12-01、Flash 3.6–3.8 2027-01-01 切段）· 模型 API 公价估算，非实际账单':`API 参考折算 · ${rows.some(r=>r.evidence!=='observed'&&r.unit!=='1M tokens')?'价格单位见模型说明':'USD / 百万 Token'} · 默认基础文本价，特殊条件展开查看`}<span className="catalog-order-note">按发布时间从新到旧 · 未确认日期置后</span></div>
-  <Card className="catalog-table"><Table<ModelGroup> rowKey={row=>modelKey(row)} size="small" dataSource={rows} loading={scope==='used'&&usageLoading} pagination={{pageSize:25,showSizeChanger:true,showTotal:n=>`共 ${n} 个模型`}} scroll={{x:920}} locale={{emptyText:scope==='used'&&usageError?'无法确认已使用模型':'没有符合条件的模型'}} expandable={{expandedRowRender:row=><RateDetails row={row}/>}} columns={[
-   {title:'模型',width:250,render:(_,row)=><><Typography.Text strong>{row.model}</Typography.Text><div className="metric-note">{row.evidence==='observed'?'参考价未知':row.mode}{row.used&&<Tag>已使用</Tag>}</div>{row.evidence!=='observed'&&row.unit!=='1M tokens'&&<div className="metric-note">{row.currency} / {row.unit}</div>}</>},
+  <Card className="catalog-table"><Table<ModelGroup> rowKey={row=>modelKey(row)} size="small" dataSource={rows} loading={scope==='used'&&usageLoading} pagination={{pageSize:25,showSizeChanger:true,showTotal:n=>`共 ${n} 个模型`}} scroll={{x:920}} locale={{emptyText:scope==='used'&&usageError?'无法确认已使用模型':'没有符合条件的模型'}} expandable={{fixed:'start',columnWidth:48,expandedRowRender:row=><RateDetails row={row}/>}} columns={[
+   {title:'模型',width:250,render:(_,row)=><><Typography.Text strong title={row.model}>{modelLabel(row.model)}</Typography.Text><div className="metric-note">{row.evidence==='observed'?'参考价未知':row.mode}{row.used&&<Tag>已使用</Tag>}</div>{row.evidence!=='observed'&&row.unit!=='1M tokens'&&<div className="metric-note">{row.currency} / {row.unit}</div>}</>},
    {title:'发布时间',...decimalSorter<ModelGroup>(r=>r.released_at_ms,true),width:115,render:(_,row)=>releaseDate(row)},
    {title:'平台',width:110,render:(_,row)=><Tag color={providerTagColor(row.provider)}>{providerLabel(row.provider)}</Tag>},
    ...priceColumns(['input_price','cached_price','output_price']),

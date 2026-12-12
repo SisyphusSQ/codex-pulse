@@ -206,6 +206,22 @@ func BuiltinOpenAI20261117() CatalogVersion {
 	return catalog
 }
 
+// BuiltinOpenAI20261211 按官方发布日 UTC 日界增补 GPT-6.3 Astra 的 Standard 基础文本价。
+func BuiltinOpenAI20261211() CatalogVersion {
+	catalog := BuiltinOpenAI20261117()
+	catalog.PricingVersion = "openai-api-2026-12-11"
+	catalog.EffectiveFromMS = 1_796_947_200_000
+	catalog.VerifiedAtMS = 1_797_039_000_000
+	catalog.CreatedAtMS = catalog.VerifiedAtMS
+	catalog.Models = append(catalog.Models, ModelPrice{
+		MatchKind: ModelMatchExact, ModelPattern: "gpt-6.3-astra", Priority: 100,
+		InputMicrosPerMillion:       new(int64(8_000_000)),
+		CachedInputMicrosPerMillion: new(int64(400_000)),
+		OutputMicrosPerMillion:      new(int64(40_000_000)),
+	})
+	return catalog
+}
+
 // BuiltinOpenAICatalog 返回按生效时间升序排列的完整内置价格历史。
 func BuiltinOpenAICatalog() []CatalogVersion {
 	return []CatalogVersion{
@@ -219,6 +235,7 @@ func BuiltinOpenAICatalog() []CatalogVersion {
 		BuiltinOpenAI20260929(),
 		BuiltinOpenAI20261026(),
 		BuiltinOpenAI20261117(),
+		BuiltinOpenAI20261211(),
 	}
 }
 

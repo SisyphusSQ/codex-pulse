@@ -61,3 +61,10 @@ TOO-654 二次 Review：对于同一贡献身份的两份已知价格证据，�
 ## TOO-714 GPT-6.2 Astra 与 Sol
 
 本地按 `openai-api-2026-11-17` 中的 Standard 基础文本价折算。Astra 的输入、缓存输入、输出每百万 Token 为美元 8／0.40／40，Sol 为 2／0.10／10。已索引用量按事实时间选价，发布日 UTC 日界作为日粒度估算边界。上报通过原贡献的更高修订补价。中心公开价另列批处理、速度、上下文及缓存保留条件，提供购买 Credits 费率和 Ultrafast 适用期。账号额度、历史上报及实时估算仍使用各自的事实来源。
+
+## TOO-784 GPT-6.3 Astra
+
+- **本机与历史成本**。按精确 ID `gpt-6.3-astra` 登记。第十一版 `openai-api-2026-12-11` 按[发布日](https://developers.openai.com/api/docs/changelog) UTC 零点起估算，核对时刻另记。每百万 Token 的 Standard 输入、缓存读取和输出分别为 8、0.40、40 美元。缓存读取从输入扣除，推理只计一次。无可靠单次请求字段时，不能从会话累计值推断长上下文、速度或缓存时长。DSH 的 openai-codex 按请求时间计价，OpenCode 维持自身口径。
+- **补价与合并**。活动代中的已有用量由本机查询和导出按事实时间重新选价，沿用原贡献 ID。中心接收更高修订，保留旧来源证据、版本等价与真实冲突规则，继续执行历史冻结约束。当前公开价不改写已接受的历史成本。无需重建索引或修改 Core、Reporting 及存储结构。
+- **中心公开价目**。独立快照 `reference-2026-12-12` 展示 [Standard、Fast 和 Batch](https://developers.openai.com/api/docs/models/gpt-6.3-astra)，每档区分短、长上下文及 30 分钟、12 小时缓存写入。仅单次输入超过 272,000 Token 才将整次请求按长上下文计价。另列[后台完成窗口折扣](https://developers.openai.com/api/docs/pricing)、[购买 Credits 的 Standard、Fast、音视频口径和 Business 限时条件](https://learn.chatgpt.com/docs/pricing)。价目可按名称、ID 或版本片段检索，进入用量时传递原始模型 ID。
+- **推理与额度**。`turn_context.effort=persistent` 在新解析和检查点恢复时保留，`ultra` 仍是推理强度。旧记录折叠成 `custom` 后不能据此恢复原值。套餐内政策参考和购买 Credits 分开，见[容量设计](../quota/README.md)与[补价验证](../../../test/cost-ledger.md)。

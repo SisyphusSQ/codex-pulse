@@ -19,6 +19,7 @@ func TestCatalogUpgradePricesExistingTokensWithoutRescan(t *testing.T) {
 		{"gpt-6.1-terra", "GPT-6.1 Terra", "openai-api-2026-10-26", 1_000_000, 50_000, 5_000_000, 1_560_000},
 		{"gpt-6.2-astra", "GPT-6.2 Astra", "openai-api-2026-11-17", 8_000_000, 400_000, 40_000_000, 12_480_000},
 		{"gpt-6.2-sol", "GPT-6.2 Sol", "openai-api-2026-11-17", 2_000_000, 100_000, 10_000_000, 3_120_000},
+		{"gpt-6.3-astra", "GPT-6.3 Astra", "openai-api-2026-12-11", 8_000_000, 400_000, 40_000_000, 12_480_000},
 	} {
 		t.Run(model.key, func(t *testing.T) {
 			assertCatalogUpgrade(t, model.key, model.display, model.version, model.input, model.cached, model.output, model.cost)

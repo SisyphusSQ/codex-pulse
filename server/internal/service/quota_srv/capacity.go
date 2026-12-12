@@ -75,6 +75,9 @@ func (s *Quota) Capacity(ctx context.Context, p access_dto.Principal, q quota_dt
 				return err
 			}
 			in := quotacapacity.Input{Provider: scope.Provider, Account: q.AccountKey, Pool: scope.LimitID, Window: w.Key, Scope: "center_observed_only", EvaluatedAtMS: at, State: w.Current.Freshness, RemainingPercent: w.Current.RemainingPercent, PrecisionPP: 1}
+			if scope.WindowMinutes != nil {
+				in.WindowMinutes = *scope.WindowMinutes
+			}
 			for _, a := range accounts {
 				if a.ID == q.AccountKey && a.Plan != nil {
 					in.Rule = *a.Plan

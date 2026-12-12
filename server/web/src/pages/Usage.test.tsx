@@ -1,5 +1,6 @@
 import {afterEach,beforeEach,expect,it,vi} from 'vitest';
-import {render,screen} from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import {fireEvent,render,screen,waitFor,within} from '@testing-library/react';
 import {QueryClientProvider} from '@tanstack/react-query';
 import {MemoryRouter} from 'react-router-dom';
 import {createQueryClient} from '../App';
@@ -16,6 +17,30 @@ it('shows estimated and reported separately, with full raw model filter',async()
  render(<QueryClientProvider client={createQueryClient()}><MemoryRouter initialEntries={['/quota?view=usage&provider=codex&model=gpt-6.1-sol']}><Usage /></MemoryRouter></QueryClientProvider>);
  await screen.findByText('API 折算成本');expect(screen.getByText('50.0%')).toBeInTheDocument();expect(screen.getByText('已知上报金额小计 · 与估算分开展示')).toBeInTheDocument();expect(screen.getAllByText('$123.46').length).toBeGreaterThan(0);expect(screen.getAllByText('$5.00').length).toBeGreaterThan(0);expect(fetcher.mock.calls.some(([u])=>String(u).includes('model=gpt-6.1-sol'))).toBe(true);expect(screen.getByText('缓存写入 Token')).toBeInTheDocument();
 });
+it('finds Astra by label and slug while preserving the raw usage and historical pricing keys',async()=>{
+ const value=data(),model='gpt-6.3-astra',version='openai-api-2026-12-11';
+ const totals={...value.totals,pricing_versions:[version]};
+ value.models.push({provider:'codex',model,totals});
+ value.model_days.push({provider:'codex',model,date:value.trend[0].date,totals});
+ const chart=usageChartOption(value,'cost',['codex:'+model]);
+ expect(chart.series).toMatchObject([{id:'codex:gpt-6.3-astra',name:'Codex · GPT-6.3 Astra'}]);
+ fetcher.mockImplementation(async url=>new Response(JSON.stringify({code:200,data:String(url).includes('/devices/status')?[]:value})));
+ render(<QueryClientProvider client={createQueryClient()}><MemoryRouter initialEntries={['/usage/models?provider=codex']}><Usage /></MemoryRouter></QueryClientProvider>);
+ await screen.findByRole('row',{name:/GPT-6\.3 Astra/});
+ const user=userEvent.setup(),filter=screen.getByRole('combobox',{name:'用量模型'});
+ await user.click(filter);
+ for(const query of ['6.3 Astra','gpt-6.3-astra']){
+  fireEvent.change(filter,{target:{value:query}});
+  expect(await screen.findByRole('option',{name:'GPT-6.3 Astra'})).toBeInTheDocument();
+  expect(screen.queryByRole('option',{name:'GPT-6.1 Sol'})).not.toBeInTheDocument();
+ }
+ await user.click(screen.getByTitle('GPT-6.3 Astra'));
+ await waitFor(()=>expect(fetcher.mock.calls.some(([u])=>String(u).includes('model=gpt-6.3-astra'))).toBe(true));
+ const row=await screen.findByRole('row',{name:/GPT-6\.3 Astra/});
+ await user.click(within(row).getByRole('button',{name:/展开行|Expand row/}));
+ expect(screen.getByRole('link',{name:'查看 '+version})).toHaveAttribute('href','/pricing?provider=codex&model=gpt-6.3-astra&version='+version);
+});
+
 it('restores the OpenCode date and device deep link without a pricing claim',async()=>{
  const value=data();value.totals={...value.totals,total_tokens:'90093',cost_micro_usd:null,reported_charge_micro_usd:null,cost_status:'unknown'};
  fetcher.mockImplementation(async url=>new Response(JSON.stringify({code:200,data:String(url).includes('/devices/status')?[]:value})));
@@ -27,7 +52,7 @@ it('restores the OpenCode date and device deep link without a pricing claim',asy
 });
 it('leaves unknown model day buckets empty',()=>{const d=data();d.trend.push({...d.trend[0],date:'2026-10-02'});const o=usageChartOption(d,'cost',['codex:gpt-6.1-sol']);const series=o.series as {data:(number|null)[];type:string;stack?:string}[];expect(series[0].data).toEqual([123.456789,null]);expect(series[0].type).toBe('bar');expect(series[0].stack).toBeUndefined();});
 
-it('stacks model bars while retaining zero, missing and partial costs',()=>{const d=data();d.models.push({...d.models[0],model:'other'});d.model_days.push({provider:'codex',model:'other',date:'2026-10-01',totals:{...d.totals,cost_micro_usd:'0'}});d.trend.push({...d.trend[0],date:'2026-10-02'});const o=usageChartOption(d,'cost',['codex:gpt-6.1-sol','codex:other']);const series=o.series as {type:string;stack:string;data:(number|null)[]}[];expect(series.every(s=>s.type==='bar'&&s.stack==='models')).toBe(true);expect(series[1].data).toEqual([0,null]);const tooltip=o.tooltip as {formatter(p:unknown):string};expect(tooltip.formatter([{seriesName:'Codex · gpt-6.1-sol',dataIndex:0,value:123.456789}])).toContain('已知小计');});
+it('stacks model bars while retaining zero, missing and partial costs',()=>{const d=data();d.models.push({...d.models[0],model:'other'});d.model_days.push({provider:'codex',model:'other',date:'2026-10-01',totals:{...d.totals,cost_micro_usd:'0'}});d.trend.push({...d.trend[0],date:'2026-10-02'});const o=usageChartOption(d,'cost',['codex:gpt-6.1-sol','codex:other']);const series=o.series as {type:string;stack:string;data:(number|null)[]}[];expect(series.every(s=>s.type==='bar'&&s.stack==='models')).toBe(true);expect(series[1].data).toEqual([0,null]);const tooltip=o.tooltip as {formatter(p:unknown):string};expect(tooltip.formatter([{seriesId:'codex:gpt-6.1-sol',seriesName:'Codex · GPT-6.1 Sol',dataIndex:0,value:123.456789}])).toContain('已知小计');});
 
 it('uses zeros only for absent overview model buckets while retaining unpriced records',()=>{
  const d=data();d.trend.push({...d.trend[0],date:'2026-10-02'},{...d.trend[0],date:'2026-10-03'});
@@ -35,8 +60,8 @@ it('uses zeros only for absent overview model buckets while retaining unpriced r
  const o=usageChartOption(d,'cost',['codex:gpt-6.1-sol'],true);
  expect((o.series as {data:(number|null)[]}[])[0].data).toEqual([123.456789,0,null]);
  const tooltip=o.tooltip as {formatter(p:unknown):string};
- expect(tooltip.formatter([{seriesName:'Codex · gpt-6.1-sol',dataIndex:1,value:0}])).toContain('$0.00');
- expect(tooltip.formatter([{seriesName:'Codex · gpt-6.1-sol',dataIndex:2,value:null}])).toContain('—');
+ expect(tooltip.formatter([{seriesId:'codex:gpt-6.1-sol',seriesName:'Codex · GPT-6.1 Sol',dataIndex:1,value:0}])).toContain('$0.00');
+ expect(tooltip.formatter([{seriesId:'codex:gpt-6.1-sol',seriesName:'Codex · GPT-6.1 Sol',dataIndex:2,value:null}])).toContain('—');
  expect(d.model_days).toHaveLength(2);expect(d.model_days[1].totals.cost_micro_usd).toBeNull();
 });
 

@@ -17,20 +17,28 @@ type interval struct {
 }
 
 type sums struct {
-	facts            int64
-	q, tokens, price big.Rat
-	count, span      int64
-	pp               float64
-	from, through    int64
-	priced           bool
+	facts         int64
+	q, price      big.Rat
+	parts         [4]*big.Rat
+	count, span   int64
+	pp            float64
+	from, through int64
+	priced        bool
 }
 
-func (s *sums) add(v interval, at int64) {
+func newSums() *sums {
+	return &sums{parts: newParts(), priced: true}
+}
+
+func newParts() [4]*big.Rat {
+	return [4]*big.Rat{new(big.Rat), new(big.Rat), new(big.Rat), new(big.Rat)}
+}
+
+func (s *sums) add(v interval, w *big.Rat) {
 	s.facts += v.facts
-	w := new(big.Rat).SetFloat64(math.Exp2(-float64(at-v.end) / float64(3*DayMS)))
 	s.q.Add(&s.q, new(big.Rat).Mul(percent(v.q), w))
-	for _, n := range v.parts {
-		addWeighted(&s.tokens, n, w)
+	for i, n := range v.parts {
+		addWeighted(s.parts[i], n, w)
 	}
 	if v.price == nil {
 		s.priced = false
@@ -47,7 +55,8 @@ func (s *sums) add(v interval, at int64) {
 }
 
 func (s *sums) valid(precision float64) bool {
-	return s.count >= 3 && s.span >= 30*60_000 && s.pp >= max(5, precision*5) && s.q.Sign() > 0 && s.tokens.Sign() > 0
+	// pair 只接纳非负且总量为正的完整区间。
+	return s != nil && s.count >= 3 && s.span >= 30*60_000 && s.pp >= max(5, precision*5) && s.q.Sign() > 0
 }
 
 // Compute 返回同一账号、额度池、实际窗口及参考价格基准下的容量。
@@ -84,7 +93,6 @@ func Compute(in Input) (Result, error) {
 	for _, m := range in.Models {
 		models[m.ID] = m
 	}
-	parts := [4]*big.Rat{new(big.Rat), new(big.Rat), new(big.Rat), new(big.Rat)}
 	seen := map[string]int{}
 	facts := make([]Fact, 0, len(in.Facts))
 	for _, f := range in.Facts {
@@ -114,28 +122,20 @@ func Compute(in Input) (Result, error) {
 	slices.Sort(out.Evidence.Models)
 	out.Evidence.Models = slices.Compact(out.Evidence.Models)
 	intervals, intervalReason := pair(in, facts, models)
-	recent := sums{priced: true}
+	recent := newSums()
 	single := map[string]*sums{}
-	if in.Budget == nil {
-		parts = [4]*big.Rat{new(big.Rat), new(big.Rat), new(big.Rat), new(big.Rat)}
-	}
 	for _, v := range intervals {
+		w := new(big.Rat).SetFloat64(math.Exp2(-float64(in.EvaluatedAtMS-v.end) / float64(3*DayMS)))
 		if v.start >= in.EvaluatedAtMS-7*DayMS {
-			recent.add(v, in.EvaluatedAtMS)
-			if in.Budget == nil {
-				w := new(big.Rat).SetFloat64(math.Exp2(-float64(in.EvaluatedAtMS-v.end) / float64(3*DayMS)))
-				for i, n := range v.parts {
-					addWeighted(parts[i], n, w)
-				}
-			}
+			recent.add(v, w)
 		}
 		if v.model != "" {
 			s := single[v.model]
 			if s == nil {
-				s = &sums{priced: true}
+				s = newSums()
 				single[v.model] = s
 			}
-			s.add(v, in.EvaluatedAtMS)
+			s.add(v, w)
 		}
 	}
 	out.Evidence.Intervals, out.Evidence.SpanMS, out.Evidence.ConsumedPP, out.Evidence.FromMS, out.Evidence.ThroughMS = recent.count, recent.span, recent.pp, recent.from, recent.through
@@ -153,7 +153,7 @@ func Compute(in Input) (Result, error) {
 	out.Recent = unavailable(reason)
 	if reason == "" {
 		out.State = "available"
-		out.Recent = calibrated(&recent, percent(*in.RemainingPercent))
+		out.Recent = calibrated(recent, percent(*in.RemainingPercent))
 		if preliminary {
 			out.State = "reference"
 			out.Recent.Method = "api_reference"
@@ -169,6 +169,10 @@ func Compute(in Input) (Result, error) {
 			out.Reason = ""
 			out.Recent = zeroEstimate()
 		}
+	}
+	parts := recent.parts
+	if in.Budget != nil {
+		parts = newParts()
 	}
 	if in.Budget != nil && in.Reason == "" && in.State == "fresh" && in.Account != "" && in.Pool != "" && in.StartMS <= in.EvaluatedAtMS {
 		out.Recent = officialRecent(in, facts, models, parts)
@@ -202,8 +206,13 @@ func Compute(in Input) (Result, error) {
 			s.Estimate = unavailable("permission_unknown")
 		case in.Reason != "" || in.State != "fresh" || in.Account == "" || in.StartMS > in.EvaluatedAtMS || (in.Budget == nil && (in.ResetMS <= in.EvaluatedAtMS || in.ResetMS <= in.StartMS)):
 			s.Estimate = unavailable(reason)
+		case in.Budget == nil && in.RemainingPercent != nil && single[m.ID].valid(in.PrecisionPP):
+			s.Estimate = calibrated(single[m.ID], percent(*in.RemainingPercent))
+			s.Estimate.Method = "model_calibration"
+		case in.Budget == nil && in.Provider == "codex" && m.ID == astra63:
+			s.Estimate = astraPolicyEstimate(in, m, models[astra62], single[astra62], reason)
 		default:
-			s.Estimate = modelEstimate(in, m, parts, &recent, single[m.ID], reason)
+			s.Estimate = modelEstimate(in, m, parts, recent, reason)
 		}
 		if in.Provider == "agy" && s.Estimate.Method == "api_reference" {
 			source := "pool_calibration"
@@ -231,7 +240,7 @@ func Compute(in Input) (Result, error) {
 		if single[m.ID] != nil {
 			s.Samples = single[m.ID].count
 		}
-		if s.Estimate.FullAPIMicros.Value != nil {
+		if s.Estimate.FullAPIMicros.Value != nil && s.Estimate.Method != "policy_reference" {
 			full, ok := new(big.Rat).SetString(*s.Estimate.FullAPIMicros.Value)
 			if ok && full.Sign() > 0 {
 				s.RatePPPerUSD = new(new(big.Rat).Quo(ratio(100_000_000), full).FloatString(4))
@@ -311,6 +320,10 @@ func prepareCoverage(cs []Coverage, at int64) []Coverage {
 	return out
 }
 
+func matchesWindow(in Input, o Observation) bool {
+	return in.Provider != "codex" || in.WindowMinutes <= 0 || o.ResetMS-o.StartMS == in.WindowMinutes*60_000
+}
+
 func pair(in Input, facts []Fact, models map[string]Model) ([]interval, string) {
 	obs := slices.Clone(in.Observations)
 	slices.SortFunc(obs, func(a, b Observation) int { return cmp.Compare(a.AtMS, b.AtMS) })
@@ -335,7 +348,7 @@ func pair(in Input, facts []Fact, models map[string]Model) ([]interval, string) 
 	cycles := []int64{}
 	for i := len(obs) - 1; i >= 0; i-- {
 		o := obs[i]
-		if o.AtMS <= in.EvaluatedAtMS && o.AtMS >= in.EvaluatedAtMS-28*DayMS && o.Rule == in.Rule && !slices.Contains(cycles, o.ResetMS) && len(cycles) < 4 {
+		if o.AtMS <= in.EvaluatedAtMS && o.AtMS >= in.EvaluatedAtMS-28*DayMS && o.Rule == in.Rule && matchesWindow(in, o) && !slices.Contains(cycles, o.ResetMS) && len(cycles) < 4 {
 			cycles = append(cycles, o.ResetMS)
 		}
 	}
@@ -347,7 +360,7 @@ func pair(in Input, facts []Fact, models map[string]Model) ([]interval, string) 
 		if o.AtMS > in.EvaluatedAtMS || o.AtMS < in.EvaluatedAtMS-28*DayMS {
 			continue
 		}
-		if !slices.Contains(cycles, o.ResetMS) {
+		if !slices.Contains(cycles, o.ResetMS) || !matchesWindow(in, o) {
 			first = nil
 			continue
 		}
@@ -440,7 +453,11 @@ func addParts(dst *[4]int64, src [4]int64) bool {
 }
 
 func calibrated(s *sums, r *big.Rat) Estimate {
-	t := new(big.Rat).Quo(&s.tokens, &s.q)
+	t := new(big.Rat)
+	for _, part := range s.parts {
+		t.Add(t, part)
+	}
+	t.Quo(t, &s.q)
 	out := Estimate{Tokens: integer(new(big.Rat).Mul(t, r), false), FullTokens: integer(t, false), APIMicros: unknown("price_unknown"), FullAPIMicros: unknown("price_unknown"), Method: "recent_calibration"}
 	if s.priced {
 		c := new(big.Rat).Quo(&s.price, &s.q)
@@ -455,16 +472,11 @@ func zeroEstimate() Estimate {
 	return Estimate{Tokens: z, APIMicros: z, FullTokens: unknown("evidence_sparse"), FullAPIMicros: unknown("evidence_sparse"), Method: "confirmed_zero"}
 }
 
-func modelEstimate(in Input, m Model, parts [4]*big.Rat, recent, single *sums, reason string) Estimate {
+func modelEstimate(in Input, m Model, parts [4]*big.Rat, recent *sums, reason string) Estimate {
 	if in.Budget != nil {
 		if balance, ok := new(big.Rat).SetString(in.Budget.Balance); ok && balance.Sign() == 0 {
 			return zeroEstimate()
 		}
-	}
-	if in.Budget == nil && in.RemainingPercent != nil && single != nil && single.valid(in.PrecisionPP) && (reason == "" || reason == "evidence_sparse" || reason == "data_incomplete") {
-		out := calibrated(single, percent(*in.RemainingPercent))
-		out.Method = "model_calibration"
-		return out
 	}
 	if in.Budget != nil && (reason == "usage_structure_unknown" || reason == "data_incomplete") {
 		return unavailable(reason)

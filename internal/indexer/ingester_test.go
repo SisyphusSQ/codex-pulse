@@ -643,15 +643,26 @@ func TestIngesterRebuildsWhenParserVersionChanges(t *testing.T) {
 }
 
 func TestIngesterRestoresOpenTurnProjectionAcrossRestart(t *testing.T) {
-	t.Parallel()
+	for _, tc := range []struct{ model, effort string }{
+		{"gpt-5", "high"},
+		{"gpt-6.3-astra", "persistent"},
+	} {
+		t.Run(tc.effort, func(t *testing.T) {
+			t.Parallel()
+			assertRestoredOpenTurn(t, tc.model, tc.effort)
+		})
+	}
+}
 
+func assertRestoredOpenTurn(t *testing.T, model, effort string) {
+	t.Helper()
 	ctx := context.Background()
 	repository, _ := openIndexerRepository(t)
 	ingester, _ := New(repository)
 	home, path := newSyntheticCodexHome(t)
 	meta := rolloutSessionMetaLine("session-a")
 	start := rolloutTurnStartLine("turn-a")
-	contextLine := `{"timestamp":"2026-07-14T01:00:02Z","type":"turn_context","payload":{"turn_id":"turn-a","cwd":"/tmp/project","model":"gpt-5","effort":"high"}}`
+	contextLine := fmt.Sprintf(`{"timestamp":"2026-07-14T01:00:02Z","type":"turn_context","payload":{"turn_id":"turn-a","cwd":"/tmp/project","model":%q,"effort":%q}}`, model, effort)
 	initialContent := []byte(meta + "\n" + start + "\n" + contextLine + "\n")
 	writeSyntheticRollout(t, path, initialContent, time.Unix(10, 0))
 	discoverer, _ := logsource.NewDiscoverer(home)
@@ -665,7 +676,7 @@ func TestIngesterRestoresOpenTurnProjectionAcrossRestart(t *testing.T) {
 		t.Fatalf("Feed(initial) error = %v", err)
 	}
 	started, err := repository.Turn(ctx, CanonicalTurnID("session-a", "turn-a"))
-	if err != nil || started.CompletedAtMS != nil || started.Model == nil || *started.Model != "gpt-5" {
+	if err != nil || started.CompletedAtMS != nil || started.Model == nil || *started.Model != model {
 		t.Fatalf("Turn(open) = %#v, %v", started, err)
 	}
 
@@ -684,8 +695,8 @@ func TestIngesterRestoresOpenTurnProjectionAcrossRestart(t *testing.T) {
 	completed, err := repository.Turn(ctx, CanonicalTurnID("session-a", "turn-a"))
 	wantStart := int64(len(meta) + 1)
 	if err != nil || completed.CompletedAtMS == nil || completed.StartOffset != wantStart ||
-		completed.Model == nil || *completed.Model != "gpt-5" ||
-		completed.ReasoningEffort == nil || *completed.ReasoningEffort != "high" {
+		completed.Model == nil || *completed.Model != model ||
+		completed.ReasoningEffort == nil || *completed.ReasoningEffort != effort {
 		t.Fatalf("Turn(completed after restart) = %#v, %v, want restored start/model/effort", completed, err)
 	}
 }

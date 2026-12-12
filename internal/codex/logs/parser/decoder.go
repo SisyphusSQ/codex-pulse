@@ -571,15 +571,10 @@ func decodeSessionSource(raw json.RawMessage) (string, bool) {
 
 func decodeEffort(raw json.RawMessage) (*string, bool) {
 	value, ok := decodeOptionalString(raw, maxIdentifierBytes)
-	if !ok || value == nil {
+	if !ok || validSeedEffort(value) {
 		return value, ok
 	}
-	switch *value {
-	case "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra":
-		return value, true
-	default:
-		return stringPointer("custom"), true
-	}
+	return stringPointer("custom"), true
 }
 
 func secondsToMilliseconds(value int64) (int64, bool) {
