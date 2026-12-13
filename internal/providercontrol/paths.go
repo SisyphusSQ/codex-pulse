@@ -3,6 +3,7 @@ package providercontrol
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/SisyphusSQ/codex-pulse/internal/platformfs"
@@ -16,24 +17,27 @@ var AGYProductDirectories = []string{
 	"antigravity-idea",
 }
 
-// ResolveAGYRoot 按 CODEX_PULSE_AGY_HOME -> ANTIGRAVITY_GEMINI_DIR -> $HOME/.gemini 顺序解析根目录。
-func ResolveAGYRoot() (string, error) {
+// ResolveAGYRoots 只在 macOS 默认环境附加 Orca。显式指定的 AGY 根保持隔离。
+func ResolveAGYRoots() (baseRoot, orcaUserHome string, err error) {
 	for _, envKey := range []string{"CODEX_PULSE_AGY_HOME", "ANTIGRAVITY_GEMINI_DIR"} {
 		if raw := strings.TrimSpace(os.Getenv(envKey)); raw != "" {
 			if !safeAbsolutePath(raw) {
-				return "", platformfs.ErrUnsafe
+				return "", "", platformfs.ErrUnsafe
 			}
-			return raw, nil
+			return raw, "", nil
 		}
 	}
 	userHome, err := os.UserHomeDir()
-	if err != nil || strings.TrimSpace(userHome) == "" {
-		if err != nil {
-			return "", err
-		}
-		return "", platformfs.ErrUnsafe
+	if err != nil {
+		return "", "", err
 	}
-	return filepath.Join(userHome, ".gemini"), nil
+	if !filepath.IsAbs(userHome) {
+		return "", "", platformfs.ErrUnsafe
+	}
+	if runtime.GOOS == "darwin" {
+		orcaUserHome = userHome
+	}
+	return filepath.Join(userHome, ".gemini"), orcaUserHome, nil
 }
 
 // ResolveGrokPaths 按 CODEX_PULSE_GROK_HOME -> GROK_HOME -> $HOME/.grok 顺序解析目录。

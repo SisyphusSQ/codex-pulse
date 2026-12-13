@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -109,17 +110,12 @@ func (repository *Repository) ReplaceAGYSnapshot(ctx context.Context, snapshot A
 	}
 	return repository.database.Write(ctx, func(ctx context.Context, transaction *gorm.DB) error {
 		database := transaction.WithContext(ctx)
-		externalIDs := make([]string, 0, len(snapshot.Sessions))
-		for _, session := range snapshot.Sessions {
-			externalIDs = append(externalIDs, session.ExternalSessionID)
+		retained, err := prepareAGYReplacement(database, snapshot)
+		if err != nil {
+			return err
 		}
-		for start := 0; start < len(externalIDs); start += providerDeleteBatchSize {
-			batchIDs := externalIDs[start:min(start+providerDeleteBatchSize, len(externalIDs))]
-			for _, model := range []any{&agyUsageModel{}, &agySessionModel{}} {
-				if err := database.Where("external_session_id IN ?", batchIDs).Delete(model).Error; err != nil {
-					return err
-				}
-			}
+		if len(retained) > 0 {
+			snapshot.Sessions = slices.DeleteFunc(snapshot.Sessions, func(s AGYSession) bool { return retained[s.ExternalSessionID] })
 		}
 		if err := database.Where("provider = ? AND source_key <> ?", "agy", "agy.ls_rpc").Delete(&cursorSourceModel{}).Error; err != nil {
 			return err
@@ -132,6 +128,9 @@ func (repository *Repository) ReplaceAGYSnapshot(ctx context.Context, snapshot A
 		if len(snapshot.Sources) > 0 {
 			sourceModels := make([]cursorSourceModel, 0, len(snapshot.Sources))
 			for _, source := range snapshot.Sources {
+				if len(retained) > 0 && source.SourceKey == AGYTrajectorySource && source.State == "available" {
+					source.State, source.CoverageState = "partial", "partial"
+				}
 				sourceModels = append(sourceModels, cursorSourceModel{
 					Provider: source.Provider, SourceKey: source.SourceKey, SourceType: source.SourceType,
 					State: source.State, CoverageState: source.CoverageState, SchemaVersion: source.SchemaVersion,
@@ -178,6 +177,9 @@ func (repository *Repository) ReplaceAGYSnapshot(ctx context.Context, snapshot A
 		if len(snapshot.Lineage) > 0 {
 			lineageModels := make([]agyLineageModel, 0, len(snapshot.Lineage))
 			for _, lineage := range snapshot.Lineage {
+				if retained[lineage.ExternalSessionID] {
+					continue
+				}
 				sessionID, ok := sessionIDs[lineage.ExternalSessionID]
 				if !ok {
 					return invalidRecord("agy lineage session is missing")
@@ -194,6 +196,9 @@ func (repository *Repository) ReplaceAGYSnapshot(ctx context.Context, snapshot A
 		if len(snapshot.UsageEvents) > 0 {
 			usageModels := make([]agyUsageModel, 0, len(snapshot.UsageEvents))
 			for _, event := range snapshot.UsageEvents {
+				if retained[event.ExternalSessionID] {
+					continue
+				}
 				usageModels = append(usageModels, agyUsageModel{
 					EventID: event.EventID, ExternalSessionID: event.ExternalSessionID,
 					StepIndex: event.StepIndex, OccurredAtMS: event.OccurredAtMS, ModelKey: event.ModelKey,
@@ -210,6 +215,65 @@ func (repository *Repository) ReplaceAGYSnapshot(ctx context.Context, snapshot A
 		}
 		return nil
 	})
+}
+
+// 冷启动时没有文件缓存。只有本轮完整且此前的轨迹来源仍在，才能用较短的
+// 会话纠正历史。否则保留整份旧会话、血缘和事件，不拼接不同副本的步骤。
+func prepareAGYReplacement(db *gorm.DB, snapshot AGYSnapshot) (map[string]bool, error) {
+	lineage := make(map[string]bool, len(snapshot.Lineage))
+	for _, item := range snapshot.Lineage {
+		lineage[item.LineageKey] = true
+	}
+	retained := make(map[string]bool)
+	for batch := range slices.Chunk(snapshot.Sessions, providerDeleteBatchSize) {
+		ids := make([]string, 0, len(batch))
+		incoming := make(map[string]*AGYSession, len(batch))
+		for i := range batch {
+			id := batch[i].ExternalSessionID
+			ids = append(ids, id)
+			incoming[id] = &batch[i]
+		}
+		var prior []struct {
+			ExternalSessionID string
+			RequestCount      int64
+			LineageKey        string
+		}
+		if err := db.Table("agy_sessions AS s").
+			Select("s.external_session_id, s.request_count, COALESCE(l.lineage_key, '') AS lineage_key").
+			Joins("LEFT JOIN agy_session_lineage AS l ON l.session_id = s.id AND l.source_key = ?", AGYTrajectorySource).
+			Where("s.provider = 'agy' AND s.external_session_id IN ? AND s.request_count > 0", ids).
+			Scan(&prior).Error; err != nil {
+			return nil, err
+		}
+		var keep []string
+		for _, old := range prior {
+			id := old.ExternalSessionID
+			s := incoming[id]
+			if old.RequestCount <= s.RequestCount || retained[id] {
+				continue
+			}
+			if s.CoverageState != "exact" || (old.LineageKey != "" && !lineage[old.LineageKey]) {
+				retained[id] = true
+				keep = append(keep, id)
+			}
+		}
+		if len(keep) > 0 {
+			if err := db.Model(&agySessionModel{}).Where("provider = 'agy' AND external_session_id IN ?", keep).
+				Update("coverage_state", "partial").Error; err != nil {
+				return nil, err
+			}
+			ids = slices.DeleteFunc(ids, func(id string) bool { return retained[id] })
+		}
+		if len(ids) == 0 {
+			continue
+		}
+		for _, model := range []any{&agyUsageModel{}, &agySessionModel{}} {
+			if err := db.Where("external_session_id IN ?", ids).Delete(model).Error; err != nil {
+				return nil, err
+			}
+		}
+	}
+	return retained, nil
 }
 
 // AGYSnapshot 在一致性只读快照事务内读取 AGY 本地事实与来源状态。

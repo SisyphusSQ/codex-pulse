@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -183,5 +184,63 @@ func TestAGYProbeClassifiesMissingInaccessibleUnsafeAndAvailable(t *testing.T) {
 	t.Setenv("ANTIGRAVITY_GEMINI_DIR", fallbackRoot)
 	if got := probes.AGY(context.Background()); got.State != DiscoveryAvailable || got.ReasonCode != ReasonAvailable {
 		t.Fatalf("AGY(ANTIGRAVITY_GEMINI_DIR) = %#v, want available", got)
+	}
+}
+
+func TestAGYOrcaOnlyDiscoveryAndExplicitRootIsolation(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("CODEX_PULSE_AGY_HOME", "")
+	t.Setenv("ANTIGRAVITY_GEMINI_DIR", "")
+	parent := filepath.Join(home, "Library", "Application Support", "orca", "agy-sessions")
+	session := filepath.Join(parent, "0123456789abcdef0123456789abcdef")
+	if err := os.MkdirAll(filepath.Join(session, "nested", "conversations"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	probe := DefaultProbes(nil, nil).AGY
+	if got := probe(t.Context()); got.State != DiscoveryMissing {
+		t.Fatalf("unexpected recursive discovery: %+v", got)
+	}
+	// 只凭路径元数据即可发现，文件既无读权限也没有 SQLite 内容。
+	if err := os.WriteFile(filepath.Join(session, "conversation_summaries.db"), nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	if got := probe(t.Context()); (got.State == DiscoveryAvailable) != (runtime.GOOS == "darwin") {
+		t.Fatalf("Orca-only discovery on %s: %+v", runtime.GOOS, got)
+	}
+	for _, env := range []string{"CODEX_PULSE_AGY_HOME", "ANTIGRAVITY_GEMINI_DIR"} {
+		t.Run(env, func(t *testing.T) {
+			t.Setenv(env, t.TempDir())
+			if got := probe(t.Context()); got.State != DiscoveryMissing {
+				t.Fatalf("explicit root reached Orca: %+v", got)
+			}
+		})
+	}
+}
+
+func TestAGYOrcaRejectsSymlinkAtEachLevel(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Orca discovery is disabled on Windows")
+	}
+	parts := []string{"Library", "Application Support", "orca", "agy-sessions", "session", "conversations"}
+	for i, part := range parts {
+		t.Run(part, func(t *testing.T) {
+			home, target := t.TempDir(), t.TempDir()
+			link := filepath.Join(home, filepath.Join(parts[:i+1]...))
+			if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Join(target, filepath.Join(parts[i+1:]...)), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, link); err != nil {
+				t.Fatal(err)
+			}
+			roots, problem := AGYLocalRoots(t.Context(), filepath.Join(home, ".gemini"), home)
+			if len(roots) != 0 || problem.ReasonCode != ReasonUnsafePath {
+				t.Fatalf("followed symlink or missed unsafe path: %d roots, %+v", len(roots), problem)
+			}
+		})
 	}
 }

@@ -192,21 +192,74 @@ func probeAGY(ctx context.Context) ProbeResult {
 	if ctx.Err() != nil {
 		return ProbeResult{State: DiscoveryInvalid, ReasonCode: ReasonProbeFailed}
 	}
-	baseRoot, err := ResolveAGYRoot()
+	baseRoot, orcaHome, err := ResolveAGYRoots()
 	if err != nil {
 		if errors.Is(err, platformfs.ErrUnsafe) {
 			return ProbeResult{State: DiscoveryInvalid, ReasonCode: ReasonUnsafePath}
 		}
 		return ProbeResult{State: DiscoveryInvalid, ReasonCode: ReasonProbeFailed}
 	}
-	if rootResult := probeDirectory(baseRoot); rootResult.State != DiscoveryAvailable {
-		return rootResult
+	roots, problem := AGYLocalRoots(ctx, baseRoot, orcaHome)
+	if len(roots) != 0 && ctx.Err() == nil {
+		return ProbeResult{State: DiscoveryAvailable, ReasonCode: ReasonAvailable}
 	}
-	results := make([]ProbeResult, 0, len(AGYProductDirectories))
-	for _, product := range AGYProductDirectories {
-		results = append(results, probeAGYProduct(filepath.Join(baseRoot, product)))
+	return problem
+}
+
+// AGYLocalRoot.Key 只用于本机缓存和来源摘要，不参与会话或用量事件身份。
+type AGYLocalRoot struct {
+	Key  string
+	Path string
+}
+
+// AGYLocalRoots 按固定产品、Orca 直接子目录的顺序枚举本地轨迹源。
+// 另返回未能探测的来源中优先级最高的原因，便于区分缺失与读取失败。
+func AGYLocalRoots(ctx context.Context, baseRoot, orcaHome string) ([]AGYLocalRoot, ProbeResult) {
+	var roots []AGYLocalRoot
+	problem := ProbeResult{State: DiscoveryMissing, ReasonCode: ReasonNotFound}
+	add := func(key, path string) {
+		result := probeAGYProduct(path)
+		if result.State == DiscoveryAvailable {
+			roots = append(roots, AGYLocalRoot{Key: key, Path: path})
+		} else {
+			problem = firstAvailable(problem, result)
+		}
 	}
-	return firstAvailable(results...)
+	if result := probeDirectory(baseRoot); result.State == DiscoveryAvailable {
+		for _, product := range AGYProductDirectories {
+			add(product, filepath.Join(baseRoot, product))
+		}
+	} else {
+		problem = result
+	}
+	if orcaHome == "" {
+		return roots, problem
+	}
+	// 逐级检查，避免通过中间符号链接进入 Orca 之外的目录。
+	parent := orcaHome
+	for _, part := range []string{"Library", "Application Support", "orca", "agy-sessions"} {
+		parent = filepath.Join(parent, part)
+		if result := probeDirectory(parent); result.State != DiscoveryAvailable {
+			return roots, firstAvailable(problem, result)
+		}
+	}
+	entries, err := os.ReadDir(parent)
+	if err != nil {
+		result := ProbeResult{State: DiscoveryInvalid, ReasonCode: ReasonProbeFailed}
+		if errors.Is(err, fs.ErrPermission) {
+			result = ProbeResult{State: DiscoveryInaccessible, ReasonCode: ReasonPermissionDenied}
+		}
+		return roots, firstAvailable(problem, result)
+	}
+	for _, entry := range entries {
+		if ctx.Err() != nil {
+			return nil, ProbeResult{State: DiscoveryInvalid, ReasonCode: ReasonProbeFailed}
+		}
+		if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
+			add("orca/"+entry.Name(), filepath.Join(parent, entry.Name()))
+		}
+	}
+	return roots, problem
 }
 
 func probeAGYProduct(productPath string) ProbeResult {

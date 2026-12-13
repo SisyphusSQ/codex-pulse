@@ -2,6 +2,9 @@ package store
 
 import reportingv1 "github.com/SisyphusSQ/codex-pulse/api/codexpulse/reporting/v1"
 
+// AGYTrajectorySource 标识用于判定 SQLite 轨迹是否完整的来源与血缘。
+const AGYTrajectorySource = "agy.trajectories"
+
 // AGYSession 表示 Antigravity 单会话（主会话或子代理/Swarm/Side-Question）的脱敏事实摘要。
 type AGYSession struct {
 	ExternalSessionID       string
@@ -22,7 +25,7 @@ type AGYSession struct {
 	UpdatedAtMS             int64
 }
 
-// AGYSessionLineage 记录 AGY 会话在 4 个产品目录中的来源血缘与内容摘要。
+// AGYSessionLineage 记录 AGY 会话在标准产品和 Orca 目录中的来源血缘与内容摘要。
 type AGYSessionLineage struct {
 	ExternalSessionID string
 	SourceKey         string

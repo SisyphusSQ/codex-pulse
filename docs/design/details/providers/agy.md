@@ -29,9 +29,10 @@ Antigravity 是独立的第五个 Agent Provider（代码、协议、数据库�
 `internal/providercontrol` 对 AGY 执行严格 **metadata-only** 探测，严禁打开 SQLite 内容、读取 JSONL 正文或发起任何网络请求：
 
 - 根目录解析优先级：`CODEX_PULSE_AGY_HOME`（测试与 CI 隔离根目录，替代 `.gemini` 层）→ `ANTIGRAVITY_GEMINI_DIR` → `$HOME/.gemini`。环境变量必须为规范绝对路径，否则返回 `invalid / unsafe_path`。
-- 探测四个产品子目录：`antigravity`、`antigravity-ide`、`antigravity-cli`、`antigravity-idea`。
-- 仅执行 `lstat` 元数据检查：拒绝符号链接（`unsafe_path`）与错误类型（`invalid_type`）；产品目录本身安全且至少存在一个关键数据路径——普通文件 `conversation_summaries.db`，或目录 `conversations/`、`brain/`——即判定为 `available`。
-- 四个产品目录通过 `firstAvailable` 合并：任一可用为 `available`，全部缺失为 `missing / not_found`，否则优先返回 `inaccessible / permission_denied`，再返回 `invalid`。
+- 标准根下探测 `antigravity`、`antigravity-ide`、`antigravity-cli`、`antigravity-idea` 四个产品子目录。
+- macOS 未设置上述任一环境变量时，还枚举 `~/Library/Application Support/orca/agy-sessions/` 的直接子目录。每个子目录是独立的 AGY 数据目录。即使 `.gemini` 不存在，Orca 数据也能使 `auto` 生效。显式根保持隔离，其他系统沿用标准目录。Orca 目录只用于本地轨迹，不加入语言服务器的账号、配额发现路径。
+- 探测只枚举目录项并检查元数据，拒绝符号链接（`unsafe_path`）与错误类型（`invalid_type`）。安全目录中有普通文件 `conversation_summaries.db` 或有 `conversations/`、`brain/` 目录即可用。
+- 任一来源可用为 `available`，全部缺失为 `missing / not_found`，否则优先返回 `inaccessible / permission_denied`，再返回 `invalid`。
 - 关闭顺序沿用统一控制面：`拒绝新 admission → 取消 operation context → drain 已接纳任务与提交租约`。显式 `disabled` 在重启、唤醒、数据源重新出现后必须保持关闭；直接查询稳定返回 `provider_disabled`（`retryable=false`）。
 - `internal/providerrefresh` 全局刷新顺序扩展为五路：`codex → cursor → grok → dsh → agy`，AGY 组件固定为 `local_trajectories` 与 `online_quota`。关闭项回执 `skipped_disabled`；在 `AGY-E02` / `E03` 接入真实刷新器前，未绑定刷新器回执 `skipped_unavailable`。AGY `online_quota` 失效通知路由至通用 `quota` 域，不误触 `quota_codex`。
 
@@ -42,7 +43,7 @@ Antigravity 是独立的第五个 Agent Provider（代码、协议、数据库�
 - 重建 `agent_provider_snapshots` 与 `agent_provider_sources`，将 `provider` CHECK 白名单扩展为 `('codex','cursor','grok','dsh','agy')`，迁移期间无损保留既有事实。
 - 新增 5 张独立 `agy_*` 事实表与 4 个索引，不混写 Codex / Cursor / Grok / DSH 表：
   - `agy_sessions`：会话摘要、`display_title`（≤512）、`title_source`（`agy_annotation`/`agy_summary`/`fallback`）、可空 `parent_external_session_id`、`session_role`（`main`/`subagent`/`swarm_worker`/`side_question`/`unknown`）、`project_key`、`project_display_name`、`project_source`（`workspace`/`inherited_parent`/`unassigned`）、时间与模型、`request_count`、`lineage_conflict`、`coverage_state`、`throughput` JSON；`UNIQUE(provider, external_session_id)`。
-  - `agy_session_lineage`：跨四个产品目录的脱敏来源血缘与内容摘要（`ON DELETE CASCADE`）。
+  - `agy_session_lineage`：跨标准产品与 Orca 会话目录的脱敏来源血缘与内容摘要（`ON DELETE CASCADE`）。
   - `agy_usage_events`：64 位 hex `event_id`、单步 `step_index`、原样 Token 桶（`uncached_input_tokens`、`cache_read_tokens`、`output_tokens`、`reasoning_tokens`、`total_tokens`）及 `*_known` 标记、步骤起止时间（用于 TPS）与 `provenance`（`agy_step_metadata`/`agy_transcript_jsonl`）；费用不落库，查询时按版本化公价计算。
   - `agy_quota_snapshots`：按 `(account_scope, limit_id, window_kind)` 存储多配额池双窗快照；`account_scope` 强制为 64 位 hex 摘要，**禁止存邮箱原文**。
   - `agy_quota_observations`：按 `(account_scope, limit_id, window_kind, observed_at_ms)` 有界保存真实配额观测点，供 `QuotaPace` 计算节奏。
@@ -52,7 +53,9 @@ Antigravity 是独立的第五个 Agent Provider（代码、协议、数据库�
 
 - `internal/pricing/agy_catalog.go` 冻结 Antigravity 公开 API 参考定价表（`AGYPriceVersion = "agy-api-2026-11-25"`），支持 `MODEL_PLACEHOLDER_M*` / `MODEL_GOOGLE_*` / `MODEL_CLAUDE_*` / `MODEL_OPENAI_*` 归一化与时间分段费率（`[from, until)` 左闭右开，如 Carbon/Argon 2026-12-01 与 Flash 3.6–3.8 2027-01-01 切换），整数微美元单次 HALF-UP 舍入；未知模型严格保持 `unpriced`（`missing_price_component`），不猜价。
 - `internal/agyprovider/` 实现只读 + WAL 感知的本地轨迹采集与统计闭环：
-  - 扫描 `CODEX_PULSE_AGY_HOME` → `ANTIGRAVITY_GEMINI_DIR` → `$HOME/.gemini` 下 4 个产品子目录（`antigravity`、`antigravity-ide`、`antigravity-cli`、`antigravity-idea`）；通过 `mode=ro` + `query_only(1)` + `busy_timeout(3000)` 只读事务与 Windows 句柄钉住读取 `conversation_summaries.db` 与 `conversations/<uuid>.db`。
+  - 每次到期刷新重新发现上述目录，同一份列表用于变更检测和采集。首次刷新覆盖可读历史，后续检测新增目录、主库与 WAL 变化，无变化时跳过写入。通过 `mode=ro`、`query_only(1)`、`busy_timeout(3000)` 只读事务与 Windows 句柄钉住读取 `conversation_summaries.db` 与 `conversations/<uuid>.db`。
+  - 跨目录按内层 AGY 会话 UUID 汇合。外层 Orca 目录名只作为本机指纹和来源摘要的输入，不拼入会话、事件 ID 或上报字段。优先使用有用量的 SQLite 轨迹，同类副本按用量步骤数、末次活动时间依次择优，内容冲突标记部分覆盖，不累加副本。
+  - 若本次用量事件更少，且会话覆盖不全或此前的 SQLite 来源缺失，保留已入库的整份会话和事件，标记部分覆盖。所有原来源均可读且内容完整时允许纠正历史。补采按原始事件时间计入对应日期和价目阶段，沿用既有 Reporting v1 上报时间范围，无需清库、迁移或重置上报游标。
   - 严格隐私白名单：绝不读取 `preview`、`conversations_fts` 或 `steps.step_payload`；仅从 `raw_summary` / `steps.metadata` / `gen_metadata` 白名单解码时间戳、模型、Token 与 `originCascadeId`，在解析边界丢弃正文、思考过程、工具参数/结果及本机绝对路径。
   - 克隆步骤去重（过滤 `originCascadeId != cascadeId` 与 `gen_metadata.cascade_id != cascadeId`）；子代理 / Swarm Worker / Side-Question 保留独立会话，仅在同库可解析父会话时继承父项目（`inherited_parent`），否则归入 `未归属项目`。
   - 一个生成记录（`gen_metadata` 的一行）关联多个步骤时，仅记一次请求和用量，优先归属到自身携带用量的非克隆步骤。只有生成级用量可用时仍计入 Token 和费用；若关联多个步骤、无法确定生成时长，则从 TPS 的分子和分母同时排除。不同生成记录独立计数。

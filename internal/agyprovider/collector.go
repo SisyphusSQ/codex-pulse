@@ -73,7 +73,7 @@ type cachedTranscript struct {
 	ok      bool
 }
 
-// Collector 负责以只读 + WAL 感知方式扫描 Antigravity 4 个产品目录并原子落盘。
+// Collector 只读扫描 Antigravity 的标准目录与 Orca 会话目录，感知 WAL 并原子落盘。
 type Collector struct {
 	writer          SnapshotWriter
 	config          Config
@@ -90,7 +90,8 @@ type Collector struct {
 }
 
 func NewCollector(writer SnapshotWriter, config Config) (*Collector, error) {
-	if writer == nil || !filepath.IsAbs(config.BaseRoot) || config.MinimumRefresh < 0 {
+	if writer == nil || !filepath.IsAbs(config.BaseRoot) || config.MinimumRefresh < 0 ||
+		(config.OrcaUserHome != "" && !filepath.IsAbs(config.OrcaUserHome)) {
 		return nil, ErrCollector
 	}
 	if config.Now == nil {
@@ -121,15 +122,21 @@ func (c *Collector) RefreshIfDue(ctx context.Context) (bool, error) {
 	if !c.last.IsZero() && now.Sub(c.last) < c.config.MinimumRefresh {
 		return false, nil
 	}
-	fingerprint, fpErr := c.computeInputFingerprint(ctx)
+	// Orca 可在 Helper 启动后创建会话。指纹与采集必须使用同一轮枚举结果。
+	roots, problem := providercontrol.AGYLocalRoots(ctx, c.config.BaseRoot, c.config.OrcaUserHome)
+	if err := ctx.Err(); err != nil {
+		return true, err
+	}
+	incomplete := problem.State == providercontrol.DiscoveryInaccessible || problem.ReasonCode == providercontrol.ReasonProbeFailed
+	fingerprint, fpErr := computeInputFingerprint(ctx, roots)
 	if fpErr != nil {
 		return true, fpErr
 	}
-	if c.hasCommitted && c.lastClean && fingerprint == c.lastFingerprint {
+	if c.hasCommitted && c.lastClean && !incomplete && fingerprint == c.lastFingerprint {
 		c.last = now
 		return false, nil
 	}
-	snapshot, allSourcesLocked, clean, err := c.collect(ctx, now.UnixMilli())
+	snapshot, allSourcesLocked, clean, err := c.collect(ctx, now.UnixMilli(), roots, incomplete)
 	if err != nil {
 		c.lastClean = false
 		return true, err
@@ -156,18 +163,13 @@ func (c *Collector) RefreshIfDue(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
-func (c *Collector) computeInputFingerprint(ctx context.Context) (string, error) {
+func computeInputFingerprint(ctx context.Context, roots []providercontrol.AGYLocalRoot) (string, error) {
 	hasher := sha256.New()
-	for _, product := range ProductDirectories {
+	for _, root := range roots {
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
-		productRoot := filepath.Join(c.config.BaseRoot, product)
-		info, err := os.Lstat(productRoot)
-		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-			_, _ = fmt.Fprintf(hasher, "p:%s:missing\n", product)
-			continue
-		}
+		product, productRoot := root.Key, root.Path
 		sumDBPath := filepath.Join(productRoot, "conversation_summaries.db")
 		if sig, exists := platformfs.SQLiteWALSignature(sumDBPath); exists {
 			_, _ = fmt.Fprintf(hasher, "s:%s:%s\n", product, sig)
@@ -314,7 +316,7 @@ type productCandidate struct {
 	AnnotationPath string
 }
 
-func (c *Collector) collect(ctx context.Context, atMS int64) (store.AGYSnapshot, bool, bool, error) {
+func (c *Collector) collect(ctx context.Context, atMS int64, roots []providercontrol.AGYLocalRoot, incomplete bool) (store.AGYSnapshot, bool, bool, error) {
 	snapshot := store.AGYSnapshot{
 		Generation:    atMS,
 		CollectedAtMS: atMS,
@@ -348,18 +350,17 @@ func (c *Collector) collect(ctx context.Context, atMS int64) (store.AGYSnapshot,
 		summaryDBFound      int
 		summaryDBSucceeded  int
 		summaryDBFailed     int
-		trajDBFound         int
 		trajDBSucceeded     int
-		trajDBFailed        int
+		partialTrajectory   bool
 		transcriptUsedCount int
 		encryptedPBOnly     int
 	)
 
-	for _, product := range ProductDirectories {
+	for _, root := range roots {
 		if err := ctx.Err(); err != nil {
 			return store.AGYSnapshot{}, false, false, err
 		}
-		productRoot := filepath.Join(c.config.BaseRoot, product)
+		product, productRoot := root.Key, root.Path
 		info, err := os.Lstat(productRoot)
 		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 			continue
@@ -442,6 +443,8 @@ func (c *Collector) collect(ctx context.Context, atMS int64) (store.AGYSnapshot,
 					}
 				}
 			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			incomplete = true
 		}
 
 		// 3. 扫描 brain/<uuid>/.system_generated/logs/transcript*.jsonl
@@ -530,6 +533,19 @@ func (c *Collector) collect(ctx context.Context, atMS int64) (store.AGYSnapshot,
 			anyDBError      bool
 		)
 
+		// 相同会话只选一份轨迹。优先包含更多用量的副本，数量相同时优先最新。
+		consider := func(parsed parsedTrajectory, sourceKey string) {
+			if bestTraj != nil {
+				if len(parsed.Steps) > 0 && len(bestTraj.Steps) > 0 && parsed.ContentDigest != bestTraj.ContentDigest {
+					lineageConflict = true
+				}
+				if len(parsed.Steps) < len(bestTraj.Steps) ||
+					(len(parsed.Steps) == len(bestTraj.Steps) && parsed.LastActivityMS <= bestTraj.LastActivityMS) {
+					return
+				}
+			}
+			bestTraj, bestSourceKey = &parsed, sourceKey
+		}
 		for _, cand := range cands {
 			if cand.AnnotationPath != "" {
 				liveAnnotations[cand.AnnotationPath] = struct{}{}
@@ -539,14 +555,15 @@ func (c *Collector) collect(ctx context.Context, atMS int64) (store.AGYSnapshot,
 			}
 			if cand.DBPath != "" {
 				liveTrajectories[cand.DBPath] = struct{}{}
-				trajDBFound++
 				sig, exists := platformfs.SQLiteWALSignature(cand.DBPath)
 				if !exists {
+					incomplete = true
+					anyDBError = true
 					continue
 				}
 				parsed, readErr := c.readTrajectoryDB(ctx, cand.DBPath, cid, sig)
 				if readErr != nil {
-					trajDBFailed++
+					incomplete = true
 					anyDBError = true
 					if cached, ok := c.trajectoryCache[cand.DBPath]; ok {
 						parsed = cached.parsed
@@ -563,22 +580,7 @@ func (c *Collector) collect(ctx context.Context, atMS int64) (store.AGYSnapshot,
 					ContentDigest:     parsed.ContentDigest,
 					ObservedAtMS:      atMS,
 				})
-				if bestTraj == nil {
-					cp := parsed
-					bestTraj = &cp
-					bestSourceKey = SourceTrajectories
-				} else {
-					if parsed.ContentDigest != bestTraj.ContentDigest &&
-						len(parsed.Steps) > 0 && len(bestTraj.Steps) > 0 {
-						lineageConflict = true
-					}
-					if len(parsed.Steps) > len(bestTraj.Steps) ||
-						(len(parsed.Steps) == len(bestTraj.Steps) && parsed.LastActivityMS > bestTraj.LastActivityMS) {
-						cp := parsed
-						bestTraj = &cp
-						bestSourceKey = SourceTrajectories
-					}
-				}
+				consider(parsed, SourceTrajectories)
 			}
 		}
 
@@ -601,12 +603,7 @@ func (c *Collector) collect(ctx context.Context, atMS int64) (store.AGYSnapshot,
 					ContentDigest:     parsed.ContentDigest,
 					ObservedAtMS:      atMS,
 				})
-				if bestTraj == nil || len(parsed.Steps) > len(bestTraj.Steps) {
-					cp := parsed
-					bestTraj = &cp
-					bestSourceKey = SourceTranscripts
-				}
-				break
+				consider(parsed, SourceTranscripts)
 			}
 		}
 
@@ -786,6 +783,9 @@ func (c *Collector) collect(ctx context.Context, atMS int64) (store.AGYSnapshot,
 		case bestTraj == nil && hasSum && sum.StepCount > 0:
 			coverage = "partial"
 		}
+		if coverage == "partial" && bestSourceKey != SourceTranscripts {
+			partialTrajectory = true
+		}
 
 		sess := store.AGYSession{
 			ExternalSessionID:       cid,
@@ -878,22 +878,22 @@ func (c *Collector) collect(ctx context.Context, atMS int64) (store.AGYSnapshot,
 		summaryStatus.FailureCode = &code
 	}
 
-	if trajDBFound == 0 && encryptedPBOnly == 0 {
+	if trajDBSucceeded == 0 && !partialTrajectory && !incomplete {
 		code := "not_configured"
 		trajStatus.State = "not_configured"
 		trajStatus.FailureCode = &code
-	} else if trajDBSucceeded > 0 && trajDBFailed == 0 && encryptedPBOnly == 0 {
+	} else if !incomplete && !partialTrajectory {
 		trajStatus.State = "available"
 		trajStatus.CoverageState = "exact"
 		trajStatus.LastSuccessAtMS = &atMS
 		trajStatus.RowCount = int64(len(snapshot.UsageEvents))
-	} else if trajDBSucceeded > 0 || encryptedPBOnly > 0 {
+	} else if trajDBSucceeded > 0 || encryptedPBOnly > 0 || !incomplete {
 		trajStatus.State = "partial"
 		trajStatus.CoverageState = "partial"
 		if trajDBSucceeded > 0 {
 			trajStatus.LastSuccessAtMS = &atMS
 		}
-		if trajDBFailed > 0 {
+		if incomplete {
 			code := "read_failed"
 			trajStatus.FailureCode = &code
 		}
@@ -915,9 +915,8 @@ func (c *Collector) collect(ctx context.Context, atMS int64) (store.AGYSnapshot,
 
 	snapshot.Sources = []store.CursorSourceStatus{summaryStatus, trajStatus, transcriptStatus}
 
-	allLocked := (summaryDBFound > 0 || trajDBFound > 0) &&
-		summaryDBSucceeded == 0 && trajDBSucceeded == 0 && transcriptUsedCount == 0 &&
-		(summaryDBFailed > 0 || trajDBFailed > 0)
+	clean := summaryDBFailed == 0 && !incomplete
+	allLocked := !clean && summaryDBSucceeded == 0 && trajDBSucceeded == 0 && transcriptUsedCount == 0
 
 	// Mark-and-sweep 驱逐已删除或离线消失路径的缓存，防止长时间运行内存泄漏。
 	sweepCache(c.summaryCache, liveSummaries)
@@ -925,7 +924,6 @@ func (c *Collector) collect(ctx context.Context, atMS int64) (store.AGYSnapshot,
 	sweepCache(c.annotationCache, liveAnnotations)
 	sweepCache(c.transcriptCache, liveTranscripts)
 
-	clean := summaryDBFailed == 0 && trajDBFailed == 0
 	return snapshot, allLocked, clean, nil
 }
 
@@ -1329,6 +1327,12 @@ func selectTrajectoryUsageSteps(rows *sql.Rows, cascadeID string, genByStep map[
 }
 
 func resolveTranscriptFile(logsDir string) string {
+	// brain 和会话目录已由目录枚举检查，剩下两级也不能经符号链接逃逸。
+	for _, dir := range []string{filepath.Dir(logsDir), logsDir} {
+		if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
+			return ""
+		}
+	}
 	primary := filepath.Join(logsDir, "transcript.jsonl")
 	if info, err := os.Lstat(primary); err == nil && info.Mode().IsRegular() && info.Size() <= maxTranscriptBytes {
 		return primary

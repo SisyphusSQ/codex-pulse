@@ -436,17 +436,17 @@ func TestCollectorUninitializedSummaryDoesNotHideConsumption(t *testing.T) {
 	if _, err := emptyDB.Exec("PRAGMA user_version=1"); err != nil {
 		t.Fatal(err)
 	}
-	c, err := NewCollector(openPulseRepo(t), Config{BaseRoot: base})
+	writer := &countingAGYWriter{}
+	c, err := NewCollector(writer, Config{BaseRoot: base})
 	if err != nil {
 		t.Fatal(err)
 	}
 	check := func(want string) {
 		t.Helper()
-		snap, _, _, err := c.collect(t.Context(), time.Now().UnixMilli())
-		if err != nil {
+		if err := c.Refresh(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		for _, s := range snap.Sources {
+		for _, s := range writer.last.Sources {
 			if s.SourceKey == SourceSummaries {
 				if s.State != want {
 					t.Fatalf("state %s want %s", s.State, want)

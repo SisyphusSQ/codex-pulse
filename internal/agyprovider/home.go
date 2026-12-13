@@ -5,11 +5,12 @@ import (
 	"time"
 
 	"github.com/SisyphusSQ/codex-pulse/internal/providercontrol"
+	"github.com/SisyphusSQ/codex-pulse/internal/store"
 )
 
 const (
 	SourceSummaries    = "agy.summaries"
-	SourceTrajectories = "agy.trajectories"
+	SourceTrajectories = store.AGYTrajectorySource
 	SourceTranscripts  = "agy.transcripts"
 	SourceLSRPC        = "agy.ls_rpc"
 )
@@ -24,27 +25,20 @@ var (
 // Config 控制 Antigravity 本地只读轨迹采集器的根目录与刷新节流。
 type Config struct {
 	BaseRoot       string
+	OrcaUserHome   string // 仅 macOS 默认配置设置，空值不扫描 Orca。
 	MinimumRefresh time.Duration
 	Now            func() time.Time
 }
 
-// ResolveRoot 按 CODEX_PULSE_AGY_HOME -> ANTIGRAVITY_GEMINI_DIR -> $HOME/.gemini 顺序解析根目录。
-func ResolveRoot() (string, error) {
-	baseRoot, err := providercontrol.ResolveAGYRoot()
-	if err != nil {
-		return "", ErrCollector
-	}
-	return baseRoot, nil
-}
-
-// DefaultConfig 按 CODEX_PULSE_AGY_HOME -> ANTIGRAVITY_GEMINI_DIR -> $HOME/.gemini 顺序解析根目录。
+// DefaultConfig 与控制面共享根目录解析，会话列表在每次刷新时重新发现。
 func DefaultConfig() (Config, error) {
-	baseRoot, err := ResolveRoot()
+	baseRoot, orcaHome, err := providercontrol.ResolveAGYRoots()
 	if err != nil {
-		return Config{}, err
+		return Config{}, ErrCollector
 	}
 	return Config{
 		BaseRoot:       baseRoot,
+		OrcaUserHome:   orcaHome,
 		MinimumRefresh: 15 * time.Second,
 		Now:            time.Now,
 	}, nil
