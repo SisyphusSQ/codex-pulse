@@ -26,6 +26,7 @@ Go Helper 复用已运行账号 owner 的 typed account/read 与额度读取所�
 
 - **能力协商**：`GET /api/v1/sync` 返回 `multi_provider_account_usage: true`；旧中心缺失或为 `false` 时，Helper 自动跳过非 Codex 的 `account_usage` 上报，保证向后兼容。
 - **AGY 归属边界**：本地基于 `agy_quota_observations` 连续同 `account_scope` 观测构建不重叠确认区间；账号切换空档及同一时间戳出现多账号观测的歧义点均不归属。AGY 离散消费步按真实 `occurred_at_ms` 匹配确认区间与当前活跃窗口（支持 5h / 周窗口），复用会话快照的精确 `ContributionID`（允许 `reasoning_tokens` 为 `null`，且 `total_tokens = input_tokens + output_tokens`）。
+- **迟到观测与历史补报（TOO-786）** 同一账号的 LS 和 CLI 观测使用同一摘要。新的有效额度观测落库后唤醒上报，提前执行 AGY 账号用量任务，保留分页位置和其他任务的计划。仅回补已确认区间内且仍在活动周期和上报范围内的消费。单个新登录账号不能认领之前的全部历史。重叠周期只发送一份消费事实，中心按两个窗口各自的起止时间分别计入。
 - **中心隔离与展示**：复用既有 Schema v10 表结构（零 DDL 变更）。非 Codex 7 天窗口的 period 主键纳入 `window_start_at_ms`，查询侧按 `(provider, account_key, window_duration)` 隔离 5h 与周窗口能力标记；`/api/v1/quotas/model-usage` 按窗口实际 `provider` 关联已发布会话贡献并解析 AGY 规范模型展示名；Web 账号页在 AGY 配额池卡片展示已记录 Token，并在选中窗口下按需展开“本周期模型用量”。
 
 ## 上报与幂等

@@ -135,25 +135,31 @@ func NewLSClient(discoverer *LSDiscoverer, httpClient *http.Client) *LSClient {
 // 切号竞态下直接丢弃脏观测并返回 ErrAccountMismatch。
 // 常规自动刷新传入 forceRefresh=false，不要求 LS 强制刷新；仅显式手动刷新传 forceRefresh=true。
 func (c *LSClient) FetchAccountAndQuota(ctx context.Context, forceRefresh bool) (LSSandwichResult, error) {
+	result, _, err := c.fetchWithIdentity(ctx, forceRefresh)
+	return result, err
+}
+
+// 首次确认的账号仅用于限制 CLI 回退。后续 RPC 失败时仍不对外返回未校验的额度。
+func (c *LSClient) fetchWithIdentity(ctx context.Context, forceRefresh bool) (LSSandwichResult, string, error) {
 	before, err := c.getUserStatus(ctx, forceRefresh)
 	if err != nil {
-		return LSSandwichResult{}, err
+		return LSSandwichResult{}, "", err
 	}
 	beforeID := before.AccountIdentity()
 	if beforeID == "" {
-		return LSSandwichResult{}, ErrLSUnavailable
+		return LSSandwichResult{}, "", ErrLSUnavailable
 	}
 	summary, err := c.RetrieveUserQuotaSummary(ctx, forceRefresh)
 	if err != nil {
-		return LSSandwichResult{}, err
+		return LSSandwichResult{}, beforeID, err
 	}
 	after, err := c.getUserStatus(ctx, false)
 	if err != nil {
-		return LSSandwichResult{}, err
+		return LSSandwichResult{}, beforeID, err
 	}
 	afterID := after.AccountIdentity()
 	if afterID == "" || afterID != beforeID {
-		return LSSandwichResult{}, ErrAccountMismatch
+		return LSSandwichResult{}, "", ErrAccountMismatch
 	}
 	// 以第二次状态为准（确保模型配置与最新账号一致），并补全计划名
 	status := after
@@ -176,7 +182,7 @@ func (c *LSClient) FetchAccountAndQuota(ctx context.Context, forceRefresh bool) 
 		Status:       status,
 		QuotaSummary: summary,
 		PlanType:     NormalizeAGYPlanType(status.PlanName, status.TierName, status.TierID),
-	}, nil
+	}, beforeID, nil
 }
 
 func (c *LSClient) GetUserStatus(ctx context.Context) (LSUserStatus, error) {

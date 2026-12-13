@@ -2,6 +2,7 @@ package agyprovider
 
 import (
 	"context"
+	"errors"
 	"strings"
 )
 
@@ -12,15 +13,55 @@ type AccountSnapshot struct {
 	PlanType string
 }
 
-// ReadAccountSnapshot 读取当前本机 Antigravity 账号身份与标准化套餐名称；
-// 若 agy_online_enabled 关闭或 LS 离线，则安全回退至已持久化的非敏感 PlanType（无邮箱原文）。
+// 每次回退重新发现可执行文件，允许用户在应用运行期间安装 CLI。
+func (c *QuotaCollector) fallbackCLI(ctx context.Context, err error) *CLIQuotaClient {
+	if c.config.CLI == nil || ctx.Err() != nil || (!errors.Is(err, ErrLSUnavailable) && !errors.Is(err, ErrLSNotFound)) {
+		return nil
+	}
+	return c.config.CLI()
+}
+
+func (c *QuotaCollector) knownPlan(ctx context.Context, scope string) string {
+	snapshots, err := c.store.AGYQuotaSnapshots(ctx, scope)
+	if err == nil {
+		for _, snap := range snapshots {
+			if snap.AccountScope == scope && snap.PlanType != nil && *snap.PlanType != "" {
+				return *snap.PlanType
+			}
+		}
+	}
+	return ""
+}
+
+// 登录查询和配额刷新遵循相同优先级。CLI 明确退出时不能复用旧账号胶囊。
+func (c *QuotaCollector) accountStatus(ctx context.Context) (LSUserStatus, error) {
+	status, err := c.client.GetUserStatus(ctx)
+	lookupErr := err
+	if err == nil && status.AccountIdentity() == "" {
+		lookupErr = ErrLSUnavailable
+	}
+	cli := c.fallbackCLI(ctx, lookupErr)
+	if cli == nil {
+		return status, err
+	}
+	status, err = cli.GetUserStatus(ctx)
+	if errors.Is(err, ErrCLISignedOut) {
+		return LSUserStatus{}, nil
+	}
+	if err == nil {
+		status.PlanName = c.knownPlan(ctx, agyAccountScopeDigest(status.AccountIdentity()))
+	}
+	return status, err
+}
+
+// ReadAccountSnapshot 读取当前本机 Antigravity 账号身份与标准化套餐名称。
 func (service *QueryService) ReadAccountSnapshot(ctx context.Context) (AccountSnapshot, error) {
 	if service == nil || service.disabled {
 		return AccountSnapshot{}, nil
 	}
 	qc := service.quotaCollector
 	if qc != nil && qc.isEnabled() {
-		if status, err := qc.client.GetUserStatus(ctx); err == nil {
+		if status, err := qc.accountStatus(ctx); err == nil {
 			email := strings.TrimSpace(status.Email)
 			plan := NormalizeAGYPlanType(status.PlanName, status.TierName, status.TierID)
 			qc.mu.Lock()

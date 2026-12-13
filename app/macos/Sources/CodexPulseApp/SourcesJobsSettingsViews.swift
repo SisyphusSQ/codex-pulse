@@ -716,9 +716,10 @@ struct SettingsView: View {
                             || settingsAreBusy
                     )
                     .accessibilityIdentifier("settings.provider.agy.online")
-                Text("通过本机回环 Language Server 读取账号与多池配额；关闭后停止所有本机 LS RPC 请求，不影响本地轨迹统计。")
+                Text(model.localization.text("agy.cli.online"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                AGYCLISetupView(setup: model.agyCLISetup, localization: model.localization)
             case .opencode:
                 TextField(
                     model.localization.textValue("OpenCodeDatabasePathLabel"),

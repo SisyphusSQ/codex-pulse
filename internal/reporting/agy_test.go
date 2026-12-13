@@ -355,6 +355,7 @@ func TestAGYAccountUsageExportReconcilesContributionIDsAndRespectsSyncCapability
 	evA2 := tA1 + 10*60000
 	evGap := tA2 + 5*60000
 	evB1 := tB1 + 5*60000
+	evPending := tB2 + 5*60000 // 已入库，但尚无后一条账号观测。
 
 	if err := r.ReplaceAGYSnapshot(ctx, store.AGYSnapshot{
 		Generation:    1,
@@ -365,7 +366,7 @@ func TestAGYAccountUsageExportReconcilesContributionIDsAndRespectsSyncCapability
 		Sessions: []store.AGYSession{{
 			ExternalSessionID: "agy-sess-acct", DisplayTitle: "AGY 账号用量测试", TitleSource: "agy_annotation",
 			SessionRole: "main", ProjectKey: reportingv1.Key("agy", "proj"), ProjectDisplayName: "proj", ProjectSource: "workspace",
-			CreatedAtMS: tA1, LastActivityAtMS: evB1, ModelKey: new("gemini-4-carbon-high"), RequestCount: 4, CoverageState: "exact", UpdatedAtMS: now,
+			CreatedAtMS: tA1, LastActivityAtMS: evPending, ModelKey: new("gemini-4-carbon-high"), RequestCount: 5, CoverageState: "exact", UpdatedAtMS: now,
 		}},
 		UsageEvents: []store.AGYUsageEvent{
 			{
@@ -387,6 +388,11 @@ func TestAGYAccountUsageExportReconcilesContributionIDsAndRespectsSyncCapability
 				EventID: reportingv1.Key("ev", "b1"), ExternalSessionID: "agy-sess-acct", StepIndex: 3, OccurredAtMS: evB1,
 				ModelKey: new("gemini-3.8-flash-high"), UncachedInputTokens: 400, CacheReadTokens: 100, OutputTokens: 100, TotalTokens: 600,
 				CacheReadKnown: true, ReasoningKnown: false, TotalKnown: true, Provenance: "agy_step_metadata", UpdatedAtMS: now,
+			},
+			{
+				EventID: reportingv1.Key("ev", "pending"), ExternalSessionID: "agy-sess-acct", StepIndex: 4, OccurredAtMS: evPending,
+				UncachedInputTokens: 200, CacheReadTokens: 50, OutputTokens: 25, TotalTokens: 275,
+				CacheReadKnown: true, TotalKnown: true, Provenance: "agy_step_metadata", UpdatedAtMS: now,
 			},
 		},
 	}); err != nil {
@@ -417,7 +423,7 @@ func TestAGYAccountUsageExportReconcilesContributionIDsAndRespectsSyncCapability
 
 	// Export session snapshot first to capture authoritative ContributionIDs.
 	page, err := exporter.Page(ctx, "agy", "", 0)
-	if err != nil || len(page.Sessions) != 1 || len(page.Sessions[0].Contributions) != 4 {
+	if err != nil || len(page.Sessions) != 1 || len(page.Sessions[0].Contributions) != 5 {
 		t.Fatalf("AGY session export failed: %+v err=%v", page, err)
 	}
 	wantIDs := map[int64]string{}
@@ -483,6 +489,7 @@ func TestAGYAccountUsageExportReconcilesContributionIDsAndRespectsSyncCapability
 		rtExporter.now = func() time.Time { return time.UnixMilli(now) }
 		var mu sync.Mutex
 		var sawAGYAccountUsage bool
+		var backfilled int
 		syncBody := `{"code":200,"data":{"protocol_version":1,"paid_credits":true}}`
 		if supported {
 			syncBody = `{"code":200,"data":{"protocol_version":1,"paid_credits":true,"multi_provider_account_usage":true}}`
@@ -507,6 +514,17 @@ func TestAGYAccountUsageExportReconcilesContributionIDsAndRespectsSyncCapability
 			for _, u := range b.AccountUsage {
 				if u.Provider == "agy" {
 					sawAGYAccountUsage = true
+					for _, f := range u.Facts {
+						switch f.ObservedAtMS {
+						case evGap:
+							t.Error("attributed a fact across the account switch")
+						case evPending:
+							if u.AccountID != scopeB || f.ID != wantIDs[evPending] {
+								t.Error("backfill changed the account or contribution ID")
+							}
+							backfilled++
+						}
+					}
 				}
 			}
 			mu.Unlock()
@@ -517,23 +535,78 @@ func TestAGYAccountUsageExportReconcilesContributionIDsAndRespectsSyncCapability
 			srv.Close()
 			t.Fatal(err)
 		}
-		rt := &Runtime{state: rtState, source: rtExporter, ctx: ctx, version: "test"}
+		t.Cleanup(srv.Close)
+		rt := &Runtime{state: rtState, source: rtExporter, ctx: ctx, version: "test", wake: make(chan struct{}, 1)}
 		for range 3 {
 			again, err := rt.cycle(ctx, cfg)
 			if err != nil {
-				srv.Close()
 				t.Fatalf("cycle (supported=%v) failed: %v", supported, err)
 			}
 			if !again {
 				break
 			}
 		}
-		srv.Close()
 		mu.Lock()
-		got := sawAGYAccountUsage
+		got, premature := sawAGYAccountUsage, backfilled
 		mu.Unlock()
-		if got != supported {
-			t.Fatalf("sync multi_provider_account_usage=%v: sawAGYAccountUsage=%v", supported, got)
+		if got != supported || premature != 0 {
+			t.Fatalf("sync multi_provider_account_usage=%v: sawAGYAccountUsage=%v premature facts=%d", supported, got, premature)
+		}
+		if !supported {
+			continue
+		}
+
+		// 上轮已结束且未到下次上报时间。新观测必须唤醒重扫，无需改动旧会话。
+		schedule, err := rtState.cursor(ctx, cfg.partition(), "export-schedule", "agy-account-usage")
+		if err != nil || schedule.NextDueAtMS <= time.Now().UnixMilli() {
+			t.Fatalf("expected a scheduled sweep: %+v err=%v", schedule, err)
+		}
+		if err := r.AppendAGYQuotaObservation(ctx, store.AGYQuotaObservation{
+			AccountScope: scopeB, LimitID: "agy.gemini", WindowKind: "primary", ObservedAtMS: now, UsedPercent: 20, ResetsAtMS: &reset5h,
+		}, 256); err != nil {
+			t.Fatal(err)
+		}
+		rt.AGYQuotaUpdated()
+		select {
+		case <-rt.wake:
+		default:
+			t.Fatal("AGY quota update did not wake the reporting worker")
+		}
+		if _, err := rt.cycle(ctx, cfg); err != nil {
+			t.Fatal(err)
+		}
+		mu.Lock()
+		count := backfilled
+		mu.Unlock()
+		if count != 1 {
+			t.Fatalf("got %d backfilled facts, want 1", count)
+		}
+	}
+}
+
+func TestMarkAGYUsageDuePreservesPaginationAndOtherSchedules(t *testing.T) {
+	ctx := t.Context()
+	state, _ := testState(t)
+	deadline := time.Now().Add(time.Hour).UnixMilli()
+	cursors := []exportCursor{
+		{Partition: "center", Provider: "export-schedule", HomeID: "agy-account-usage", NextDueAtMS: deadline},
+		{Partition: "center", Provider: "agy-account-usage", HomeID: "local", After: "last-session", Sweep: "in-progress"},
+		{Partition: "center", Provider: "export-schedule", HomeID: "codex-account-usage", NextDueAtMS: deadline},
+		{Partition: "other", Provider: "export-schedule", HomeID: "agy-account-usage", NextDueAtMS: deadline},
+	}
+	for _, c := range cursors {
+		if err := state.saveCursor(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := state.markAGYUsageDue(ctx, "center"); err != nil {
+		t.Fatal(err)
+	}
+	cursors[0].NextDueAtMS = 0
+	for _, want := range cursors {
+		got, err := state.cursor(ctx, want.Partition, want.Provider, want.HomeID)
+		if err != nil || got.After != want.After || got.Sweep != want.Sweep || got.NextDueAtMS != want.NextDueAtMS {
+			t.Fatalf("cursor=%+v err=%v, want %+v", got, err, want)
 		}
 	}
 }

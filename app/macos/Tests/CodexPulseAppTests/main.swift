@@ -14341,6 +14341,7 @@ struct CodexPulseAppTestMain {
         try testAGYStatusBarTightestPoolSelectionAndOfflineFallback()
         try testAGYMultiPoolGroupingPaceRoleAndAccountMasking()
         try testAGYSettingsDraftAndOnlineToggleRoundtrip()
+        try await testAGYCLIInstaller()
         try await testAGYInvocationUsageHiddenWithZeroRPCAndSwitching()
         print("CodexPulseApp deterministic tests passed")
     }

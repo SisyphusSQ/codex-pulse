@@ -132,6 +132,7 @@ public final class AppModel: ObservableObject {
     public let dashboardStore = DashboardFeatureStore()
     public let sessionsProjectsStore = SessionsProjectsFeatureStore()
     public let quotaUsageStore = QuotaUsageFeatureStore()
+    package lazy var agyCLISetup = AGYCLISetup()
     public let apiSubscriptionsStore = APISubscriptionsFeatureStore()
     public let localStatusStore = LocalStatusFeatureStore()
     public let sourcesJobsStore = SourcesJobsFeatureStore()

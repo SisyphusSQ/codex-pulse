@@ -407,6 +407,14 @@ func (s *State) resetCursors(ctx context.Context, partition string) error {
 	})
 }
 
+func (s *State) markAGYUsageDue(ctx context.Context, partition string) error {
+	return s.db.Write(ctx, func(_ context.Context, db *gorm.DB) error {
+		return db.Model(&exportCursor{}).
+			Where("partition = ? AND provider = ? AND home_id = ?", partition, "export-schedule", "agy-account-usage").
+			Update("next_due_at_ms", 0).Error
+	})
+}
+
 func reportingQueueKey(s reportingv1.SessionSnapshot) string {
 	return reportingv1.Key(s.Provider, s.HomeID, s.SessionID)
 }

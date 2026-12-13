@@ -38,6 +38,7 @@ type coreComposition struct {
 	runtimeInfo      *runtimeinfo.Service
 	invalidation     queryInvalidationNotifier
 	agyAccountReader func(context.Context) (agyprovider.AccountSnapshot, error)
+	agyQuota         *agyprovider.QuotaCollector
 }
 
 func composeCoreGraph(
@@ -148,6 +149,7 @@ func composeCoreGraph(
 	dshService.SetRefreshNotifier(func() { _ = invalidation.Notify(context.Background(), core.InvalidationIndex) })
 	agyConfig, agyConfigErr := agyprovider.DefaultConfig()
 	var agyService *agyprovider.QueryService
+	var agyQuota *agyprovider.QuotaCollector
 	if agyConfigErr != nil {
 		agyService, err = agyprovider.NewDisabledQueryService()
 	} else {
@@ -158,10 +160,16 @@ func composeCoreGraph(
 		}
 		if err == nil {
 			agyLSClient := agyprovider.NewLSClient(agyprovider.NewLSDiscoverer(agyConfig.BaseRoot), nil)
+			var agyCLI func() *agyprovider.CLIQuotaClient
+			if agyConfig.OrcaUserHome != "" {
+				// 仅默认 macOS Home 可用系统登录态，显式隔离的根不能回退到用户 CLI。
+				agyCLI = agyprovider.NewCLIQuotaClient
+			}
 			agyQuotaCollector, qErr := agyprovider.NewQuotaCollector(
 				agyLSClient,
 				repository,
 				agyprovider.QuotaCollectorConfig{
+					CLI:            agyCLI,
 					MinimumRefresh: agyprovider.DefaultQuotaMinRefresh,
 					Now:            time.Now,
 					Enabled: func() bool {
@@ -174,6 +182,7 @@ func composeCoreGraph(
 				},
 			)
 			if qErr == nil {
+				agyQuota = agyQuotaCollector
 				agyService.BindQuota(agyQuotaCollector, newAGYQuotaStoreAdapter(repository, database))
 			}
 		}
@@ -299,7 +308,7 @@ func composeCoreGraph(
 	return &coreComposition{
 		service: service, apiSubscriptions: apiSubscriptions,
 		providerRefresh: orchestrator, runtimeInfo: runtimeService,
-		invalidation: invalidation, agyAccountReader: agyAccountReader,
+		invalidation: invalidation, agyAccountReader: agyAccountReader, agyQuota: agyQuota,
 	}, nil
 }
 

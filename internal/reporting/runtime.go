@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -27,6 +28,7 @@ type Runtime struct {
 	done           chan struct{}
 	shutdownDone   chan struct{}
 	wake           chan struct{}
+	agyQuotaDirty  atomic.Bool
 	operations     sync.Mutex
 	cycleMu        sync.Mutex
 	cycleCancel    context.CancelFunc
@@ -83,6 +85,12 @@ func (r *Runtime) signal() {
 	case r.wake <- struct{}{}:
 	default:
 	}
+}
+
+// AGYQuotaUpdated 只合并唤醒请求，配额采集不等待上报锁或网络。
+func (r *Runtime) AGYQuotaUpdated() {
+	r.agyQuotaDirty.Store(true)
+	r.signal()
 }
 func (r *Runtime) stopCycle() {
 	r.cycleMu.Lock()
@@ -341,6 +349,14 @@ func finiteState(err error) string {
 
 // cycle 将来源错误限定在该 Provider，最新额度不依赖 Session 和历史游标。
 func (r *Runtime) cycle(ctx context.Context, cfg credentialSettings) (again bool, returnErr error) {
+	// 新观测可能补齐过去一段时间的账号证据。先使这个任务到期，再读本轮身份。
+	// 持久化到期状态保证历史分页或上传被打断后，下一轮仍可继续。
+	if r.agyQuotaDirty.Swap(false) {
+		if err := r.state.markAGYUsageDue(ctx, cfg.partition()); err != nil {
+			r.agyQuotaDirty.Store(true)
+			return false, ErrUnavailable
+		}
+	}
 	now := time.Now().UnixMilli()
 	cfg.LastAttemptAtMS = &now
 	defer func() {

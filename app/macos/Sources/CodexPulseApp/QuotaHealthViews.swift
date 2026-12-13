@@ -63,6 +63,19 @@ struct QuotaUsageView: View {
                         ProgressView().controlSize(.small)
                     }
                 }
+                if model.selectedProvider == .agy {
+                    AGYCLISetupView(
+                        setup: model.agyCLISetup, localization: model.localization,
+                        showLogin: model.quotaState.value?.current.windows.isEmpty ?? true
+                    )
+                    if model.quotaState.value == nil {
+                        Button(model.localization.text("刷新额度"), systemImage: "arrow.clockwise") {
+                            model.requestQuotaRefresh(source: "quota")
+                        }
+                        .disabled(model.quotaRefreshState == .running)
+                        .accessibilityIdentifier("quota.refresh")
+                    }
+                }
 				if model.selectedProvider != .dsh { quotaSection }
 				pricingSection
                 usageSection

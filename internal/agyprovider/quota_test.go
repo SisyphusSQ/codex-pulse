@@ -476,3 +476,88 @@ func TestLSPlanTierIdentityAndUnknownMultiplier(t *testing.T) {
 		})
 	}
 }
+
+// Orca 的 LS 可以返回成功 HTTP 响应但没有身份。安装 CLI 后下一次刷新应立即生效。
+func TestQuotaCLIRecoversAccountAndCurrentWindows(t *testing.T) {
+	ctx := t.Context()
+	var differentAccount atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if differentAccount.Load() {
+			_, _ = w.Write([]byte(`{"userStatus":{"email":"other@example.com"}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"userStatus":{}}`))
+	}))
+	defer srv.Close()
+	ls := NewLSClient(nil, newLoopbackHTTPClient(time.Second))
+	ls.endpoint = &LSEndpoint{BaseURL: srv.URL, CSRFToken: "test"}
+	repo := openPulseRepo(t)
+	now := time.Date(2027, 1, 1, 18, 0, 0, 0, time.UTC)
+	old := now.Add(-20 * time.Hour).UnixMilli()
+	scope := agyAccountScopeDigest("user@example.com")
+	plan := "Google AI Ultra 5×"
+	priorReset := old + 3600000
+	if err := repo.ReplaceAGYQuotaSnapshots(ctx, scope, []store.AGYQuotaSnapshot{{
+		AccountScope: scope, Generation: old, PlanType: &plan, LimitID: AGYLimitGemini, LimitName: "Gemini",
+		WindowKind: "primary", WindowMinutes: 300, UsedPercent: new(int64(10)), ResetsAtMS: &priorReset, DataAsOfMS: old, UpdatedAtMS: old,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.AppendAGYQuotaObservation(ctx, store.AGYQuotaObservation{
+		AccountScope: scope, LimitID: AGYLimitGemini, WindowKind: "primary", ObservedAtMS: old, UsedPercent: 10, ResetsAtMS: &priorReset,
+	}, 256); err != nil {
+		t.Fatal(err)
+	}
+	var installed *CLIQuotaClient
+	enabled := true
+	qc, err := NewQuotaCollector(ls, repo, QuotaCollectorConfig{
+		CLI: func() *CLIQuotaClient { return installed }, Now: func() time.Time { return now }, Enabled: func() bool { return enabled },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	notifications := 0
+	qc.SetObservationNotifier(func() {
+		notifications++
+		snaps, err := repo.AGYQuotaSnapshots(ctx, scope)
+		if err != nil || len(snaps) != 2 {
+			t.Fatalf("notification before both windows were stored: %v", err)
+		}
+		for _, s := range snaps {
+			if s.DataAsOfMS != now.UnixMilli() || s.PlanType == nil || *s.PlanType != plan {
+				t.Fatal("lost account plan or observation time")
+			}
+		}
+	})
+	if res := qc.RefreshIfDue(ctx, true); !errors.Is(res.Err, ErrLSUnavailable) || notifications != 0 {
+		t.Fatal("missing CLI produced an observation")
+	}
+	installed = fakeAGYCLI(t, `
+    if [ "$1" = usage ]; then
+      echo '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[
+        {"id":"g1","window":"weekly","remaining_fraction":0.97,"reset_time":"2027-01-08T16:00:00Z"},
+        {"id":"g2","window":"5h","remaining_fraction":0.93,"reset_time":"2027-01-01T21:00:00Z"}
+      ]}]}}}'
+    else
+      echo 'Signed in as User@example.com (Test).'
+    fi`)
+	if res := qc.RefreshIfDue(ctx, true); res.Err != nil || notifications != 1 {
+		t.Fatalf("recovery: %+v", res)
+	}
+	status, err := qc.accountStatus(ctx)
+	if err != nil || status.Email != "user@example.com" || status.PlanName != plan {
+		t.Fatal("CLI account mismatch")
+	}
+	ranges, err := repo.ReportingAGYAccountRanges(ctx, old, now.UnixMilli())
+	if err != nil || len(ranges) != 1 || ranges[0].AccountScope != scope || ranges[0].FromMS != old || ranges[0].ThroughMS != now.UnixMilli() {
+		t.Fatal("confirmed interval did not span earlier usage")
+	}
+	differentAccount.Store(true)
+	if res := qc.RefreshIfDue(ctx, true); !errors.Is(res.Err, ErrAccountMismatch) || notifications != 1 {
+		t.Fatal("accepted quota from a different CLI account when LS returned an identity without windows")
+	}
+	enabled = false
+	if res := qc.RefreshIfDue(ctx, true); !res.Disabled || notifications != 1 {
+		t.Fatal("disabled collector generated a new observation")
+	}
+}

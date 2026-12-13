@@ -37,8 +37,9 @@ type QuotaObservationBatchReader interface {
 	AGYQuotaObservationsByScope(ctx context.Context, accountScope string) ([]store.AGYQuotaObservation, error)
 }
 
-// QuotaCollectorConfig 控制本机 LS RPC 配额采集器的刷新节流与子开关。
+// QuotaCollectorConfig 控制在线配额刷新。CLI 仅供默认 Home 的 LS 不可用时使用。
 type QuotaCollectorConfig struct {
+	CLI            func() *CLIQuotaClient
 	MinimumRefresh time.Duration
 	RetryBackoff   time.Duration
 	Now            func() time.Time
@@ -63,7 +64,7 @@ type GlobalRefreshReport struct {
 	Quota OnlineRefreshClass
 }
 
-// QuotaCollector 负责通过本机 LS Connect RPC 采集账号夹心校验后的多配额池快照。
+// QuotaCollector 仅接收同一来源前后账号一致的配额快照。
 type QuotaCollector struct {
 	client *LSClient
 	store  QuotaStore
@@ -80,6 +81,14 @@ type QuotaCollector struct {
 	lastAccountEmail  string
 	lastAccountPlan   string
 	lastAccountSeenAt time.Time
+	onObservation     func()
+}
+
+// SetObservationNotifier 在账号观测完成持久化后唤醒上报。失败与节流不产生新证据。
+func (c *QuotaCollector) SetObservationNotifier(notify func()) {
+	c.mu.Lock()
+	c.onObservation = notify
+	c.mu.Unlock()
 }
 
 func NewQuotaCollector(client *LSClient, storeRepo QuotaStore, config QuotaCollectorConfig) (*QuotaCollector, error) {
@@ -144,19 +153,45 @@ func (c *QuotaCollector) RefreshIfDue(ctx context.Context, force bool) OnlineRef
 	}
 	c.mu.Unlock()
 
-	atMS := now.UnixMilli()
-	result, err := c.client.FetchAccountAndQuota(ctx, force)
-	if err != nil {
-		// 调用方取消上下文时不得推进 lastAttempt 锁死后续正常刷新。
-		if ctx.Err() == nil {
-			c.recordFailure(ctx, now, atMS, err)
+	result, lsIdentity, err := c.client.fetchWithIdentity(ctx, force)
+	var windows []NormalizedQuotaWindow
+	fallbackErr := err
+	if err == nil {
+		windows = NormalizeOfficialQuotaPools(result.QuotaSummary, result.Status.ClientModelConfigs, now.UnixMilli())
+		if len(windows) == 0 {
+			fallbackErr = ErrLSUnavailable
 		}
+	}
+	cli := c.fallbackCLI(ctx, fallbackErr)
+	if cli != nil {
+		result, err = cli.FetchAccountAndQuota(ctx)
+		if err == nil && lsIdentity != "" && lsIdentity != result.Status.AccountIdentity() {
+			err = ErrAccountMismatch
+		}
+	}
+	if ctx.Err() != nil {
+		return OnlineRefreshClass{Attempted: true, Remote: true, Err: ctx.Err()}
+	}
+	now = c.config.Now()
+	atMS := now.UnixMilli()
+	if err != nil {
+		c.recordFailure(ctx, now, atMS, err)
 		return OnlineRefreshClass{Attempted: true, Remote: true, Err: err}
 	}
 
 	accountIdentity := result.Status.AccountIdentity()
 	accountScope := agyAccountScopeDigest(accountIdentity)
-	windows := NormalizeOfficialQuotaPools(result.QuotaSummary, result.Status.ClientModelConfigs, atMS)
+	sourceType := "ls_rpc"
+	if cli != nil {
+		// CLI 没有套餐名和模型映射，只能沿用同账号的已知套餐，不能覆盖目录证据。
+		sourceType = "cli_usage"
+		result.PlanType = c.knownPlan(ctx, accountScope)
+		windows = NormalizeOfficialQuotaPools(result.QuotaSummary, nil, atMS)
+		if len(windows) == 0 {
+			c.recordFailure(ctx, now, atMS, ErrLSUnavailable)
+			return OnlineRefreshClass{Attempted: true, Remote: true, Err: ErrLSUnavailable}
+		}
+	}
 
 	var planPtr *string
 	if result.PlanType != "" {
@@ -193,7 +228,7 @@ func (c *QuotaCollector) RefreshIfDue(ctx context.Context, force bool) OnlineRef
 	if err := providercontrol.WriteWithCommit(ctx, func() error {
 		if catalog, ok := c.store.(interface {
 			RecordAGYCapacityCatalog(context.Context, string, string, int64, []reportingv1.CapacityModel) error
-		}); ok {
+		}); ok && cli == nil {
 			models := capacityModels(result, atMS)
 			if err := catalog.RecordAGYCapacityCatalog(ctx, accountScope, result.PlanType, atMS, models); err != nil {
 				return err
@@ -220,7 +255,7 @@ func (c *QuotaCollector) RefreshIfDue(ctx context.Context, force bool) OnlineRef
 		return c.store.UpsertAGYSourceStatus(ctx, store.CursorSourceStatus{
 			Provider:        "agy",
 			SourceKey:       SourceLSRPC,
-			SourceType:      "ls_rpc",
+			SourceType:      sourceType,
 			State:           sourceState,
 			CoverageState:   coverageState,
 			CheckpointKind:  "snapshot",
@@ -244,13 +279,20 @@ func (c *QuotaCollector) RefreshIfDue(ctx context.Context, force bool) OnlineRef
 	c.lastAccountEmail = result.Status.Email
 	c.lastAccountPlan = result.PlanType
 	c.lastAccountSeenAt = now
+	notify := c.onObservation
 	c.mu.Unlock()
 
+	if len(snapshots) > 0 && notify != nil {
+		notify()
+	}
 	return OnlineRefreshClass{Attempted: true, Remote: true}
 }
 
 func (c *QuotaCollector) recordFailure(ctx context.Context, now time.Time, atMS int64, err error) {
 	c.mu.Lock()
+	if errors.Is(err, ErrCLISignedOut) || errors.Is(err, ErrAccountMismatch) {
+		c.lastAccountScope, c.lastAccountEmail, c.lastAccountPlan = "", "", ""
+	}
 	c.lastAttempt = now
 	c.lastErr = err
 	var lastSuccessPtr *int64
