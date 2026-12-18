@@ -1618,3 +1618,46 @@ func assertQuotaEvidenceGeneration(
 	}
 	t.Fatalf("evidence[%s] missing in %#v", observationID, evidence)
 }
+
+func TestAGYWeeklyResetRecovery(t *testing.T) {
+	const now = 200 * quotaTestHourMS
+	const original = now + 48*quotaTestHourMS
+	const jump = now + 163*quotaTestHourMS
+	week := func(id string, ago, reset int64, used float64) QuotaObservation {
+		o := quotaArbiterObservation(id, QuotaSourceAGYLS, used, now-ago*quotaTestMinuteMS, reset)
+		o.LimitID, o.WindowKind, o.WindowMinutes = new("agy.gemini"), QuotaWindowSecondary, quotaWeeklyWindowMinutes
+		return o
+	}
+	before := week("before", 300, original, 21)
+	first := week("zero1", 295, jump, 0)
+	second := week("zero2", 290, jump, 0)
+	back := week("back", 285, original, 22)
+	last := week("last", 0, original, 26)
+	for _, tc := range []struct {
+		name string
+		rows []QuotaObservation
+		want string
+	}{
+		{"confirmed", []QuotaObservation{before, first, second, back, last}, "last"},
+		{"single", []QuotaObservation{before, first, second, back}, "zero2"},
+		{"same time", []QuotaObservation{before, first, back, week("copy", 285, original, 22)}, "zero1"},
+		{"no baseline", []QuotaObservation{first, back, last}, "zero1"},
+		{"new cycle used", []QuotaObservation{before, first, week("real", 290, jump, 1), back, last}, "real"},
+		{"interrupted", []QuotaObservation{before, first, back, week("again", 280, jump, 0), last}, "again"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rng := rand.New(rand.NewSource(802))
+			for range 10 {
+				rng.Shuffle(len(tc.rows), func(i, j int) { tc.rows[i], tc.rows[j] = tc.rows[j], tc.rows[i] })
+				got, err := ComputeQuotaWindow(tc.rows, now, DefaultQuotaArbitrationRule())
+				if err != nil || got.Current.ObservationID == nil || *got.Current.ObservationID != tc.want {
+					t.Fatalf("want %s, got %+v, err=%v", tc.want, got.Current, err)
+				}
+				if tc.want == "last" {
+					assertQuotaEvidence(t, got.Evidence, "zero1", QuotaEvidenceSuspicious, QuotaReasonDefaultFallback)
+					assertQuotaEvidence(t, got.Evidence, "zero2", QuotaEvidenceSuspicious, QuotaReasonDefaultFallback)
+				}
+			}
+		})
+	}
+}

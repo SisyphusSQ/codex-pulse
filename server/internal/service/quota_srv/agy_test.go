@@ -149,3 +149,43 @@ func TestAGYMultiPoolMultiDeviceQuotaAndPaceQueries(t *testing.T) {
 		t.Fatalf("AGY pace query failed: windows=%d err=%v", len(pace.Windows), err)
 	}
 }
+
+func TestAGYWeeklyResetRecoverySummaryAndDetail(t *testing.T) {
+	s, reporting, admin, clients := quotaFixture(t)
+	account := reportingv1.Key("agy-account", "recovery")
+	scope := reportingv1.Key("agy-scope", account)
+	const minute = int64(60000)
+	const original = quotaNow + 2*86400000
+	const jump = quotaNow + 7*86400000 - 30*minute
+	fact := func(id string, ago, reset int64, used float64) reportingv1.QuotaObservation {
+		return reportingv1.QuotaObservation{
+			Provider: "agy", ID: reportingv1.Key("q", id), AccountID: &account, LocalScope: scope,
+			LimitID: "agy.gemini", WindowKind: "secondary", WindowMinutes: new(int64(10080)),
+			WindowStartAtMS: new(reset - 10080*minute), ResetsAtMS: &reset, ObservedAtMS: quotaNow - ago*minute,
+			UsedPercent: &used, Validity: "accepted", Source: "agy_ls_rpc", HistoryOrigin: "confirmed",
+		}
+	}
+	sendQuota(t, reporting, clients[0], reportingv1.Batch{
+		Accounts: []reportingv1.Account{{Provider: "agy", ID: account, CollectedAtMS: quotaNow - minute}},
+		Bindings: []reportingv1.AccountBinding{{Provider: "agy", LocalScope: scope, AccountID: account, ConfirmedAtMS: quotaNow - 60*minute}},
+		Quotas: []reportingv1.QuotaObservation{
+			fact("before", 30, original, 21), fact("zero", 25, jump, 0), fact("zero2", 20, jump, 0),
+			fact("back", 15, original, 22),
+		},
+	})
+	pending := readQuota(t, s, admin, quota_dto.Query{Provider: "agy", View: "summary"}).Windows[0].Current
+	if pending.Freshness != "suspicious" || pending.Reason != "reset_regression" {
+		t.Fatalf("single correction must explain the held value: %+v", pending)
+	}
+	sendQuota(t, reporting, clients[0], reportingv1.Batch{Quotas: []reportingv1.QuotaObservation{fact("latest", 1, original, 26)}})
+	for _, view := range []string{"summary", ""} {
+		w := readQuota(t, s, admin, quota_dto.Query{Provider: "agy", View: view}).Windows[0]
+		c := w.Current
+		if c.Freshness != "fresh" || c.RemainingPercent == nil || *c.RemainingPercent != 74 || c.ResetsAtMS == nil || *c.ResetsAtMS != original {
+			t.Fatalf("view=%q current=%+v", view, c)
+		}
+		if view == "" && len(w.Cycles) != 1 {
+			t.Fatalf("unexpected cycles: %+v", w.Cycles)
+		}
+	}
+}

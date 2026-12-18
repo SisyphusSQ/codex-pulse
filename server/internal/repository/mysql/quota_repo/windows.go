@@ -56,9 +56,10 @@ func (r *Quota) headersFrom(ctx context.Context, scopeQuery *gorm.DB, windowPref
 	// 不让未来时间或无效 reset 排挤最后有效值；零值与正用量的首末保留锚点转变。
 	partition := windowPrefix + "client_id,local_scope,LENGTH(local_scope),source,history_origin,validity,resets_at_ms,CASE WHEN used_percent > 0 THEN 1 ELSE 0 END,CASE WHEN observed_at_ms <= ? AND resets_at_ms > observed_at_ms AND resets_at_ms-observed_at_ms <= window_minutes*60000+? THEN 1 ELSE 0 END"
 	window := fmt.Sprintf("PARTITION BY %s ORDER BY observed_at_ms,id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING", partition)
-	selectSQL := fmt.Sprintf("id,ROW_NUMBER() OVER (%s) AS first_rank,COUNT(*) OVER (%s) AS group_count", window, window)
+	// AGY 周窗需要取得原周期的首条和末两条正用量，单设备摘要也能确认跳变恢复。
+	selectSQL := fmt.Sprintf("id,source,window_minutes,used_percent,ROW_NUMBER() OVER (%s) AS first_rank,COUNT(*) OVER (%s) AS group_count", window, window)
 	base := scopeQuery.Select(selectSQL, nowMS+clockSkewMS, clockSkewMS, nowMS+clockSkewMS, clockSkewMS)
-	endpoints := r.engine.DB(ctx).Table("(?) AS headers", base).Select("id").Where("first_rank=1 OR first_rank=group_count").Limit(100001)
+	endpoints := r.engine.DB(ctx).Table("(?) AS headers", base).Select("id").Where("first_rank=1 OR first_rank=group_count OR (source='agy_ls_rpc' AND window_minutes=10080 AND used_percent>0 AND first_rank=group_count-1)").Limit(100001)
 	// SeekDB 高估端点数量会选择全扫，用端点驱动主键回读；SQLite 忽略优化器提示。
 	err = r.engine.DB(ctx).Table("(?) AS endpoints", endpoints).
 		Select("/*+ LEADING(endpoints observation) USE_NL(observation) */ observation.*").

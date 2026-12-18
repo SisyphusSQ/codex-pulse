@@ -8,7 +8,7 @@ import { Navigate,useSearchParams } from 'react-router-dom';
 import {EvidenceIcon} from '../components/EvidenceIcon';
 import {SubscriptionPanel} from '../components/SubscriptionPanel';
 import {ObservationFilters} from '../components/ObservationFilters';
-import {AccountIdentity, CreditsCard, duration, PacePanel, percent} from '../components/QuotaViews';
+import {AccountIdentity, CreditsCard, duration, PacePanel, percent, quotaReasons} from '../components/QuotaViews';
 import {PaidCreditsCard} from '../components/PaidCreditsCard';
 import {AccountModelUsage} from '../components/AccountModelUsage';
 import {QuotaCapacity} from '../components/QuotaCapacity';
@@ -57,6 +57,8 @@ function agyWindowBadges(w:QuotaWindow){
  const tags=[];
  if(w.current.conflict){
   tags.push(<Tag key="conflict" color="red">来源冲突</Tag>);
+ }else if(w.current.freshness==='suspicious'){
+  tags.push(<Tag key="suspicious" color="orange">观测异常</Tag>);
  }else if(w.current.freshness==='expired_unknown'){
   tags.push(<Tag key="expired" color="default">已过期</Tag>);
  }else if(w.current.freshness==='stale'){
@@ -79,6 +81,7 @@ function AgyPoolWindowSlot({poolLabel,slotLabel,window:w,selectedKey,onSelect,de
   </div>;
  }
  const expired=w.current.freshness==='expired_unknown';
+ const suspicious=w.current.freshness==='suspicious';
  const stale=w.current.freshness==='stale';
  const unknown=w.current.remaining_percent===null;
  const showActiveValue=!expired&&!unknown;
@@ -91,12 +94,13 @@ function AgyPoolWindowSlot({poolLabel,slotLabel,window:w,selectedKey,onSelect,de
    <div className="agy-pool-badges">{agyWindowBadges(w)}</div>
   </div>
   <div className="quota-summary-value">{showActiveValue?`剩余 ${percent(w.current.remaining_percent)}`:'--'}</div>
-  {showActiveValue&&<Progress aria-label={`${poolLabel} ${slotLabel} 剩余额度`} percent={w.current.remaining_percent!} showInfo={false} size="small" strokeColor={stale?'#d3a34b':undefined} />}
+  {showActiveValue&&<Progress aria-label={`${poolLabel} ${slotLabel} 剩余额度`} percent={w.current.remaining_percent!} showInfo={false} size="small" strokeColor={stale||suspicious?'#d3a34b':undefined} />}
+  {suspicious&&showActiveValue&&<div className="metric-note">{w.current.reason==='reset_regression'?quotaReasons.reset_regression:'新观测未通过校验，保留上次有效额度'}</div>}
   {expired&&w.current.remaining_percent!==null&&<div className="metric-note">已过 reset · 上次剩余 {percent(w.current.remaining_percent)}</div>}
   {!expired&&unknown&&<div className="metric-note">尚无有效观测</div>}
   <div className="metric-note">{countdownMs!=null?`距重置 ${duration(countdownMs)} · `:''}reset {dateTime(w.current.resets_at_ms)}</div>
   {w.recorded_tokens!=null&&<div className="metric-note">本周期已记录 Token：<Typography.Text strong className="quota-token-value">{tokens(w.recorded_tokens)}</Typography.Text></div>}
-  <div className="metric-note">最后观测 {dateTime(w.current.observed_at_ms)}{clientName?` · 采集设备 ${clientName}`:''}{distinctClients>1?` · 多机证据 ${distinctClients} 台`:''}</div>
+  <div className="metric-note">{suspicious?'上次有效观测':'最后观测'} {dateTime(w.current.observed_at_ms)}{clientName?` · 采集设备 ${clientName}`:''}{distinctClients>1?` · 多机证据 ${distinctClients} 台`:''}</div>
  </div>;
 }
 

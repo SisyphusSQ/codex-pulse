@@ -181,6 +181,9 @@ func arbitrateQuotaWindow(
 	}
 
 	excludedIndexes := make(map[int]struct{})
+	if first.WindowKind == QuotaWindowSecondary {
+		excludeTransientAGYWeeklyResets(candidates, excludedIndexes)
+	}
 	validByReset, validResets := classifyQuotaGenerations(candidates, excludedIndexes, rule)
 	if len(validResets) == 0 {
 		return quotaNeverLoadedProjection(candidates, first, limitID, evaluatedAtMS, rule), nil
@@ -317,6 +320,50 @@ func quotaObservationLess(left, right QuotaObservation) bool {
 
 func quotaCandidateMoreCurrent(left, right QuotaObservation) bool {
 	return quotaObservationLess(right, left)
+}
+
+// AGY 偶尔在周中短暂返回更远的 reset 和零用量。按采集时间扫描，只有
+// 原周期已有正用量，且跳变后两个不同采集时刻再次确认原周期，才隔离零值。
+// 新周期一旦出现正用量就成为新锚点，旧周期的迟到数据不能把它撤回。
+func excludeTransientAGYWeeklyResets(candidates []quotaArbiterCandidate, excluded map[int]struct{}) {
+	var anchor, confirmedAt int64
+	var pending []int
+	for i := range candidates {
+		o := &candidates[i].observation
+		if !candidates[i].basicValid || o.Source != QuotaSourceAGYLS || o.WindowMinutes != quotaWeeklyWindowMinutes {
+			continue
+		}
+		if o.UsedPercent == 0 {
+			if anchor > o.LastObservedAtMS && o.ResetsAtMS-anchor > quotaResetJitterMS {
+				pending = append(pending, i)
+			}
+			confirmedAt = 0
+			continue
+		}
+		if anchor == 0 || o.ResetsAtMS-anchor > quotaResetJitterMS {
+			anchor = o.ResetsAtMS
+			pending = pending[:0]
+			confirmedAt = 0
+			continue
+		}
+		if len(pending) == 0 || !QuotaResetsEquivalent(anchor, o.ResetsAtMS) {
+			confirmedAt = 0
+			continue
+		}
+		if o.LastObservedAtMS <= candidates[pending[len(pending)-1]].observation.LastObservedAtMS {
+			continue
+		}
+		if confirmedAt == 0 || confirmedAt == o.LastObservedAtMS {
+			confirmedAt = o.LastObservedAtMS
+			continue
+		}
+		for _, index := range pending {
+			setQuotaCandidateReason(&candidates[index], QuotaEvidenceSuspicious, QuotaReasonDefaultFallback)
+			candidates[index].eligible = false
+			excluded[index] = struct{}{}
+		}
+		pending = pending[:0]
+	}
 }
 
 func classifyQuotaGenerations(
