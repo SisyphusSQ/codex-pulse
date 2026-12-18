@@ -219,14 +219,15 @@ it.each([["0","0"],["12345678","1234.6万"],["1234567890","12.3亿"],[null,"—"
   });
   const agyWindows=[
    makeWindow('agy.gemini','primary',60,'fresh',3600000,2),
-   makeWindow('agy.gemini','secondary',82,'fresh',86400000,1),
+   makeWindow('agy.gemini','secondary',82,'suspicious',86400000,1),
    makeWindow('agy.argon','primary',45,'stale',null,1),
-   makeWindow('agy.argon','secondary',70,'fresh',86400000,1),
+   makeWindow('agy.argon','secondary',70,'suspicious',86400000,1),
    makeWindow('agy.carbon','primary',20,'expired_unknown',null,1),
-   makeWindow('agy.carbon','secondary',55,'fresh',86400000,1),
+   makeWindow('agy.carbon','secondary',55,'suspicious',86400000,1),
    makeWindow('agy.claude_gpt','primary',90,'fresh',3600000,1),
    makeWindow('agy.claude_gpt','secondary',88,'fresh',86400000,1),
   ];
+  agyWindows[1].current.reason='reset_regression';
   const agyQuota={
    evaluated_at_ms:now,
    rule_version:'center-v1',
@@ -272,6 +273,13 @@ it.each([["0","0"],["12345678","1234.6万"],["1234567890","12.3亿"],[null,"—"
   expect(within(detail).getByText(/剩余 60%/)).toBeInTheDocument();
   expect(within(detail).getByText(/多机证据 2 台/)).toBeInTheDocument();
   expect(within(detail).getAllByText(/采集设备 Mac Studio/).length).toBeGreaterThan(0);
+  expect(within(detail).getByText(/重置时间提前/)).toBeInTheDocument();
+  for(const value of [82,70,55]){
+   const slot=within(detail).getByText('剩余 '+value+'%').closest('.agy-pool-window') as HTMLElement;
+   expect(within(slot).getByText('观测异常')).toBeInTheDocument();
+   expect(slot).toHaveTextContent(/保留上次有效额度/);
+   expect(slot).not.toHaveTextContent(/未知|距重置/);
+  }
   // Stale last-known badges & expired -- boundary
   expect(within(detail).getByText('last-known')).toBeInTheDocument();
   expect(within(detail).getByText('陈旧')).toBeInTheDocument();

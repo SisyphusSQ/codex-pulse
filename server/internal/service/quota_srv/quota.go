@@ -50,7 +50,7 @@ func (s *Quota) current(ctx context.Context, principal access_dto.Principal, q q
 	if err = access_srv.RequireAdmin(principal); err != nil {
 		return
 	}
-	out = quota_vo.Response{EvaluatedAtMS: s.now().UnixMilli(), RuleVersion: "center-quota-v1/" + store.DefaultQuotaArbitrationRule().Version, Accounts: []quota_vo.Account{}, Windows: []quota_vo.Window{}, Credits: []quota_vo.Credits{}, Coverage: "observed_only"}
+	out = quota_vo.Response{EvaluatedAtMS: s.now().UnixMilli(), RuleVersion: "center-quota-v2/" + store.DefaultQuotaArbitrationRule().Version, Accounts: []quota_vo.Account{}, Windows: []quota_vo.Window{}, Credits: []quota_vo.Credits{}, Coverage: "observed_only"}
 	err = s.repository.Snapshot(ctx, func(ctx context.Context) error {
 		var err error
 		out.PaidCredits, err = s.paidCredits(ctx, q, out.EvaluatedAtMS)
@@ -228,6 +228,16 @@ func buildWindow(key string, rows []reporting_do.QuotaObservation, names map[str
 		}
 		c := facts.Current
 		out.Current = quota_vo.Current{UsedPercent: c.EffectiveUsedPercent, ResetsAtMS: c.ResetsAtMS, ObservedAtMS: c.LastSuccessAtMS, Freshness: string(c.FreshnessState), Conflict: c.ConflictState == store.QuotaConflictPresent, Reason: string(c.ExplanationCode), SelectedObservationID: c.ObservationID}
+		// 摘要不带观测列表，保留最新一次回拨的具体原因，避免 Web 猜测。
+		if first.Provider == "agy" && c.FreshnessState == store.QuotaCurrentSuspicious && !out.Current.Conflict && c.LastAttemptAtMS != nil {
+			for _, o := range normal {
+				reason := evidence[o.ObservationID].Reason
+				if o.LastObservedAtMS == *c.LastAttemptAtMS && reason != nil && *reason == store.QuotaReasonResetRegression {
+					out.Current.Reason = string(*reason)
+					break
+				}
+			}
+		}
 		if c.EffectiveUsedPercent != nil {
 			out.Current.RemainingPercent = new(100 - *c.EffectiveUsedPercent)
 		}

@@ -10,6 +10,7 @@ import { LoadingState } from './QueryState';
 
 export const quotaReasons:Record<string,string>={trusted:'显示最后一次有效更新',stale:'显示最后一次有效更新',expired:'显示最后一次有效更新',source_conflict:'采集来源证据冲突',suspicious:'证据可疑，保留最后可信值',unavailable:'暂无可信观测',binding_unavailable:'账号尚未确认关联',window_unavailable:'没有可信窗口',window_invalid:'窗口时间无效',evidence_stale:'观测陈旧，无法预测',evidence_sparse:'实际采样数量或跨度不足',evidence_flat:'近期采样没有可信增长趋势',evidence_invalid:'采样证据无效',evidence_budget:'采样超出预测预算'};
 quotaReasons.expired_unknown=quotaReasons.expired;
+quotaReasons.reset_regression='重置时间提前，暂时保留上次有效额度';
 quotaReasons.suspicious_candidate=quotaReasons.suspicious;
 const freshness:Record<string,string>={fresh:'最后观测',stale:'最后观测',expired_unknown:'最后观测',never_loaded:'尚无有效观测',unknown:'未知',unassigned:'账号待关联',suspicious:'可疑'};
 const Chart=lazy(()=>import('./Chart'));
