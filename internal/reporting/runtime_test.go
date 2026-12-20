@@ -813,3 +813,67 @@ func TestFullTaskWaitsForAvailableSourceAndReportsCompletion(t *testing.T) {
 		})
 	}
 }
+
+func TestInitialExportWaitsOnlyForIdleAutomaticSync(t *testing.T) {
+	for _, tc := range []string{"refreshed", "wake", "pending", "full", "timeout", "close"} {
+		t.Run(tc, func(t *testing.T) {
+			state, _ := testState(t)
+			attempts := make(chan struct{}, 1)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				select {
+				case attempts <- struct{}{}:
+				default:
+				}
+				w.WriteHeader(http.StatusServiceUnavailable)
+			}))
+			defer server.Close()
+			cfg := credentialSettings{ID: 1, Endpoint: server.URL, ClientID: "collector", Credential: "synthetic", AllowHTTP: true, Enabled: true, State: "ready", IntervalSeconds: 60}
+			if err := state.saveSettings(t.Context(), cfg); err != nil {
+				t.Fatal(err)
+			}
+			switch tc {
+			case "pending":
+				if err := state.Enqueue(t.Context(), cfg.partition(), "startup", testSnapshot()); err != nil {
+					t.Fatal(err)
+				}
+			case "full":
+				if err := state.startFullSync(t.Context(), cfg.partition()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ready := make(chan struct{})
+			runtime := StartAfterRefresh(state, &fakeSource{}, "test", ready)
+			defer runtime.Close(context.Background())
+			maxWait := 3 * time.Second
+			if tc == "timeout" {
+				maxWait = 8 * time.Second
+			}
+			if tc == "close" {
+				ctx, cancel := context.WithTimeout(t.Context(), maxWait)
+				defer cancel()
+				if err := runtime.Close(ctx); err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if tc == "refreshed" || tc == "wake" {
+				runtime.AGYQuotaUpdated()
+				select {
+				case <-attempts:
+					t.Fatal("automatic export raced initial refresh")
+				case <-time.After(100 * time.Millisecond):
+				}
+				if tc == "refreshed" {
+					close(ready)
+				} else if _, err := runtime.SyncNow(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			select {
+			case <-attempts:
+			case <-time.After(maxWait):
+				t.Fatal("reporting did not resume")
+			}
+		})
+	}
+}

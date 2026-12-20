@@ -5,6 +5,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -62,5 +63,20 @@ func TestParseRuntimeConfigDefaultsCodexHomeToUserHome(t *testing.T) {
 	want := filepath.Join(userHome, ".codex")
 	if config.DefaultCodexHome != want {
 		t.Fatalf("DefaultCodexHome = %q, want %q", config.DefaultCodexHome, want)
+	}
+}
+
+func TestHelperParallelismDefaults(t *testing.T) {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(0))
+	for _, tc := range []struct {
+		env          string
+		before, want int
+	}{{"", 8, 2}, {"", 1, 1}, {"4", 4, 4}} {
+		t.Setenv("GOMAXPROCS", tc.env)
+		runtime.GOMAXPROCS(tc.before)
+		configureHelperParallelism()
+		if got := runtime.GOMAXPROCS(0); got != tc.want {
+			t.Fatalf("GOMAXPROCS %q, before %d: got %d, want %d", tc.env, tc.before, got, tc.want)
+		}
 	}
 }

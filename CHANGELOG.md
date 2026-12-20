@@ -1,5 +1,8 @@
 ## Unreleased
 
+#### optimization:
+1. [TOO-806] 降低 Mac 启动、定时刷新额度和增量同步时的 CPU 占用，保留原有采集和上报频率。首次启动会升级本机数据库。
+
 ## v0.22.3 - 2026-12-20
 
 #### optimization:

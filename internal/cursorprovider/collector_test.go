@@ -482,13 +482,9 @@ func TestCollectorRejectsStaleGenerationWriteAfterDisable(t *testing.T) {
 		refreshErr <- collector.Refresh(operation.Context())
 		operation.Finish()
 	}()
-	if _, err := controller.Apply(context.Background(), preferences.ProviderPreferences{
-		Codex:  preferences.ProviderPreference{Intent: preferences.ProviderIntentAuto},
-		Cursor: preferences.ProviderPreference{Intent: preferences.ProviderIntentDisabled},
-		Grok:   preferences.ProviderPreference{Intent: preferences.ProviderIntentAuto},
-		DSH:    preferences.ProviderPreference{Intent: preferences.ProviderIntentAuto},
-		AGY:    preferences.ProviderPreference{Intent: preferences.ProviderIntentAuto},
-	}); err != nil {
+	next := prefs.snapshot.Providers
+	next.Cursor.Intent = preferences.ProviderIntentDisabled
+	if _, err := controller.Apply(context.Background(), next); err != nil {
 		t.Fatalf("Apply() error = %v", err)
 	}
 	if err := <-refreshErr; err == nil {

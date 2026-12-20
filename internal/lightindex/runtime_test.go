@@ -1743,7 +1743,7 @@ func assertLightRuntimeDidNotWriteDeepFacts(t *testing.T, database *storesqlite.
 }
 
 type flakyChangedInspector struct {
-	delegate        rolloutInspector
+	rolloutInspector
 	failBeforeOK    int
 	inspectAttempts int
 }
@@ -1757,15 +1757,7 @@ func (inspector *flakyChangedInspector) Inspect(
 	if inspector.inspectAttempts <= inspector.failBeforeOK {
 		return logsource.Snapshot{}, logsource.ErrChangedDuringScan
 	}
-	return inspector.delegate.Inspect(ctx, path, previous)
-}
-
-func (inspector *flakyChangedInspector) Unchanged(
-	ctx context.Context,
-	path string,
-	previous logsource.Snapshot,
-) (bool, error) {
-	return inspector.delegate.Unchanged(ctx, path, previous)
+	return inspector.rolloutInspector.Inspect(ctx, path, previous)
 }
 
 func TestScanSessionRetriesTransientErrChangedDuringScan(t *testing.T) {
@@ -1835,7 +1827,7 @@ func TestScanSessionRetriesTransientErrChangedDuringScan(t *testing.T) {
 	t.Run("recovers within 2 retries", func(t *testing.T) {
 		t.Parallel()
 		home, runtime, snapshot, delegate, reader := setup(t)
-		flaky := &flakyChangedInspector{delegate: delegate, failBeforeOK: maxChangedDuringScanRetries}
+		flaky := &flakyChangedInspector{rolloutInspector: delegate, failBeforeOK: maxChangedDuringScanRetries}
 		published, err := runtime.scanSession(ctx, home, snapshot, flaky, reader, nil, true)
 		if err != nil || !published {
 			t.Fatalf("scanSession(2 transient changes) = published:%t err:%v, want published:true err:nil", published, err)
@@ -1848,7 +1840,7 @@ func TestScanSessionRetriesTransientErrChangedDuringScan(t *testing.T) {
 	t.Run("stops retrying after max retries exceeded", func(t *testing.T) {
 		t.Parallel()
 		home, runtime, snapshot, delegate, reader := setup(t)
-		flaky := &flakyChangedInspector{delegate: delegate, failBeforeOK: maxChangedDuringScanRetries + 1}
+		flaky := &flakyChangedInspector{rolloutInspector: delegate, failBeforeOK: maxChangedDuringScanRetries + 1}
 		_, err := runtime.scanSession(ctx, home, snapshot, flaky, reader, nil, true)
 		if !errors.Is(err, logsource.ErrChangedDuringScan) {
 			t.Fatalf("scanSession(3 changes) error = %v, want ErrChangedDuringScan", err)
@@ -1857,4 +1849,65 @@ func TestScanSessionRetriesTransientErrChangedDuringScan(t *testing.T) {
 			t.Fatalf("inspect attempts = %d, want %d", flaky.inspectAttempts, maxChangedDuringScanRetries+1)
 		}
 	})
+}
+
+func TestAutomaticTriggerKeepsBackgroundBudget(t *testing.T) {
+	home := t.TempDir()
+	info, err := logsource.NewHomeProbe().Probe(t.Context(), home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, deep, repo := openLightRuntimeRepository(t)
+	scans := make(chan bool, 4)
+	r, err := NewRuntime(RuntimeConfig{
+		Repository: repo, DeepRepository: deep, RefreshInterval: time.Hour,
+		Metadata: metadataProviderFunc(func(context.Context, string) (appserver.ThreadList, error) { return appserver.ThreadList{}, nil }),
+		ObserveRefresh: func(o RefreshObservation) {
+			if o.Phase == "scan" && o.Complete {
+				scans <- o.Interactive
+			}
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := r.Start(t.Context(), storelight.LightHomeIdentity{Path: info.Path, DeviceID: info.DeviceID, Inode: info.Inode})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { run.Cancel(); _ = run.Wait(context.Background()) }()
+	if waitLightRuntimeSignal(t, scans, "startup") {
+		t.Fatal("startup used interactive scan")
+	}
+	if !run.TriggerBackground() || waitLightRuntimeSignal(t, scans, "background") {
+		t.Fatal("automatic refresh used interactive scan")
+	}
+	if !run.Trigger() || !waitLightRuntimeSignal(t, scans, "manual") {
+		t.Fatal("manual refresh lost interactive scan")
+	}
+}
+
+func TestManualTriggerCoalescesWithPendingAutomaticRefresh(t *testing.T) {
+	run := &Run{trigger: make(chan struct{}, 1), background: make(chan struct{}, 1), finished: make(chan struct{})}
+	ticks := make(chan time.Time, 1)
+	for _, manualFirst := range []bool{false, true} {
+		if manualFirst {
+			run.Trigger()
+		}
+		run.TriggerBackground()
+		ticks <- time.Now()
+		run.Trigger()
+		if !run.mergeRequests(false, ticks) {
+			t.Fatal("manual request was downgraded")
+		}
+		select {
+		case <-run.background:
+			t.Fatal("duplicate background refresh")
+		case <-run.trigger:
+			t.Fatal("duplicate manual refresh")
+		case <-ticks:
+			t.Fatal("duplicate periodic refresh")
+		default:
+		}
+	}
 }

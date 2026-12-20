@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"testing"
@@ -154,5 +155,25 @@ func TestZstdSnapshotStreamsLargeArchiveWithBoundedReplay(t *testing.T) {
 	}
 	if view.decoded.input.bytes > 3*physical.Fingerprint.SizeBytes {
 		t.Fatal("sequential batches replayed entire archive")
+	}
+}
+
+func TestZstdRewindAfterPartialRead(t *testing.T) {
+	// 使用难以压缩的归档，覆盖完整流校验后切回小块读取和回退。
+	data := make([]byte, 2<<20)
+	rand.NewChaCha8([32]byte{}).Read(data)
+	physical, reader := compressedFixture(t, data)
+	reader.chunkBytes = 4096
+	view, logical, err := reader.OpenZstdSnapshot(t.Context(), physical)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer view.Close()
+	for _, offset := range []int64{0, 8192, int64(len(data)) - 8192, 19} {
+		var got []byte
+		_, err := view.ReadLimited(t.Context(), logical, offset, 8192, func(b []byte, _ bool) error { got = append(got, b...); return nil })
+		if err != nil || !bytes.Equal(got, data[offset:offset+8192]) {
+			t.Fatalf("read at %d after seek: %v, bytes=%d", offset, err, len(got))
+		}
 	}
 }
