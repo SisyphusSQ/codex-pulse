@@ -14,7 +14,7 @@
 | `provider` | codex/cursor/grok/dsh/agy/opencode；省略代表已知 Provider 合计。OpenCode 仅出现在汇总查询和采集状态中 |
 | `client_id` | 采集客户端 UUID；使用该来源自己的实际快照，跨账期沿用接收层仲裁；不把其他来源扩充的中心事实算给该机器 |
 | `project_id` | 中心项目关联组的 64 位十六进制 ID；设备筛选同时按本设备项目身份匹配 |
-| `model` | 精确模型名；`unknown` 表示无模型归因。工具/技能计数已停用 |
+| `model` | 按模型 ID 精确查询。AGY 将已登记的占位符与标准 ID 合并。查询 `gemini-helium` 或 `gemini-4-helium` 包含基础型号与四个已知档位，带后缀的查询只匹配该档位。返回维度保留档位。`unknown` 表示无模型归因。工具/技能计数已停用 |
 | `search` | 最多 256 字符；会话标题/raw Session ID/项目名的字面包含搜索；不接收正则或 SQL 片段 |
 | `sort/direction` | activity/title/name/tokens/cost；asc/desc；默认 activity/desc，中心 ID 作为稳定次排序 |
 | `page/limit` | 默认 1/25，page 最大 100000，limit 为 1–100；范围 totals 在分页前计算 |

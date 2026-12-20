@@ -34,7 +34,7 @@ func exportReportingAGYUsage(db *gorm.DB, id string, s *reportingv1.SessionSnaps
 	for _, r := range rows {
 		c := reportingv1.Contribution{
 			ObservedAtMS: &r.OccurredAtMS,
-			Model:        r.ModelKey,
+			Model:        pricing.AGYModelKey(r.ModelKey),
 			OutputTokens: &r.OutputTokens,
 			CostStatus:   "unpriced",
 			PricingMode:  "event_cost",

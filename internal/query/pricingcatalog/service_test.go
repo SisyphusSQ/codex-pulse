@@ -340,7 +340,7 @@ func TestCurrentReturnsAGYReferencePrices(t *testing.T) {
 	if out.ProviderContext.EffectiveProvider != agentprovider.AGY ||
 		out.Source != SourceAGYDocs ||
 		out.Basis != BasisAGY ||
-		out.PricingVersion != pricing.AGYPriceVersion ||
+		out.PricingVersion != pricing.AGYCatalogVersion ||
 		len(out.Items) == 0 {
 		t.Fatalf("unexpected AGY pricing catalog: %+v", out)
 	}

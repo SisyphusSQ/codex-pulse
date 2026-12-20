@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	reportingv1 "github.com/SisyphusSQ/codex-pulse/api/codexpulse/reporting/v1"
+	"github.com/SisyphusSQ/codex-pulse/internal/pricing"
 	reporting_dto "github.com/SisyphusSQ/codex-pulse/server/internal/models/dto/reporting_dto"
 )
 
@@ -72,11 +73,23 @@ func enrichable(a, b reportingv1.SessionSnapshot) bool {
 				c.OutputTokens, c.TotalTokens, c.CodexInclusiveOrdinal = previous.OutputTokens, previous.TotalTokens, previous.CodexInclusiveOrdinal
 			}
 		}
+		if a.Provider == "agy" && b.Provider == "agy" && previous.Model != nil && c.Model != nil {
+			// 价格证据不能消除模型冲突。旧版可能只识别 Neon 的基础响应名。
+			left, right := *pricing.AGYModelKey(previous.Model), *pricing.AGYModelKey(c.Model)
+			if left != right && !neonRefinement(left, right) && !neonRefinement(right, left) {
+				return false
+			}
+			c.Model = previous.Model
+		}
 		if previous.CostStatus == "known" && c.CostStatus == "known" && !samePricedContribution(previous, c) {
 			return false
 		}
 	}
 	return true
+}
+
+func neonRefinement(base, tier string) bool {
+	return base == "gemini-4-neon" && (tier == "gemini-4-neon-high" || tier == "gemini-4-neon-medium" || tier == "gemini-4-neon-low")
 }
 
 // samePricedContribution 只忽略目录版本标签；模型、Token、费率及金额必须完全相同。

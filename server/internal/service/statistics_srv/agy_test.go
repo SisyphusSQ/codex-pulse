@@ -152,3 +152,31 @@ func TestAGYReportingUsageCacheThroughputAnnualAndProviderIsolation(t *testing.T
 		t.Fatalf("AGY leaked into Codex scope: %+v err=%v", other.Items, err)
 	}
 }
+
+func TestAGYHeliumFilterAcrossOldAndNewClients(t *testing.T) {
+	stats, reporting, admin, clients := statisticsFixture(t)
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	stats.now = func() time.Time { return now }
+	at := now.Add(-time.Hour).UnixMilli()
+	s := reportingv1.SessionSnapshot{Provider: "agy", HomeID: "home-agy", SessionID: "session-helium", Revision: 1, CollectedAtMS: at + 1000, Title: "mixed", ProjectID: "p", ProjectName: "p", CreatedAtMS: &at, LastActiveAtMS: new(at + 10), SourceKind: "agy_local", SessionKind: "session", SessionRole: "main", Complete: true}
+	for i, id := range []string{"MODEL_PLACEHOLDER_M556", "gemini-helium-high", "gemini-helium-low", "gemini-4-helium", "gemini-4-hydrogen-high", "gemini-helium-future"} {
+		s.Contributions = append(s.Contributions, reportingv1.Contribution{ObservedAtMS: new(at + int64(i)), Model: new(id), InputTokens: new(int64(90)), CachedTokens: new(int64(5)), OutputTokens: new(int64(10)), TotalTokens: new(int64(100)), CostStatus: "unpriced", PricingMode: "event_cost"})
+	}
+	fixStatisticsIDs(&s)
+	centerfixture.SendSnapshot(t, reporting, clients[0], s)
+	q := statisticsTestQuery(t, url.Values{"provider": {"agy"}, "start_at_ms": {strconv.FormatInt(at, 10)}, "end_at_ms": {strconv.FormatInt(at+1000, 10)}})
+	for _, client := range []string{"", clients[0].ID} {
+		q.ClientID = client
+		for model, want := range map[string]string{"gemini-helium": "400", "gemini-4-helium": "400", "gemini-helium-high": "200", "MODEL_PLACEHOLDER_M556": "200", "gemini-helium-low": "100", "": "600"} {
+			q.Model = model
+			usage, err := stats.Usage(t.Context(), admin, q)
+			if err != nil {
+				t.Fatal(model, client, err)
+			}
+			decimal(t, usage.Totals.TotalTokens, want)
+			if want == "200" && (len(usage.Models) != 1 || usage.Models[0].Model != "gemini-helium-high") {
+				t.Fatal(usage.Models)
+			}
+		}
+	}
+}

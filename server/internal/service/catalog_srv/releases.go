@@ -25,8 +25,11 @@ var publicReleases20261126 []byte
 //go:embed releases-20261212.json
 var publicReleases20261212 []byte
 
+//go:embed releases-20261218.json
+var publicReleases20261218 []byte
+
 func applyModelReleases(models []catalog_vo.Model) error {
-	records, err := readSnapshots[catalog_dto.ModelRelease](publicReleases, publicReleases20261118, publicReleases20261126, publicReleases20261212)
+	records, err := readSnapshots[catalog_dto.ModelRelease](publicReleases, publicReleases20261118, publicReleases20261126, publicReleases20261212, publicReleases20261218)
 	if err != nil {
 		return fmt.Errorf("read model releases: %w", err)
 	}

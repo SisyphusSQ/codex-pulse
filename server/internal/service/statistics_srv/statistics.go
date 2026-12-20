@@ -176,10 +176,8 @@ func (s *Statistics) readProjection(ctx context.Context, q statistics_dto.Statis
 					if e := json.Unmarshal([]byte(*src.UntimedModels), &untimed); e != nil {
 						return nil, e
 					}
-					if q.Model != "" {
-						out.total.untimed += untimed[q.Model]
-					} else {
-						for _, count := range untimed {
+					for model, count := range untimed {
+						if matchesUsageModel(m.Provider, model, q.Model) {
 							out.total.untimed += count
 						}
 					}
@@ -276,7 +274,7 @@ func (s *Statistics) readProjection(ctx context.Context, q statistics_dto.Statis
 			if factRows > statistics_dto.MaximumStatisticsFacts {
 				return utils.ErrRequestBudget
 			}
-			if _, ok := out.metadata[row.SessionKey]; ok && (q.Model == "" || valueString(row.Model, "unknown") == q.Model) {
+			if m, ok := out.metadata[row.SessionKey]; ok && matchesUsageModel(m.Provider, valueString(row.Model, "unknown"), q.Model) {
 				out.total.untimed++
 			}
 			return nil
@@ -318,10 +316,25 @@ func (o *statisticsRead) matches(m reporting_do.Session) bool {
 	}
 	return true
 }
+func matchesUsageModel(provider, model, filter string) bool {
+	if filter == "" || model == filter {
+		return true
+	}
+	if provider != "agy" {
+		return false
+	}
+	id, _ := pricing.ResolveAGYModelID(model, "")
+	want, _ := pricing.ResolveAGYModelID(filter, "")
+	return want != "" && (id == want || (want == pricing.AGYHeliumBase && pricing.IsAGYHeliumTier(id)))
+}
+
 func (o *statisticsRead) usage(row reporting_do.Usage) {
 	m, ok := o.metadata[row.SessionKey]
-	if !ok || (o.q.Model != "" && valueString(row.Model, "unknown") != o.q.Model) {
+	if !ok || !matchesUsageModel(m.Provider, valueString(row.Model, "unknown"), o.q.Model) {
 		return
+	}
+	if m.Provider == "agy" {
+		row.Model = pricing.AGYModelKey(row.Model)
 	}
 	if row.ObservedAtMS == nil {
 		o.total.untimed++
