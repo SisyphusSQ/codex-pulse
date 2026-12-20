@@ -92,6 +92,7 @@ func TestEnsureApplicationSchemaCreatesStrictRuntimeTables(t *testing.T) {
 		"quota_current",
 		"quota_observation_receipts",
 		"quota_observations",
+		"quota_revisions",
 		"reset_credit_snapshots",
 		"reset_credits",
 		"scheduler_cycles",
@@ -387,6 +388,7 @@ func TestRuntimeSchemaColumnsForeignKeysAndIndexes(t *testing.T) {
 		"quota_observation_receipts": {
 			"observation_id", "segment_observation_id", "sample_sha256",
 		},
+		"quota_revisions": {"domain", "revision"},
 		"quota_current": {
 			"account_scope", "window_kind", "limit_id", "observation_id", "effective_used_percent",
 			"window_minutes", "resets_at_ms", "window_generation", "selected_source", "freshness_state",
@@ -543,6 +545,7 @@ func TestRuntimeSchemaColumnsForeignKeysAndIndexes(t *testing.T) {
 		"idx_light_token_timed_usage_summary",
 		"idx_live_scan_jobs_generation",
 		"idx_model_prices_match",
+		"idx_opencode_unknown_usage",
 		"idx_paid_credits_scope_time",
 		"idx_pricing_versions_effective",
 		"idx_quota_arbitration_evidence_observation",
@@ -550,8 +553,10 @@ func TestRuntimeSchemaColumnsForeignKeysAndIndexes(t *testing.T) {
 		"idx_quota_observation_receipts_segment",
 		"idx_quota_observations_current",
 		"idx_quota_observations_projection",
+		"idx_quota_observations_reporting",
 		"idx_quota_observations_source_position",
 		"idx_reset_credit_snapshots_current",
+		"idx_reset_credit_snapshots_reporting",
 		"idx_reset_credits_expiry",
 		"idx_scheduler_cycles_recent",
 		"idx_scheduler_cycles_task",
@@ -711,6 +716,9 @@ func TestRuntimeSchemaRequiredIndexesServeQueries(t *testing.T) {
 	)
 	healthJobQuery, healthJobArguments := buildHealthEventsQuery(HealthEventFilter{JobID: &jobID}, 10)
 	queries := []queryPlanCase{
+		{"idx_quota_observations_reporting", "SELECT * FROM quota_observations WHERE last_observed_at_ms >= ? AND (last_observed_at_ms, observation_id) > (?, ?) ORDER BY last_observed_at_ms, observation_id LIMIT 100", []any{0, 100, "a"}},
+		{"idx_reset_credit_snapshots_reporting", "SELECT * FROM reset_credit_snapshots WHERE observed_at_ms >= ? AND (observed_at_ms, snapshot_id) > (?, ?) ORDER BY observed_at_ms, snapshot_id LIMIT 50", []any{0, 100, "a"}},
+		{"idx_opencode_unknown_usage", "SELECT EXISTS(SELECT 1 FROM opencode_usage WHERE source_id IN (?,?) AND (occurred_at_ms >= ? OR occurred_at_ms=0) AND known=0)", []any{"a", "b", 100}},
 		{"idx_source_files_session_state", listSourceFilesBySessionStateQuery, []any{"session-a", "active", 10}},
 		{"codex_account_binding", currentCodexAccountBindingQuery, []any{1}},
 		{"codex_account_scopes", currentCodexAccountScopeQuery, []any{strings.Repeat("a", 64)}},

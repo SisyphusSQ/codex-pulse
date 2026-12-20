@@ -185,7 +185,8 @@ type CurrentSnapshotReader interface {
 }
 
 type CurrentQueryService struct {
-	reader CurrentSnapshotReader
+	history historyCache
+	reader  CurrentSnapshotReader
 }
 
 func NewCurrentQueryService(reader CurrentSnapshotReader) (*CurrentQueryService, error) {
@@ -217,7 +218,7 @@ func (service *CurrentQueryService) Query(ctx context.Context, evaluatedAtMS int
 	if err != nil {
 		return CurrentResponse{}, err
 	}
-	return mapCurrentResponse(snapshot, evaluatedAtMS)
+	return mapCurrentResponse(snapshot, evaluatedAtMS, service.history.forSnapshot(snapshot))
 }
 
 // stableThrough bounds reuse by the deadlines of the selected projections. Paid
@@ -267,17 +268,17 @@ func (response CurrentResponse) AdvanceClock(at int64) (CurrentResponse, bool) {
 	return response, true
 }
 
-func mapCurrentResponse(snapshot store.QuotaCurrentSnapshot, evaluatedAtMS int64) (CurrentResponse, error) {
+func mapCurrentResponse(snapshot store.QuotaCurrentSnapshot, evaluatedAtMS int64, prepared preparedWindows) (CurrentResponse, error) {
 	if snapshot.Binding.State != "" {
-		return mapCodexBoundCurrentResponse(snapshot, evaluatedAtMS)
+		return mapCodexBoundCurrentResponse(snapshot, evaluatedAtMS, prepared)
 	}
 	if snapshot.AccountScope != store.QuotaAccountScopeDefault || snapshot.EvaluatedAtMS != evaluatedAtMS {
 		return CurrentResponse{}, fmt.Errorf("%w: snapshot identity is inconsistent", ErrInvalidCurrentQuery)
 	}
-	return mapBoundCurrentResponse(snapshot, evaluatedAtMS, store.QuotaAccountScopeDefault, store.QuotaSourceInstanceWhamDefault, store.QuotaSourceTypeWham, store.ResetCreditsSourceInstanceWhamDefault, store.ResetCreditsSourceTypeWham)
+	return mapBoundCurrentResponse(prepared, snapshot, evaluatedAtMS, store.QuotaAccountScopeDefault, store.QuotaSourceInstanceWhamDefault, store.QuotaSourceTypeWham, store.ResetCreditsSourceInstanceWhamDefault, store.ResetCreditsSourceTypeWham)
 }
 
-func mapCodexBoundCurrentResponse(snapshot store.QuotaCurrentSnapshot, evaluatedAtMS int64) (CurrentResponse, error) {
+func mapCodexBoundCurrentResponse(snapshot store.QuotaCurrentSnapshot, evaluatedAtMS int64, prepared preparedWindows) (CurrentResponse, error) {
 	if snapshot.EvaluatedAtMS != evaluatedAtMS {
 		return CurrentResponse{}, fmt.Errorf("%w: snapshot identity is inconsistent", ErrInvalidCurrentQuery)
 	}
@@ -302,14 +303,14 @@ func mapCodexBoundCurrentResponse(snapshot store.QuotaCurrentSnapshot, evaluated
 	if snapshot.AccountScope != scope || snapshot.BindingGeneration != snapshot.Binding.BindingGeneration {
 		return CurrentResponse{}, fmt.Errorf("%w: snapshot identity is inconsistent", ErrInvalidCurrentQuery)
 	}
-	return mapBoundCurrentResponse(
+	return mapBoundCurrentResponse(prepared,
 		snapshot, evaluatedAtMS, scope,
 		store.QuotaSourceInstanceAppServer(scope), store.QuotaSourceTypeAppServerRateLimits,
 		store.ResetCreditsSourceInstanceAppServer(scope), store.ResetCreditsSourceTypeAppServer,
 	)
 }
 
-func mapBoundCurrentResponse(
+func mapBoundCurrentResponse(prepared preparedWindows,
 	snapshot store.QuotaCurrentSnapshot,
 	evaluatedAtMS int64,
 	expectedScope string,
@@ -335,7 +336,7 @@ func mapBoundCurrentResponse(
 	}
 	currents := make([]store.QuotaCurrent, 0, len(windows))
 	for _, facts := range windows {
-		window, err := mapCurrentWindow(facts, expectedScope, evaluatedAtMS)
+		window, err := mapCurrentWindow(facts, expectedScope, evaluatedAtMS, prepared)
 		if err != nil {
 			return CurrentResponse{}, err
 		}
@@ -394,7 +395,7 @@ func mapBoundCurrentResponse(
 func mapCurrentWindow(
 	facts store.QuotaCurrentWindowSnapshot,
 	expectedScope string,
-	evaluatedAtMS int64,
+	evaluatedAtMS int64, prepared preparedWindows,
 ) (CurrentWindow, error) {
 	current := facts.Current
 	if current.AccountScope != expectedScope || current.LimitID == "" ||
@@ -410,11 +411,27 @@ func mapCurrentWindow(
 		ExplanationCode: current.ExplanationCode, LastSuccessAtMS: cloneInt64(current.LastSuccessAtMS),
 		LastAttemptAtMS: cloneInt64(current.LastAttemptAtMS),
 	}
-	limitName, err := currentLimitName(facts.Observations, current.ObservationID)
+	details := prepared[windowKey{current.WindowKind, current.LimitID}].current
+	if details == nil {
+		details = func() (currentDetails, error) { return prepareCurrent(facts) }
+	}
+	value, err := details()
 	if err != nil {
 		return CurrentWindow{}, err
 	}
-	window.LimitName = limitName
+	if value.name != nil {
+		window.LimitName = new(*value.name)
+	}
+	window.Explanations = slices.Clone(value.explanations)
+	for i := range window.Explanations {
+		item := &window.Explanations[i]
+		item.UsedPercent = cloneFloat64(item.UsedPercent)
+		item.RemainingPercent = cloneFloat64(item.RemainingPercent)
+		item.WindowMinutes = cloneInt64(item.WindowMinutes)
+		item.WindowGeneration = cloneInt64(item.WindowGeneration)
+		item.ResetsAtMS = cloneInt64(item.ResetsAtMS)
+		item.Reason = cloneQuotaRejectionReason(item.Reason)
+	}
 	if window.UsedPercent == nil {
 		if current.ObservationID != nil || current.FreshnessState != store.QuotaCurrentNeverLoaded {
 			return CurrentWindow{}, fmt.Errorf("%w: unknown window shape is inconsistent", ErrInvalidCurrentQuery)
@@ -433,11 +450,6 @@ func mapCurrentWindow(
 			window.ResetRemainingMS = &remainingMS
 		}
 	}
-	explanations, err := mapCurrentExplanations(facts, current.ObservationID)
-	if err != nil {
-		return CurrentWindow{}, err
-	}
-	window.Explanations = explanations
 	NormalizeCurrentWindow(&window, evaluatedAtMS)
 	return window, nil
 }

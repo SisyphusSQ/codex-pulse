@@ -106,6 +106,18 @@ func (r *Repository) reportingOpenCodeStatus(ctx context.Context, source Reporti
 				status.Status = "partial"
 			}
 		}
+		if source.SkipCoverage {
+			if status.Status == "ready" {
+				var missing bool
+				if err := db.Raw("SELECT EXISTS(SELECT 1 FROM opencode_usage WHERE source_id IN ? AND (occurred_at_ms >= ? OR occurred_at_ms = 0) AND known=0)", source.OpenCodeSourceIDs, source.StartAtMS).Row().Scan(&missing); err != nil {
+					return err
+				}
+				if missing {
+					status.Status = "partial"
+				}
+			}
+			return nil
+		}
 		var coverage struct {
 			Start, End *int64
 			Missing    int64

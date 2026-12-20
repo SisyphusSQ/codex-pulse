@@ -88,6 +88,7 @@ type grokAccountReader func() (grokprovider.AccountSnapshot, error)
 type grokProfileReader func(context.Context) (grokprovider.AccountSnapshot, error)
 
 type ApplicationControlRuntimeConfig struct {
+	repository       *store.Repository
 	Database         *storesqlite.Store
 	Preferences      *preferences.FileStore
 	Controller       *providercontrol.Controller
@@ -170,7 +171,8 @@ func startApplicationControlRuntime(
 		controlStop:      controlStop,
 	}
 	config.Controller.SetSettledNotifier(runtime.reconcileSettledProviderState)
-	if config.Database != nil {
+	runtime.repository = config.repository
+	if runtime.repository == nil && config.Database != nil {
 		runtime.repository = store.NewRepository(config.Database)
 	}
 	runtime.installAccountReaders()
@@ -766,7 +768,7 @@ func (runtime *applicationControlRuntime) startCodexWorker(ctx context.Context) 
 		return ErrApplicationLifecycleRuntime
 	}
 	worker, err := startApplicationLifecycleRuntime(ctx, ApplicationLifecycleRuntimeConfig{
-		Database: runtime.database, Preferences: runtime.preferenceStore,
+		Database: runtime.database, repository: runtime.repository, Preferences: runtime.preferenceStore,
 		LightMetadata:      runtime.lightMetadata,
 		Invalidation:       runtime.invalidation,
 		PreferencesService: runtime.preferences,

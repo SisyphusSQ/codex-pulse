@@ -10,6 +10,12 @@ import (
 
 var openCodeChannelUnsafe = regexp.MustCompile(`[^a-zA-Z0-9._-]`)
 
+// OpenCodeConfigured 判断是否显式指定了持久化数据库。空值和内存库会关闭默认路径。
+func OpenCodeConfigured(configured []string) bool {
+	filename := os.Getenv("OPENCODE_DB")
+	return len(configured) > 0 || filename != "" && filename != ":memory:"
+}
+
 // OpenCodePaths resolves the inherited default and user-configured databases.
 func OpenCodePaths(configured []string) []string {
 	paths := slices.Clone(configured)

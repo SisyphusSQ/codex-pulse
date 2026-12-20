@@ -10,6 +10,9 @@ import (
 
 // Repository 通过应用唯一 SQLite Store 持久化和查询结构化事实。
 type Repository struct {
+	paidHistory                    paidCreditHistory
+	quotaHistory                   quotaHistoryCache
+	reportingQuota                 reportingQuotaCache
 	sessionPrices                  atomic.Pointer[lightSessionPriceCache]
 	codexCapacity                  atomic.Pointer[codexCapacityCache]
 	database                       *storesqlite.Store

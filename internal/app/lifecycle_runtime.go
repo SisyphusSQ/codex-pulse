@@ -65,6 +65,7 @@ type applicationAccountReader func(
 ) (*appserver.AccountSnapshot, error)
 
 type ApplicationLifecycleRuntimeConfig struct {
+	repository           *store.Repository
 	Database             *storesqlite.Store
 	Preferences          confirmedPreferencesLoader
 	EventTimeout         time.Duration
@@ -149,7 +150,10 @@ func startApplicationLifecycleRuntime(
 	if snapshot.CodexHome.Generation > math.MaxInt64 {
 		return nil, applicationLifecycleDependencyError(ctx, err)
 	}
-	repository := store.NewRepository(config.Database)
+	repository := config.repository
+	if repository == nil {
+		repository = store.NewRepository(config.Database)
+	}
 	lightRepository := storelight.NewRepository(config.Database)
 	if config.LightMetadata != nil {
 		if err := migrateApplicationLightHomeIdentity(ctx, lightRepository, snapshot.CodexHome.Source); err != nil {

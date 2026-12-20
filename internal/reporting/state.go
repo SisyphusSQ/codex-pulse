@@ -78,6 +78,7 @@ func OpenState(ctx context.Context, path string) (*State, error) {
 			`CREATE INDEX IF NOT EXISTS idx_reporting_outbox_partition ON reporting_outbox(partition,seq)`,
 			`CREATE TABLE IF NOT EXISTS reporting_cursors (partition TEXT NOT NULL,provider TEXT NOT NULL,home_id TEXT NOT NULL,after TEXT NOT NULL,sweep TEXT NOT NULL,authority INTEGER NOT NULL,next_due_at_ms INTEGER NOT NULL,PRIMARY KEY(partition,provider,home_id)) STRICT`,
 			`CREATE TABLE IF NOT EXISTS reporting_checkpoints (partition TEXT NOT NULL,source_key TEXT NOT NULL,provider TEXT NOT NULL,home_id TEXT NOT NULL,session_id TEXT NOT NULL,digest TEXT NOT NULL,sweep TEXT NOT NULL,revision INTEGER NOT NULL,acknowledged_revision INTEGER NOT NULL,deleted INTEGER NOT NULL,metadata BLOB NOT NULL,PRIMARY KEY(partition,source_key)) STRICT`,
+			`CREATE INDEX IF NOT EXISTS idx_reporting_checkpoints_provider ON reporting_checkpoints(provider)`,
 		} {
 			if err := tx.Exec(sql).Error; err != nil {
 				return err

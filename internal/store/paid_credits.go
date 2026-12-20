@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"reflect"
+	"sync"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -83,7 +84,7 @@ func paidCreditSnapshot(row paidCreditModel) creditbalance.Snapshot {
 	return creditbalance.Snapshot{LimitID: row.LimitID, State: row.State, Balance: row.Balance, HasCredits: row.HasCredits, Unlimited: row.Unlimited, ObservedAtMS: row.ObservedAtMS}
 }
 
-func readPaidCredits(ctx context.Context, database *gorm.DB, scope string, now int64) ([]creditbalance.View, error) {
+func paidCreditSamples(database *gorm.DB, scope string, now int64) ([]creditbalance.Snapshot, error) {
 	var latest, recent []paidCreditModel
 	ranked := database.Model(&paidCreditModel{}).Where("account_scope = ? AND observed_at_ms <= ?", scope, now).
 		Select("*, DENSE_RANK() OVER (PARTITION BY limit_id, state ORDER BY observed_at_ms DESC) AS position")
@@ -99,15 +100,75 @@ func readPaidCredits(ctx context.Context, database *gorm.DB, scope string, now i
 	for _, row := range append(latest, recent...) {
 		samples = append(samples, paidCreditSnapshot(row))
 	}
+	return samples, nil
+}
+
+// 在下一条样本到来前，各状态最新值不变。向前走时，30 天窗口只会
+// 淘汰旧日终值，Views 按查询时间重新截取并计算新鲜度和近期曲线。
+type paidCreditHistory struct {
+	mu             sync.Mutex
+	scope          string
+	revision, from int64
+	next           *int64
+	samples        []creditbalance.Snapshot
+}
+
+func (cache *paidCreditHistory) load(db *gorm.DB, scope string, now int64) ([]creditbalance.Snapshot, *int64, error) {
+	revision, err := quotaRevision(db, "paid", "")
+	if err != nil {
+		return nil, nil, err
+	}
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if cache.scope == scope && cache.revision == revision && now >= cache.from && (cache.next == nil || now < *cache.next) {
+		return cache.samples, clonePtr(cache.next), nil
+	}
+	samples, err := paidCreditSamples(db, scope, now)
+	if err != nil {
+		return nil, nil, err
+	}
+	var next *int64
+	if err := db.Model(&paidCreditModel{}).Select("MIN(observed_at_ms)").Where("account_scope = ? AND observed_at_ms > ?", scope, now).Row().Scan(&next); err != nil {
+		return nil, nil, err
+	}
+	if revision >= cache.revision {
+		cache.scope, cache.revision, cache.from, cache.next, cache.samples = scope, revision, now, clonePtr(next), samples
+	}
+	return samples, next, nil
+}
+
+func readPaidCredits(ctx context.Context, database *gorm.DB, scope string, now int64) ([]creditbalance.View, error) {
+	samples, err := paidCreditSamples(database, scope, now)
+	if err != nil {
+		return nil, err
+	}
 	state, found, err := sourceStateByID(ctx, database, QuotaSourceInstanceAppServer(scope))
 	if err != nil {
 		return nil, err
 	}
+	if !found {
+		state = SourceState{}
+	}
+	return paidCreditViews(samples, now, state), nil
+}
+
+func paidCreditViews(samples []creditbalance.Snapshot, now int64, state SourceState) []creditbalance.View {
 	var attempted int64
 	failed := false
-	if found && state.LastAttemptAtMS != nil {
+	if state.LastAttemptAtMS != nil {
 		attempted = *state.LastAttemptAtMS
 		failed = state.LastFailureCode != nil
 	}
-	return creditbalance.Views(samples, now, attempted, failed), nil
+	views := creditbalance.Views(samples, now, attempted, failed)
+	// 余额和日终点包含指针，避免把内部样本交给查询响应的调用方。
+	for i := range views {
+		v := &views[i]
+		v.Balance = clonePtr(v.Balance)
+		v.HasCredits = clonePtr(v.HasCredits)
+		v.Unlimited = clonePtr(v.Unlimited)
+		for j := range v.History {
+			v.History[j].Balance = clonePtr(v.History[j].Balance)
+		}
+	}
+	return views
 }

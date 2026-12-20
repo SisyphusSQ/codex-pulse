@@ -153,7 +153,7 @@ func openNormalRuntime(
 		notifyQueryInvalidation(composition.invalidation, context.Background(), core.InvalidationQuota)
 	})
 	controlRuntime, err := startApplicationControlRuntime(ctx, ApplicationControlRuntimeConfig{
-		Database: database, Preferences: preferenceStore, Controller: controller,
+		Database: database, repository: composition.repository, Preferences: preferenceStore, Controller: controller,
 		Invalidation: config.Broker, LightMetadata: lightindex.LocalMetadataProvider{},
 		DefaultCodexHome: config.DefaultCodexHome,
 		AGYAccountReader: composition.agyAccountReader,
@@ -212,7 +212,7 @@ func openNormalRuntime(
 	reportingRuntime := &reporting.Runtime{}
 	reportingState, reportingErr := reporting.OpenState(ctx, filepath.Join(filepath.Dir(database.Config().Path), "reporting.db"))
 	if reportingErr == nil {
-		reportingRuntime = reporting.StartWithVersion(reportingState, reporting.NewExporter(factstore.NewRepository(database), preferenceStore, reportingState, controlRuntime), config.HelperVersion)
+		reportingRuntime = reporting.StartWithVersion(reportingState, reporting.NewExporter(composition.repository, preferenceStore, reportingState, controlRuntime).WithProviderStates(controller), config.HelperVersion)
 		if composition.agyQuota != nil {
 			composition.agyQuota.SetObservationNotifier(reportingRuntime.AGYQuotaUpdated)
 		}
