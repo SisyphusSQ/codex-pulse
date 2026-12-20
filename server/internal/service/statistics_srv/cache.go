@@ -27,8 +27,8 @@ const (
 
 // 以下结构只保存进程内缓存的私有执行状态；不作为跨层模型或持久化数据。
 type statisticsCacheKey struct {
-	kind, zone, provider, model, session, client, project, search, annualDay string
-	start, end                                                               int64
+	kind, zone, provider, codexRole, model, session, client, project, search, annualDay string
+	start, end                                                                          int64
 }
 type statisticsCacheResult struct {
 	body []byte
@@ -82,7 +82,7 @@ func StartCache(lifecycle fx.Lifecycle, cfg config.Config, s *Statistics) {
 }
 
 func (c *statisticsCache) key(kind string, q statistics_dto.StatisticsQuery) statisticsCacheKey {
-	k := statisticsCacheKey{kind: kind, zone: q.TimeZone, provider: q.Provider, model: q.Model, session: q.SessionKey, client: q.ClientID, project: q.ProjectID, search: q.Search, start: q.StartAtMS, end: q.EndAtMS}
+	k := statisticsCacheKey{kind: kind, zone: q.TimeZone, provider: q.Provider, codexRole: q.CodexRole, model: q.Model, session: q.SessionKey, client: q.ClientID, project: q.ProjectID, search: q.Search, start: q.StartAtMS, end: q.EndAtMS}
 	if kind == "summary" {
 		k.annualDay = c.now().In(q.Location).Format(time.DateOnly)
 	}

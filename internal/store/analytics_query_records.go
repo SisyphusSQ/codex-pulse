@@ -176,6 +176,7 @@ type SessionTurnAnalyticsRecord struct {
 // SessionAnalyticsRecord 只包含安全 attribution 和聚合数字；canonical cwd、
 // raw model 与本机路径不会进入该 read model。
 type SessionAnalyticsRecord struct {
+	CodexRole        string
 	Throughput       *throughput.Stats
 	SessionID        string
 	DisplayTitle     string

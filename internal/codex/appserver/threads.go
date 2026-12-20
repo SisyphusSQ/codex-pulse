@@ -32,6 +32,7 @@ type ThreadLister struct {
 }
 
 type ThreadMetadata struct {
+	Origin      string  `json:"origin,omitempty"`
 	SessionID   string  `json:"session_id"`
 	ParentID    string  `json:"parent_id,omitempty"`
 	Name        *string `json:"name,omitempty"`
@@ -103,12 +104,13 @@ func (lister *ThreadLister) List(ctx context.Context, confirmedHome string) (Thr
 		}
 	}
 	if lister.discoverSpawned {
+		rootCount := len(output.Threads)
 		found, err := listSpawned(ctx, canonicalHome, &output, threadIndexes)
 		if err != nil {
 			return ThreadList{}, err
 		}
 		if !found {
-			roots := append([]ThreadMetadata(nil), output.Threads...)
+			roots := output.Threads[:rootCount]
 			for _, root := range roots {
 				for _, archived := range []bool{false, true} {
 					if err := lister.list(ctx, canonicalHome, archived, root.SessionID, &output, threadIndexes); err != nil {

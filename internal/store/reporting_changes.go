@@ -9,6 +9,12 @@ import (
 	storeschema "github.com/SisyphusSQ/codex-pulse/internal/store/schema"
 )
 
+var originObjects = []storeschema.Object{{ObjectType: "trigger", Name: "codex_export_origin_update", Statement: `CREATE TRIGGER codex_export_origin_update AFTER UPDATE OF origin ON light_sessions
+ WHEN OLD.origin IS NOT NEW.origin BEGIN
+ INSERT INTO codex_export_changes(session_id) VALUES(NEW.session_id)
+ ON CONFLICT(session_id) DO UPDATE SET revision=excluded.revision;
+ END`}}
+
 // 每个会话只保留最后一次变动。序号与事实同事务提交，回滚不会留下标记。
 // 空键表示全局定价变化。Codex 不从会话缺失推断删除，不需要保存删除历史。
 var incrementalExportObjects = func() []storeschema.Object {

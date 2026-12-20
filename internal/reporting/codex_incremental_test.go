@@ -31,7 +31,7 @@ func TestCodexIncrementalSweep(t *testing.T) {
 	now := int64(15000)
 	page := func(wantMore bool) {
 		t.Helper()
-		more, missing, err := r.exportSessions(ctx, cfg, "codex", now, true)
+		more, missing, err := r.exportSessions(ctx, cfg, "codex", now, syncCapabilities{CodexSpawnUsage: true, CodexRoles: true})
 		if err != nil || missing || more != wantMore {
 			t.Fatalf("more=%t missing=%t err=%v, want more=%t", more, missing, err, wantMore)
 		}
@@ -80,6 +80,19 @@ func TestCodexIncrementalSweep(t *testing.T) {
 	page(true)
 	page(false)
 	page(false)
+	// 仅来源改变也要重传。旧中心不识别该值时不得跳过这一页。
+	if err := db.Write(ctx, func(_ context.Context, tx *gorm.DB) error {
+		return tx.Exec("UPDATE light_sessions SET origin='exec' WHERE session_id='session-00'").Error
+	}); err != nil {
+		t.Fatal(err)
+	}
+	before := r.codexSweep.since
+	if _, _, err := r.exportSessions(ctx, cfg, "codex", now, syncCapabilities{CodexSpawnUsage: true}); err != ErrBatchDeferred || before != r.codexSweep.since {
+		t.Fatalf("legacy role gate: %v", err)
+	}
+	page(true)
+	page(false)
+	page(false)
 	// 持久化结束游标失败，下一轮不得漏掉未提交的变更。
 	if err := db.Write(ctx, func(_ context.Context, tx *gorm.DB) error {
 		return tx.Exec("UPDATE light_sessions SET thread_name='again' WHERE session_id='session-00'").Error
@@ -95,7 +108,7 @@ func TestCodexIncrementalSweep(t *testing.T) {
 	}
 	trigger("CREATE TRIGGER fail_cursor BEFORE UPDATE ON reporting_cursors BEGIN SELECT RAISE(ABORT,'cursor'); END")
 	prior := r.codexSweep.since
-	if _, _, err := r.exportSessions(ctx, cfg, "codex", now, true); err == nil || r.codexSweep.since != prior {
+	if _, _, err := r.exportSessions(ctx, cfg, "codex", now, syncCapabilities{CodexSpawnUsage: true, CodexRoles: true}); err == nil || r.codexSweep.since != prior {
 		t.Fatal("cursor failure advanced the watermark")
 	}
 	trigger("DROP TRIGGER fail_cursor")

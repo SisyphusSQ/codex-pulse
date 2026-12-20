@@ -57,7 +57,7 @@ func PreviewRolloutPages(ctx context.Context, homePath, rollout, sessionID strin
 	if meta.isSpawned() {
 		return summary, errors.New("main-session preview requires a non-spawned source")
 	}
-	history, err := resolvePages(ctx, identity, sessionID, s, *meta.Base, root, ins, nil)
+	history, err := resolvePages(ctx, identity, sessionID, s, meta, root, ins, nil, &rolloutIndex{})
 	if err != nil {
 		return summary, err
 	}
@@ -67,7 +67,7 @@ func PreviewRolloutPages(ctx context.Context, homePath, rollout, sessionID strin
 	}
 	defer pages.close()
 	scanner := NewTokenScanner(TokenScannerOptions{})
-	scanner.pageFirst = pages.firstCounters
+	scanner.usePages(pages)
 	var state ScanState
 	for i, seg := range pages.segments {
 		var subtotal int64

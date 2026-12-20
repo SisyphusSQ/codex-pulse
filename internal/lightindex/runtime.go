@@ -131,6 +131,8 @@ type RuntimeConfig struct {
 type Runtime struct {
 	pathsMu           sync.RWMutex
 	parentPaths       map[string]string
+	pagePaths         rolloutIndex
+	forkRetry         map[string]forkRetry
 	parentCache       ParentCounterCache
 	repository        *storelight.Repository
 	deepRepository    *store.Repository
@@ -324,8 +326,8 @@ func (runtime *Runtime) metadataSnapshot(
 			parent = new(thread.ParentID)
 		}
 		snapshot.Sessions = append(snapshot.Sessions, storelight.LightSessionMetadata{
-			ParentSessionID: parent,
-			SessionID:       thread.SessionID, ThreadName: thread.Name, CWD: thread.CWD,
+			Origin: thread.Origin, ParentSessionID: parent,
+			SessionID: thread.SessionID, ThreadName: thread.Name, CWD: thread.CWD,
 			RolloutPath: thread.RolloutPath, CreatedAtMS: thread.CreatedAtMS,
 			UpdatedAtMS: thread.UpdatedAtMS, RecencyAtMS: thread.RecencyAtMS,
 		})
@@ -1149,8 +1151,7 @@ func scanSnapshotBatch(
 	options := TokenScannerOptions{SpawnedAtMS: metadata.SpawnedAtMS(), ParentCounters: evidence}
 	scanner := NewTokenScanner(options)
 	if pages, ok := reader.(*pageReader); ok {
-		scanner.pageFirst = pages.firstCounters
-		scanner.missingHistory = pageCoverageMissing(reader)
+		scanner.usePages(pages)
 	}
 	session := scanner.newSession(seed)
 	readResult, readErr := reader.ReadGrowingLimited(

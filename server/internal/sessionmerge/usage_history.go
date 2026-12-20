@@ -29,6 +29,13 @@ func ProtectUsage(previous, incoming reportingv1.SessionSnapshot, cutoff int64) 
 	if previous.Provider == "codex" && incoming.Provider == "codex" && previous.SessionID == incoming.SessionID && previous.ParentSessionKey != "" && incoming.ParentSessionKey == "" && incoming.CodexUsageVersion == 0 {
 		incoming.ParentSessionKey, incoming.SessionRole = previous.ParentSessionKey, previous.SessionRole
 	}
+	// Older helpers omit a known role, even on versioned Codex usage.
+	if previous.Provider == "codex" && incoming.Provider == "codex" && previous.SessionID == incoming.SessionID && previous.ParentSessionKey == "" && incoming.SessionRole == "" && !incoming.Deleted {
+		switch previous.SessionRole {
+		case "exec", "fork", "agent", "subagent":
+			incoming.SessionRole = previous.SessionRole
+		}
+	}
 	if len(previous.Contributions) == 0 {
 		return incoming
 	}

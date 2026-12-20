@@ -290,6 +290,8 @@ const AddInclusiveColumn = "ALTER TABLE light_token_timed ADD COLUMN " + Inclusi
 const PriorColumn = "prior_usage TEXT"
 const AddPriorColumn = "ALTER TABLE light_token_timed ADD COLUMN " + PriorColumn
 
+const originColumn = "origin TEXT NOT NULL DEFAULT '' CHECK (origin IN ('','exec','agent','subagent','supplement'))"
+const AddOriginColumn = "ALTER TABLE light_sessions ADD COLUMN " + originColumn
 const AddParentColumn = "ALTER TABLE light_sessions ADD COLUMN parent_session_id TEXT"
 
 func CurrentSchemaObjects() []storeschema.Object {
@@ -303,7 +305,7 @@ func CurrentSchemaObjects() []storeschema.Object {
 			object.Statement = appendMigratedColumns(object.Statement, "\n\t\t\tPRIMARY KEY", InclusiveColumn, PriorColumn)
 		}
 		if object.Name == "light_sessions" {
-			object.Statement = strings.Replace(object.Statement, "\n\t\t) STRICT", "\n\t\t, parent_session_id TEXT) STRICT", 1)
+			object.Statement = strings.Replace(object.Statement, "\n\t\t) STRICT", "\n\t\t, parent_session_id TEXT, "+originColumn+") STRICT", 1)
 		}
 		objects = append(objects, object)
 	}

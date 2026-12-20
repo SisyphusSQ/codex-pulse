@@ -23,9 +23,11 @@ func listSpawned(ctx context.Context, home string, result *ThreadList, indexes m
 	}
 	defer db.Close()
 	defer tx.Rollback()
-	if !platformfs.HasColumns(ctx, tx, "thread_spawn_edges", "child_thread_id", "parent_thread_id") ||
-		!platformfs.HasColumns(ctx, tx, "threads", "id", "rollout_path", "cwd", "created_at", "updated_at") {
+	if !platformfs.HasColumns(ctx, tx, "threads", "id", "rollout_path", "cwd", "created_at", "updated_at") {
 		return false, nil
+	}
+	if !platformfs.HasColumns(ctx, tx, "thread_spawn_edges", "child_thread_id", "parent_thread_id") {
+		return false, supplementThreads(ctx, tx, home, result, indexes)
 	}
 	born := "t.created_at * 1000"
 	if platformfs.HasColumns(ctx, tx, "threads", "created_at_ms") {
@@ -62,5 +64,8 @@ func listSpawned(ctx context.Context, home string, result *ThreadList, indexes m
 			result.Threads[index].CreatedAtMS = createdMS
 		}
 	}
-	return true, rows.Err()
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	return true, supplementThreads(ctx, tx, home, result, indexes)
 }

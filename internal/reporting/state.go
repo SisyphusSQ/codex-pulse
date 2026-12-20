@@ -245,13 +245,24 @@ func (s *State) Enqueue(ctx context.Context, partition, sweep string, value repo
 	})
 }
 func (s *State) next(ctx context.Context, partition string, priority ...int) (queued, error) {
-	return s.nextCompatible(ctx, partition, true, priority...)
+	return s.nextCompatible(ctx, partition, syncCapabilities{OpenCodeSummary: true, CodexRoles: true, CodexRolloutPages: true, CodexOwnership: true}, priority...)
 }
 
-func (s *State) nextCompatible(ctx context.Context, partition string, openCodeSupported bool, priority ...int) (out queued, err error) {
+func (s *State) nextCompatible(ctx context.Context, partition string, caps syncCapabilities, priority ...int) (out queued, err error) {
 	err = s.db.View(ctx, func(_ context.Context, db *gorm.DB) error {
 		query := db.Where("partition = ?", partition).Where("batch_id NOT IN (SELECT batch_id FROM reporting_batch_retries WHERE next_attempt_at_ms > ?)", time.Now().UnixMilli())
-		if !openCodeSupported {
+		// Filter before LIMIT so an incompatible batch never starves the
+		// compatible batches behind it. Outbox JSON is locally encoded and
+		// immutable. Escaped title text cannot contain these exact field names.
+		if !caps.CodexRoles {
+			query = query.Where(`instr(body,'"session_role":"exec"')=0 AND instr(body,'"session_role":"agent"')=0 AND instr(body,'"session_role":"fork"')=0`)
+		}
+		if !caps.CodexOwnership {
+			query = query.Where(`instr(body,'"codex_ownership":')=0`)
+		} else if !caps.CodexRolloutPages {
+			query = query.Where(`instr(body,'"basis":"matched_rollout_page"')=0`)
+		}
+		if !caps.OpenCodeSummary {
 			query = query.Where(`NOT EXISTS (
 				SELECT 1 FROM reporting_checkpoints c
 				WHERE c.partition = reporting_outbox.partition AND c.source_key = reporting_outbox.source_key AND c.provider = ?

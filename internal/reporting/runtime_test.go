@@ -62,10 +62,10 @@ func TestCompleteCodexSweepDoesNotDeleteUnlistedSessions(t *testing.T) {
 		t.Fatal(err)
 	}
 	runtime := &Runtime{state: state, source: &fakeSource{}}
-	if again, _, err := runtime.exportSessions(ctx, cfg, "codex", 3000, true); err != nil || !again {
+	if again, _, err := runtime.exportSessions(ctx, cfg, "codex", 3000, syncCapabilities{CodexSpawnUsage: true, CodexRoles: true}); err != nil || !again {
 		t.Fatalf("failed to export the visible page: again=%v err=%v", again, err)
 	}
-	if again, _, err := runtime.exportSessions(ctx, cfg, "codex", 3001, true); err != nil || again {
+	if again, _, err := runtime.exportSessions(ctx, cfg, "codex", 3001, syncCapabilities{CodexSpawnUsage: true, CodexRoles: true}); err != nil || again {
 		t.Fatalf("failed to complete a sweep: again=%v err=%v", again, err)
 	}
 	status, err := state.Status(ctx)
@@ -875,5 +875,62 @@ func TestInitialExportWaitsOnlyForIdleAutomaticSync(t *testing.T) {
 				t.Fatal("reporting did not resume")
 			}
 		})
+	}
+}
+
+func TestCodexRoleOutboxRetriesAfterCapabilityFailure(t *testing.T) {
+	ctx := t.Context()
+	state, _ := testState(t)
+	var phase, received, compatible atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method == http.MethodGet {
+			switch phase.Load() {
+			case 0:
+				w.WriteHeader(503)
+			case 1:
+				io.WriteString(w, `{"code":200,"data":{}}`)
+			default:
+				io.WriteString(w, `{"code":200,"data":{"codex_session_roles_v1":true}}`)
+			}
+			return
+		}
+		var batch reportingv1.Batch
+		if err := json.NewDecoder(req.Body).Decode(&batch); err != nil {
+			t.Error(err)
+			return
+		}
+		for _, s := range batch.Sessions {
+			if s.SessionRole == "exec" {
+				received.Add(1)
+			} else {
+				compatible.Add(1)
+			}
+		}
+		json.NewEncoder(w).Encode(map[string]any{"code": 200, "data": reportingv1.Receipt{Version: 1, BatchID: batch.ID, ReceivedAtMS: 3000}})
+	}))
+	defer srv.Close()
+	cfg := credentialSettings{ID: 1, Endpoint: srv.URL, ClientID: "collector", Credential: "synthetic", Enabled: true, AllowHTTP: true, IntervalSeconds: 60, State: "ready"}
+	if err := state.saveSettings(ctx, cfg); err != nil {
+		t.Fatal(err)
+	}
+	snap := testSnapshot()
+	snap.SessionID = "pending"
+	snap.SessionRole = "exec"
+	snap.Contributions = nil
+	if err := state.Enqueue(ctx, cfg.partition(), "prior", snap); err != nil {
+		t.Fatal(err)
+	}
+	rt := &Runtime{ctx: ctx, state: state, source: &paidCreditProbeSource{}}
+	for i, want := range []error{ErrTransport, nil, nil} {
+		phase.Store(int32(i))
+		rt.capsCheckedAt = time.Time{}
+		_, err := rt.cycle(ctx, cfg)
+		st, readErr := state.Status(ctx)
+		if compatible.Load() != 1 {
+			t.Errorf("phase=%d compatible batches sent=%d", i, compatible.Load())
+		}
+		if readErr != nil || !errors.Is(err, want) || st.State == "protocol_rejected" || i == 0 && st.State != "offline" || i == 1 && st.State != "partial" || i < 2 && (received.Load() != 0 || st.PendingBatches == 0) || i == 2 && received.Load() != 1 {
+			t.Fatalf("phase=%d state=%s sent=%d pending=%d err=%v", i, st.State, received.Load(), st.PendingBatches, err)
+		}
 	}
 }

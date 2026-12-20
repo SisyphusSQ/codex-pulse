@@ -340,6 +340,9 @@ func TestMainSessionPageCorrectionRestoresHourAndSurvivesReplay(t *testing.T) {
 			centerfixture.SendSnapshot(t, svc, clients[0], old)
 			fixed := old
 			fixed.Revision++
+			if age > 7*24*time.Hour {
+				fixed.SessionRole = "fork"
+			}
 			corrected := first
 			corrected.CodexOwnership = &reportingv1.CodexOwnership{Basis: reportingv1.RolloutPageBasis, Input: f.InputTokens, Cached: f.CachedTokens, Output: f.OutputTokens, Reasoning: *f.ReasoningTokens, Inclusive: true}
 			corrected.InputTokens, corrected.CachedTokens = new(int64(278902)), new(int64(278528))
@@ -364,6 +367,12 @@ func TestMainSessionPageCorrectionRestoresHourAndSurvivesReplay(t *testing.T) {
 			accounts.ID = uuid.New().String()
 			if _, err := svc.Accept(t.Context(), clients[1], accounts); err != nil {
 				t.Fatal(err)
+			}
+			if fixed.SessionRole != "" {
+				var count int64
+				if err := db.Model(&reporting_do.SessionCapsule{}).Where("session_role=?", fixed.SessionRole).Count(&count).Error; err != nil || count != 2 {
+					t.Fatalf("source and canonical fork badges: %d %v", count, err)
+				}
 			}
 			var account reporting_do.AccountTokenFact
 			var audit reporting_do.CodexUsageCorrection

@@ -67,6 +67,9 @@ describe('AGY provider, source, quota pool and role formatting', () => {
   });
 
   it('maps lightweight session role tags only for non-main roles', () => {
+    expect(sessionRoleTag('exec')?.label).toBe('Exec');
+    expect(sessionRoleTag('fork')?.label).toBe('Fork');
+    expect(sessionRoleTag('agent')?.label).toBe('Agent 创建');
     expect(sessionRoleTag('subagent')).toEqual({ label: '子代理', color: 'geekblue' });
     expect(sessionRoleTag('swarm_worker')).toEqual({ label: 'Swarm 成员', color: 'purple' });
     expect(sessionRoleTag('side_question')).toEqual({ label: '侧边提问', color: 'cyan' });

@@ -231,7 +231,8 @@ func DecideSnapshot(sources []reporting_dto.SourceSnapshot, previous *reporting_
 			continue
 		}
 		if more && less && enrichable(current, incoming) && !correctionFence {
-			if incoming.Complete && incoming.CodexUsageVersion > current.CodexUsageVersion || pricingEvidence(incoming) > pricingEvidence(current) || (!hasPrevious && incoming.Complete && !current.Complete) {
+			roleEvidence := incoming.Provider == "codex" && incoming.Complete && incoming.SessionRole != "" && current.SessionRole == "" && incoming.CodexUsageVersion >= current.CodexUsageVersion && pricingEvidence(incoming) >= pricingEvidence(current)
+			if roleEvidence || incoming.Complete && incoming.CodexUsageVersion > current.CodexUsageVersion || pricingEvidence(incoming) > pricingEvidence(current) || (!hasPrevious && incoming.Complete && !current.Complete) {
 				selected = c
 			}
 		}

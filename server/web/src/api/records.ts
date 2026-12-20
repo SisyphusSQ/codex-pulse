@@ -17,7 +17,7 @@ export interface SessionTreeUsage {
 }
 export interface SessionDetail { tree_usage?:SessionTreeUsage; throughput_turns?:ThroughputTurns;session:SessionRecord;range:ReportingRange;trend:Day[];tools:Slice[];skills:Slice[];coverage:Coverage }
 export interface ProjectDetail { project:ProjectRecord;sessions:Records<SessionRecord>;trend:Day[];models:Slice[] }
-export interface ListFilter extends StatsFilter { search:string;model:string;sort:string;direction:string;page:number;limit:number }
+export interface ListFilter extends StatsFilter { codex_role?:string; search:string;model:string;sort:string;direction:string;page:number;limit:number }
 const params=(filter:ListFilter)=>({...statsParams(filter),page:String(filter.page),limit:String(filter.limit)});
 function records<T>(value:Records<T>):Records<T> { if(!value?.page||!Array.isArray(value.items)||!value.totals||!value.coverage) throw new ApiError(502);return value; }
 export async function getSessions(filter:ListFilter,signal?:AbortSignal){return records(await api.get<Records<SessionRecord>>('/api/v1/sessions',params(filter),signal));}

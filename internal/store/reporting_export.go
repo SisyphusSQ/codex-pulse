@@ -126,6 +126,7 @@ func (r *Repository) exportReportingCodexTokens(db *gorm.DB, source ReportingSou
 	page.Authority = state.TokenScanState == "complete"
 	var sessions []struct {
 		Revision                 int64
+		Origin                   string
 		ParentSessionID          *string
 		SessionID                string
 		ThreadName               *string
@@ -165,9 +166,9 @@ func (r *Repository) exportReportingCodexTokens(db *gorm.DB, source ReportingSou
 	for _, row := range sessions {
 		s := reportingv1.SessionSnapshot{Provider: "codex", HomeID: source.HomeID, SessionID: row.SessionID, CreatedAtMS: &row.CreatedAtMS, CollectedAtMS: state.UpdatedAtMS, Complete: row.ScanState == "complete", Contributions: []reportingv1.Contribution{}}
 		if includeSessionDetails {
+			s.SessionRole = codexRole(row.Origin, row.ParentSessionID, "")
 			if row.ParentSessionID != nil {
 				s.ParentSessionKey = reportingv1.Key("codex", *row.ParentSessionID)
-				s.SessionRole = "subagent"
 			}
 			s.SessionKind, s.SourceKind, s.LastActiveAtMS = "session", "light_index", row.RecencyAtMS
 			s.ProjectID, s.ProjectName = reportingv1.Key("project", row.CWD), filepath.Base(row.CWD)
@@ -201,6 +202,9 @@ func (r *Repository) exportReportingCodexTokens(db *gorm.DB, source ReportingSou
 				}
 
 				s.CodexUsageVersion = 1
+			}
+			if includeSessionDetails {
+				s.SessionRole = codexRole(row.Origin, row.ParentSessionID, scan.SourceFileID)
 			}
 			s.Complete = s.Complete && scan.Complete
 			s.CacheUsage.Reason = ""

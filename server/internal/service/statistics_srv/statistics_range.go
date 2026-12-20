@@ -81,6 +81,10 @@ func ParseStatisticsQuery(values url.Values, now time.Time) (q statistics_dto.St
 	if q.ProjectID != "" && !statisticsKey(q.ProjectID) {
 		return q, utils.ErrBadParamInput
 	}
+	q.CodexRole = values.Get("codex_role")
+	if q.CodexRole != "" && (q.Provider != "codex" || !slices.Contains([]string{"exec", "agent", "fork", "subagent", "main"}, q.CodexRole)) {
+		return q, utils.ErrBadParamInput
+	}
 	q.Search = values.Get("search")
 	if !utf8.ValidString(q.Search) || utf8.RuneCountInString(q.Search) > 256 || strings.ContainsRune(q.Search, 0) {
 		return q, utils.ErrBadParamInput

@@ -95,6 +95,9 @@ export function quotaWindowShortLabel(windowKind: string, windowMinutes: number 
 }
 
 const sessionRoleMeta: Record<string, { label: string; color: string }> = {
+  exec: { label: 'Exec', color: 'blue' },
+  fork: { label: 'Fork', color: 'purple' },
+  agent: { label: 'Agent 创建', color: 'cyan' },
   subagent: { label: '子代理', color: 'geekblue' },
   swarm_worker: { label: 'Swarm 成员', color: 'purple' },
   side_question: { label: '侧边提问', color: 'cyan' },

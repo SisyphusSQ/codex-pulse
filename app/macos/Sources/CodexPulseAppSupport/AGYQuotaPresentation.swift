@@ -276,6 +276,7 @@ public enum AGYQuotaPoolResolver {
 
 public enum SessionRolePresentation: String, Equatable, Sendable {
     case subagent
+    case exec, fork, agent
     case swarmWorker = "swarm_worker"
     case sideQuestion = "side_question"
 
@@ -290,6 +291,9 @@ public enum SessionRolePresentation: String, Equatable, Sendable {
         localization: AppLocalization = AppLocalizationRegistry.shared.current
     ) -> String {
         switch self {
+        case .exec: "Exec"
+        case .fork: "Fork"
+        case .agent: "Agent"
         case .subagent: localization.textValue("子代理")
         case .swarmWorker: "Swarm"
         case .sideQuestion: localization.textValue("旁白提问")

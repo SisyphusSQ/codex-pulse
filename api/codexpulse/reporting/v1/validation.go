@@ -75,7 +75,7 @@ func (b Batch) validate(factBudget int) error {
 	}
 	seen := make(map[string]bool)
 	for _, snapshot := range b.Sessions {
-		if !provider(snapshot.Provider) || !AllowedSourceKind(snapshot.Provider, snapshot.SourceKind) || !slices.Contains([]string{"", "session", "unassigned_usage"}, snapshot.SessionKind) || !slices.Contains([]string{"", "main", "subagent", "swarm_worker", "side_question", "unknown"}, snapshot.SessionRole) || !identifier(snapshot.HomeID, 128) || !identifier(snapshot.SessionID, 255) || snapshot.Revision <= 0 || !timestamp(snapshot.CollectedAtMS) || !timestamp(snapshot.HistoryStartAtMS) || !text(snapshot.Title, 512) || !identifier(snapshot.ProjectID, 255) || !text(snapshot.ProjectName, 255) || !optionalTimestamp(snapshot.CreatedAtMS) || !optionalTimestamp(snapshot.LastActiveAtMS) || len(snapshot.Contributions)+len(snapshot.Invocations) > factBudget {
+		if !provider(snapshot.Provider) || !AllowedSourceKind(snapshot.Provider, snapshot.SourceKind) || !slices.Contains([]string{"", "session", "unassigned_usage"}, snapshot.SessionKind) || !validReportingRole(snapshot.Provider, snapshot.SessionRole) || !identifier(snapshot.HomeID, 128) || !identifier(snapshot.SessionID, 255) || snapshot.Revision <= 0 || !timestamp(snapshot.CollectedAtMS) || !timestamp(snapshot.HistoryStartAtMS) || !text(snapshot.Title, 512) || !identifier(snapshot.ProjectID, 255) || !text(snapshot.ProjectName, 255) || !optionalTimestamp(snapshot.CreatedAtMS) || !optionalTimestamp(snapshot.LastActiveAtMS) || len(snapshot.Contributions)+len(snapshot.Invocations) > factBudget {
 			return ErrInvalid
 		}
 		if snapshot.Provider == OpenCodeProvider &&
@@ -343,4 +343,15 @@ func OpenCodeModelContainsPath(value string) bool {
 		}
 	}
 	return false
+}
+
+func validReportingRole(provider, role string) bool {
+	switch role {
+	case "exec", "agent", "fork":
+		return provider == "codex"
+	case "", "main", "subagent", "swarm_worker", "side_question", "unknown":
+		return true
+	default:
+		return false
+	}
 }

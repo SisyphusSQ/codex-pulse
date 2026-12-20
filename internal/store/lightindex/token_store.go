@@ -18,6 +18,7 @@ var ErrLightTokenConflict = errors.New("light token generation conflict")
 
 // Source IDs of logical page streams are distinct from physical file IDs.
 const PageSourcePrefix = "pages:"
+const ForkSourcePrefix = PageSourcePrefix + "fork:"
 const PageGapSourcePrefix = PageSourcePrefix + "gap:"
 
 type LightRolloutIdentity struct {

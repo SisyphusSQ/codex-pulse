@@ -143,12 +143,14 @@ func (scanner *TokenScanner) collectParent(line []byte, start int64) {
 	}
 }
 func (runtime *Runtime) indexParentPaths(scans []storelight.LightSessionScanSnapshot) {
+	runtime.pagePaths = rolloutIndex{}
 	paths := make(map[string]string, len(scans))
 	for _, s := range scans {
 		if p := s.Session.RolloutPath; p != nil {
 			paths[s.Session.SessionID] = *p
 		}
 	}
+	maps.DeleteFunc(runtime.forkRetry, func(id string, miss forkRetry) bool { return paths[id] != miss.path })
 	maps.DeleteFunc(runtime.singleFiles, func(id, _ string) bool { return paths[id] == "" })
 	maps.DeleteFunc(runtime.pageHistory, func(id string, h *pageHistory) bool { return paths[id] != h.head })
 	maps.DeleteFunc(runtime.compressedScans, func(id string, h compressedScanIdentity) bool { return paths[id] != h.path })

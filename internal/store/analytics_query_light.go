@@ -13,20 +13,22 @@ import (
 )
 
 type lightSessionAnalyticsProjection struct {
-	Revision          int64
-	ScanComplete      bool
-	DurableOffset     int64   `gorm:"column:durable_offset"`
-	Fingerprint       string  `gorm:"column:fingerprint_sha256"`
-	SessionID         string  `gorm:"column:session_id"`
-	ThreadName        *string `gorm:"column:thread_name"`
-	CWD               string  `gorm:"column:cwd"`
-	LastActivityAtMS  int64   `gorm:"column:last_activity_at_ms"`
-	Generation        *int64  `gorm:"column:generation"`
-	InputTokens       *int64  `gorm:"column:input_tokens"`
-	CachedInputTokens *int64  `gorm:"column:cached_input_tokens"`
-	OutputTokens      *int64  `gorm:"column:output_tokens"`
-	ReasoningTokens   *int64  `gorm:"column:reasoning_tokens"`
-	TotalTokens       *int64  `gorm:"column:total_tokens"`
+	Origin, SourceFileID string
+	ParentSessionID      *string
+	Revision             int64
+	ScanComplete         bool
+	DurableOffset        int64   `gorm:"column:durable_offset"`
+	Fingerprint          string  `gorm:"column:fingerprint_sha256"`
+	SessionID            string  `gorm:"column:session_id"`
+	ThreadName           *string `gorm:"column:thread_name"`
+	CWD                  string  `gorm:"column:cwd"`
+	LastActivityAtMS     int64   `gorm:"column:last_activity_at_ms"`
+	Generation           *int64  `gorm:"column:generation"`
+	InputTokens          *int64  `gorm:"column:input_tokens"`
+	CachedInputTokens    *int64  `gorm:"column:cached_input_tokens"`
+	OutputTokens         *int64  `gorm:"column:output_tokens"`
+	ReasoningTokens      *int64  `gorm:"column:reasoning_tokens"`
+	TotalTokens          *int64  `gorm:"column:total_tokens"`
 }
 
 type lightSessionPricingGroupKey struct {
@@ -79,7 +81,7 @@ func (repository *Repository) listLightSessionAnalytics(
 		query = database.Table("light_sessions AS session").
 			Joins("JOIN (?) AS scan ON scan.session_id = session.session_id", exactScan).
 			Joins("JOIN light_token_scans AS head ON head.session_id = session.session_id AND head.generation = scan.generation").
-			Select(`COALESCE((SELECT revision FROM codex_export_changes WHERE session_id=session.session_id),0) AS revision,session.session_id, session.thread_name, session.cwd,
+			Select(`COALESCE((SELECT revision FROM codex_export_changes WHERE session_id=session.session_id),0) AS revision,session.session_id, session.thread_name, session.cwd,session.origin,session.parent_session_id,head.source_file_id,
 				head.durable_offset, head.fingerprint_sha256, scan.last_activity_at_ms, scan.generation, scan.input_tokens,
 				scan.cached_input_tokens, scan.output_tokens, scan.reasoning_tokens,
 				scan.total_tokens`)
@@ -88,7 +90,7 @@ func (repository *Repository) listLightSessionAnalytics(
 			Joins(`LEFT JOIN light_token_scans AS scan
 				ON scan.session_id = session.session_id
 				AND scan.generation = session.active_token_generation`).
-			Select(`COALESCE((SELECT revision FROM codex_export_changes WHERE session_id=session.session_id),0) AS revision,session.session_id, session.thread_name, session.cwd,
+			Select(`COALESCE((SELECT revision FROM codex_export_changes WHERE session_id=session.session_id),0) AS revision,session.session_id, session.thread_name, session.cwd,session.origin,session.parent_session_id,scan.source_file_id,
 				scan.durable_offset, scan.fingerprint_sha256, COALESCE(session.recency_at_ms, session.updated_at_ms) AS last_activity_at_ms,
 				scan.generation, scan.input_tokens, scan.cached_input_tokens,
 				scan.output_tokens, scan.reasoning_tokens,
@@ -179,7 +181,7 @@ func lightSessionAnalytics(
 		Joins(`LEFT JOIN light_token_scans AS scan
 			ON scan.session_id = session.session_id
 			AND scan.generation = session.active_token_generation`).
-		Select(`(session.scan_state = 'complete' AND scan.complete = 1) AS scan_complete, session.session_id, session.thread_name, session.cwd,
+		Select(`(session.scan_state = 'complete' AND scan.complete = 1) AS scan_complete, session.session_id, session.thread_name, session.cwd,session.origin,session.parent_session_id,scan.source_file_id,
 			COALESCE(session.recency_at_ms, session.updated_at_ms) AS last_activity_at_ms,
 			scan.generation, scan.input_tokens, scan.cached_input_tokens,
 			scan.output_tokens, scan.reasoning_tokens,
@@ -353,7 +355,7 @@ func lightSessionRecord(
 	lastActivity := projection.LastActivityAtMS
 	project := lightProjectDecision(projectResolver, projection.CWD)
 	record := SessionAnalyticsRecord{
-		SessionID: projection.SessionID, DisplayTitle: title.DisplayTitle,
+		CodexRole: codexRole(projection.Origin, projection.ParentSessionID, projection.SourceFileID), SessionID: projection.SessionID, DisplayTitle: title.DisplayTitle,
 		TitleConfidence: title.Confidence, TitleSource: title.Source, TitleReason: title.Reason,
 		Project: ProjectAttribution{
 			ProjectID: cloneStringIfPresent(project.ProjectID), DisplayName: cloneStringIfPresent(project.DisplayName),
