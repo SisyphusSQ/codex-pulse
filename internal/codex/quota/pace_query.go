@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 
 	"github.com/SisyphusSQ/codex-pulse/internal/runtimeclock"
@@ -191,8 +192,9 @@ func (service *CurrentQueryService) Pace(
 		EvaluatedAtMS: evaluatedAtMS, Binding: publishedBinding(snapshot.Binding),
 		Windows: make([]PaceWindow, 0, len(windows)),
 	}
+	prepared := service.history.forSnapshot(snapshot)
 	for _, facts := range windows {
-		window, buildErr := buildPaceWindow(facts, expectedScope, evaluatedAtMS)
+		window, buildErr := buildPreparedPaceWindow(facts, expectedScope, evaluatedAtMS, prepared)
 		if buildErr != nil {
 			return PaceResponse{}, buildErr
 		}
@@ -201,10 +203,14 @@ func (service *CurrentQueryService) Pace(
 	return response, nil
 }
 
-func buildPaceWindow(
+func buildPaceWindow(facts store.QuotaCurrentWindowSnapshot, scope string, at int64) (PaceWindow, error) {
+	return buildPreparedPaceWindow(facts, scope, at, nil)
+}
+
+func buildPreparedPaceWindow(
 	facts store.QuotaCurrentWindowSnapshot,
 	expectedScope string,
-	evaluatedAtMS int64,
+	evaluatedAtMS int64, prepared preparedWindows,
 ) (PaceWindow, error) {
 	current := facts.Current
 	window := PaceWindow{WindowKind: current.WindowKind, LimitID: current.LimitID}
@@ -251,26 +257,26 @@ func buildPaceWindow(
 	window.RemainingPercent = &remainingPercent
 	window.ElapsedPercent = &elapsedPercent
 	window.PaceDeltaPP = &paceDeltaPP
-	observations := paceObservationsAllowedByArbitration(facts.Observations, facts.Evidence)
-	associated := paceObservationsAllowedByArbitration(
-		facts.AssociatedHistoryObservations, facts.AssociatedHistoryEvidence,
-	)
-	historyObservations := append(append([]store.QuotaObservation(nil), observations...), associated...)
-	associatedScope := ""
-	if facts.AssociatedHistoryScope != nil {
-		associatedScope = *facts.AssociatedHistoryScope
+	get := prepared[windowKey{current.WindowKind, current.LimitID}].pace
+	if get == nil {
+		get = func() paceHistory { return preparePace(facts) }
 	}
-	window.CurrentPoints = currentPacePointsWithHistory(current, historyObservations, associatedScope)
-	window.PreviousCycle, window.HistoricalCycles = historicalPaceCyclesWithHistory(
-		current, historyObservations, associatedScope,
-	)
+	history := get()
+	window.CurrentPoints = extendCurrentPoints(current, history.current)
+	if history.previous != nil {
+		window.PreviousCycle = new(cloneCycle(*history.previous))
+	}
+	window.HistoricalCycles = slices.Clone(history.cycles)
+	for i, cycle := range window.HistoricalCycles {
+		window.HistoricalCycles[i] = cloneCycle(cycle)
+	}
 	window.HistoryCycleCount = int64(len(window.HistoricalCycles))
 	if window.PreviousCycle != nil {
 		window.PreviousRemainingAtElapsed = remainingAtElapsed(
 			window.PreviousCycle.Points, elapsedPercent,
 		)
 	}
-	window.HistoryBand = historyPaceBand(window.HistoricalCycles)
+	window.HistoryBand = slices.Clone(history.band)
 	historyRemaining := make([]float64, 0, len(window.HistoricalCycles))
 	for _, cycle := range window.HistoricalCycles {
 		if remaining := remainingAtElapsed(cycle.Points, elapsedPercent); remaining != nil {
@@ -278,8 +284,8 @@ func buildPaceWindow(
 		}
 	}
 	window.HistoryMedianRemainingAtElapsed = medianFloat64(historyRemaining)
-	window.Forecast = forecastPaceWindow(
-		current, observations, windowStartAtMS, durationMS, evaluatedAtMS,
+	window.Forecast = forecastFromEvidence(
+		current, history.evidence, windowStartAtMS, durationMS, evaluatedAtMS,
 	)
 	return window, nil
 }
@@ -331,6 +337,15 @@ func currentPacePointsWithHistory(
 	observations []store.QuotaObservation,
 	associatedHistoryScope string,
 ) []PacePoint {
+	var points []PacePoint
+	if current.ResetsAtMS != nil && current.SelectedSource != nil {
+		if cycle, valid := buildPaceCycle(current, observations, *current.ResetsAtMS, *current.SelectedSource, associatedHistoryScope); valid {
+			points = cycle.Points
+		}
+	}
+	return extendCurrentPoints(current, points)
+}
+func extendCurrentPoints(current store.QuotaCurrent, base []PacePoint) []PacePoint {
 	if current.SelectedSource == nil || current.EffectiveUsedPercent == nil ||
 		current.WindowMinutes == nil || current.ResetsAtMS == nil ||
 		*current.WindowMinutes <= 0 ||
@@ -345,13 +360,8 @@ func currentPacePointsWithHistory(
 	if current.EvaluatedAtMS < windowStartAtMS || current.EvaluatedAtMS >= *current.ResetsAtMS {
 		return []PacePoint{}
 	}
-	cycle, valid := buildPaceCycle(
-		current, observations, *current.ResetsAtMS, *current.SelectedSource, associatedHistoryScope,
-	)
-	points := make([]PacePoint, 0, len(cycle.Points)+1)
-	if valid {
-		points = append(points, cycle.Points...)
-	}
+	points := make([]PacePoint, len(base), len(base)+1)
+	copy(points, base)
 	currentPoint := PacePoint{
 		ObservedAtMS:     current.EvaluatedAtMS,
 		ElapsedPercent:   float64(current.EvaluatedAtMS-windowStartAtMS) / float64(durationMS) * 100,
@@ -723,6 +733,14 @@ func forecastPaceWindow(
 	durationMS int64,
 	evaluatedAtMS int64,
 ) PaceForecast {
+	var evidence []paceEvidencePoint
+	if current.SelectedSource != nil && current.ResetsAtMS != nil {
+		evidence = paceEvidence(current, observations, windowStartAtMS, evaluatedAtMS)
+	}
+	return forecastFromEvidence(current, evidence, windowStartAtMS, durationMS, evaluatedAtMS)
+}
+
+func forecastFromEvidence(current store.QuotaCurrent, evidence []paceEvidencePoint, windowStartAtMS, durationMS, evaluatedAtMS int64) PaceForecast {
 	forecast := PaceForecast{State: PaceForecastUnavailable, Method: PaceForecastMethodNone}
 	if current.FreshnessState != store.QuotaCurrentFresh {
 		reason := PaceUnknownEvidenceStale
@@ -759,12 +777,9 @@ func forecastPaceWindow(
 	if cutoffMS < windowStartAtMS {
 		cutoffMS = windowStartAtMS
 	}
-	points, valid := recentPaceEvidence(current, observations, cutoffMS, evaluatedAtMS)
-	if !valid {
-		reason := PaceUnknownEvidenceInvalid
-		forecast.UnknownReason = &reason
-		return forecast
-	}
+	start := sort.Search(len(evidence), func(i int) bool { return evidence[i].atMS >= cutoffMS })
+	end := sort.Search(len(evidence), func(i int) bool { return evidence[i].atMS > evaluatedAtMS })
+	points := evidence[min(start, end):end]
 	if len(points) < 3 {
 		reason := PaceUnknownEvidenceSparse
 		forecast.UnknownReason = &reason
@@ -832,12 +847,12 @@ func forecastPaceWindow(
 	return forecast
 }
 
-func recentPaceEvidence(
+func paceEvidence(
 	current store.QuotaCurrent,
 	observations []store.QuotaObservation,
 	cutoffMS int64,
 	evaluatedAtMS int64,
-) ([]paceEvidencePoint, bool) {
+) []paceEvidencePoint {
 	pointsByTime := make(map[int64]float64)
 	for _, observation := range observations {
 		if !paceObservationMatchesWindow(current, observation) ||
@@ -867,7 +882,7 @@ func recentPaceEvidence(
 		points = append(points, paceEvidencePoint{atMS: atMS, usedPercent: usedPercent})
 	}
 	sort.Slice(points, func(left, right int) bool { return points[left].atMS < points[right].atMS })
-	return points, true
+	return points
 }
 
 func theilSenSlope(points []paceEvidencePoint) (float64, bool) {

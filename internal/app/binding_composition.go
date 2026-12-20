@@ -32,6 +32,7 @@ import (
 )
 
 type coreComposition struct {
+	repository       *store.Repository
 	service          *core.Service
 	apiSubscriptions *apisubscriptions.Service
 	providerRefresh  *providerrefresh.Orchestrator
@@ -306,7 +307,8 @@ func composeCoreGraph(
 		agyAccountReader = agyService.ReadAccountSnapshot
 	}
 	return &coreComposition{
-		service: service, apiSubscriptions: apiSubscriptions,
+		repository: repository,
+		service:    service, apiSubscriptions: apiSubscriptions,
 		providerRefresh: orchestrator, runtimeInfo: runtimeService,
 		invalidation: invalidation, agyAccountReader: agyAccountReader, agyQuota: agyQuota,
 	}, nil

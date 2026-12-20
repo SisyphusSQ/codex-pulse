@@ -7,8 +7,11 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
+	"slices"
 	"sort"
 	"strconv"
+	"sync"
 
 	"gorm.io/gorm"
 
@@ -72,9 +75,44 @@ func (r *Repository) ReportingQuotaPage(ctx context.Context, provider, after str
 	return r.reportingQuotaPage(ctx, provider, after, start, false)
 }
 
+type reportingQuotaCache struct {
+	mu         sync.Mutex
+	byProvider map[string][2]*currentQuotaPage
+	paid       *currentQuotaPage
+}
+type currentQuotaPage struct {
+	start, through, revision int64
+	page                     ReportingQuotaPage
+}
+
 // ReportingCurrentQuotaPage 独立提取每个 scope/limit/window 的最新观测，避免历史游标阻塞。
 func (r *Repository) ReportingCurrentQuotaPage(ctx context.Context, provider string, start int64) (ReportingQuotaPage, error) {
-	return r.reportingQuotaPage(ctx, provider, "", start, true)
+	page, err := r.reportingQuotaPage(ctx, provider, "", start, true)
+	if err != nil {
+		return ReportingQuotaPage{}, err
+	}
+	// 最新页会跨轮次共享。只分离这张有界页，历史分页仍由调用方独占。
+	page.LinkedScope = clonePtr(page.LinkedScope)
+	page.Batch.Quotas = slices.Clone(page.Batch.Quotas)
+	for i := range page.Batch.Quotas {
+		q := &page.Batch.Quotas[i]
+		q.WindowStartAtMS = clonePtr(q.WindowStartAtMS)
+		q.WindowMinutes = clonePtr(q.WindowMinutes)
+		q.ResetsAtMS = clonePtr(q.ResetsAtMS)
+		q.UsedPercent = clonePtr(q.UsedPercent)
+	}
+	page.Batch.Credits = slices.Clone(page.Batch.Credits)
+	for i := range page.Batch.Credits {
+		c := &page.Batch.Credits[i]
+		c.Inventory = clonePtr(c.Inventory)
+		c.NextExpiresAtMS = clonePtr(c.NextExpiresAtMS)
+		c.ExpirySchedule = slices.Clone(c.ExpirySchedule)
+		for j := range c.ExpirySchedule {
+			point := &c.ExpirySchedule[j]
+			point.ExpiresAtMS = clonePtr(point.ExpiresAtMS)
+		}
+	}
+	return page, nil
 }
 func (r *Repository) reportingQuotaPage(ctx context.Context, provider, after string, start int64, current bool) (page ReportingQuotaPage, err error) {
 	cursor, err := quotaReportingCursor(after)
@@ -82,191 +120,237 @@ func (r *Repository) reportingQuotaPage(ctx context.Context, provider, after str
 		return page, err
 	}
 	err = r.database.ViewSnapshot(ctx, func(ctx context.Context, db *gorm.DB) error {
-		switch provider {
-		case "codex":
-			association, found, err := loadLegacyQuotaHistoryAssociation(ctx, db)
+		if current && provider != "dsh" {
+			extra := ""
+			if provider == "codex" {
+				extra = "credits"
+			}
+			version, err := quotaRevision(db, provider, extra)
 			if err != nil {
 				return err
 			}
-			if found {
-				page.LinkedScope = new(association.AccountScope)
-			}
-			if cursor.Stage == "quota" {
-				var rows []quotaObservationModel
-				query := db.Where("last_observed_at_ms >= ?", start)
-				if current {
-					query = query.Where("observation_id IN (SELECT observation_id FROM (SELECT observation_id, ROW_NUMBER() OVER (PARTITION BY account_scope, limit_id, window_kind, validity, source ORDER BY last_observed_at_ms DESC, observation_id DESC) AS rank FROM quota_observations WHERE last_observed_at_ms >= ?) WHERE rank = 1)", start)
-				}
-				if after != "" {
-					query = query.Where("last_observed_at_ms > ? OR (last_observed_at_ms = ? AND observation_id > ?)", cursor.At, cursor.At, cursor.Key)
-				}
-				if err := query.Order("last_observed_at_ms,observation_id").Limit(100).Find(&rows).Error; err != nil {
-					return err
-				}
-				for _, row := range rows {
-					observation, err := quotaObservationFromModel(row)
-					if err != nil {
-						return err
-					}
-					for _, at := range quotaEndpoints(observation.FirstObservedAtMS, observation.LastObservedAtMS, start) {
-						origin := "pending_association"
-						if observation.AccountScope == QuotaAccountScopeDefault {
-							origin = "legacy_unassigned"
-						}
-						source := string(observation.Source)
-						if observation.Source == QuotaSourceWham {
-							source = "legacy_wham"
-						}
-						limit := valueOrUnknown(observation.LimitID)
-						page.Batch.Quotas = append(page.Batch.Quotas, reportingv1.QuotaObservation{Provider: "codex", ID: reportingv1.Key("quota", observation.ObservationID, strconv.FormatInt(at, 10)), LocalScope: observation.AccountScope, LimitID: limit, WindowKind: string(observation.WindowKind), WindowMinutes: new(observation.WindowMinutes), ResetsAtMS: new(observation.ResetsAtMS), ObservedAtMS: at, UsedPercent: new(observation.UsedPercent), Validity: string(observation.Validity), Source: source, HistoryOrigin: origin})
-					}
-					cursor = reportingQuotaCursor{Stage: "quota", At: row.LastObservedAtMS, Key: row.ObservationID}
-				}
-				if len(rows) > 0 && !current {
-					page.Next = encodeQuotaCursor(cursor)
+			cache := &r.reportingQuota
+			cache.mu.Lock()
+			defer cache.mu.Unlock()
+			// 普通上报和账号窗口分页使用不同起点。后者的起点随时钟移动，
+			// 在越过最早的入选端点前，所有分组的第一名都仍在范围内。
+			recent := cache.byProvider[provider]
+			for _, prev := range recent {
+				if prev != nil && prev.revision == version && prev.start <= start && start <= prev.through {
+					page = prev.page
 					return nil
 				}
-				cursor = reportingQuotaCursor{Stage: "credits"}
 			}
-			var rows []resetCreditsSnapshotModel
-			query := db.Where("observed_at_ms >= ?", start)
+			// 只缓存数据库原始页。账号映射、组装和入队仍按当前分区执行，
+			// 即使上次入队失败或全量重置了摘要，也会重试同一批事实。
+			if err := loadReportingQuotaPage(ctx, db, provider, after, start, current, cursor, &page); err != nil {
+				return err
+			}
+			if cache.byProvider == nil {
+				cache.byProvider = make(map[string][2]*currentQuotaPage)
+			}
+			if recent[0] == nil || recent[0].revision <= version {
+				through := int64(math.MaxInt64)
+				for _, item := range page.Batch.Quotas {
+					through = min(through, item.ObservedAtMS)
+				}
+				for _, item := range page.Batch.Credits {
+					through = min(through, item.ObservedAtMS)
+				}
+				cache.byProvider[provider] = [2]*currentQuotaPage{{start, through, version, page}, recent[0]}
+			}
+			return nil
+		}
+		return loadReportingQuotaPage(ctx, db, provider, after, start, current, cursor, &page)
+	})
+	return
+}
+
+func loadReportingQuotaPage(ctx context.Context, db *gorm.DB, provider, after string, start int64, current bool, cursor reportingQuotaCursor, page *ReportingQuotaPage) error {
+	switch provider {
+	case "codex":
+		association, found, err := loadLegacyQuotaHistoryAssociation(ctx, db)
+		if err != nil {
+			return err
+		}
+		if found {
+			page.LinkedScope = new(association.AccountScope)
+		}
+		if cursor.Stage == "quota" {
+			var rows []quotaObservationModel
+			query := db.Where("last_observed_at_ms >= ?", start)
 			if current {
-				query = query.Where("snapshot_id IN (SELECT snapshot_id FROM (SELECT snapshot_id, ROW_NUMBER() OVER (PARTITION BY account_scope ORDER BY observed_at_ms DESC, snapshot_id DESC) AS rank FROM reset_credit_snapshots WHERE observed_at_ms >= ?) WHERE rank=1)", start)
+				query = query.Where("observation_id IN (SELECT observation_id FROM (SELECT observation_id, ROW_NUMBER() OVER (PARTITION BY account_scope, limit_id, window_kind, validity, source ORDER BY last_observed_at_ms DESC, observation_id DESC) AS rank FROM quota_observations WHERE last_observed_at_ms >= ?) WHERE rank = 1)", start)
 			}
-			if cursor.Key != "" {
-				query = query.Where("observed_at_ms > ? OR (observed_at_ms = ? AND snapshot_id > ?)", cursor.At, cursor.At, cursor.Key)
+			if after != "" {
+				query = query.Where("(last_observed_at_ms, observation_id) > (?, ?)", cursor.At, cursor.Key)
 			}
-			if err := query.Order("observed_at_ms,snapshot_id").Limit(50).Find(&rows).Error; err != nil {
+			if err := query.Order("last_observed_at_ms,observation_id").Limit(100).Find(&rows).Error; err != nil {
 				return err
 			}
 			for _, row := range rows {
-				var details []resetCreditModel
-				if err := db.Where("snapshot_id = ?", row.SnapshotID).Order("credit_id_hash").Limit(101).Find(&details).Error; err != nil {
-					return err
-				}
-				if len(details) > 100 {
-					return ErrReportingBudget
-				}
-				snapshot, err := resetCreditsSnapshotFromModels(row, details)
+				observation, err := quotaObservationFromModel(row)
 				if err != nil {
 					return err
 				}
-				if err := validateResetCreditsSnapshot(snapshot); err != nil {
-					return err
-				}
-				attempt, found, err := sourceAttemptByID(ctx, db, row.RequestID)
-				if err != nil {
-					return err
-				}
-				if !found || attempt.Outcome != SourceAttemptSucceeded || snapshot.ObservedAtMS < attempt.StartedAtMS || snapshot.ObservedAtMS > attempt.FinishedAtMS || attempt.SourceInstanceID != ResetCreditsSourceInstanceAppServer(snapshot.AccountScope) && attempt.SourceInstanceID != ResetCreditsSourceInstanceWhamDefault {
-					return ErrReportingSource
-				}
-				summary := ResetCreditsSummary{}
-				populateResetCreditsSummary(&summary, snapshot, row.ObservedAtMS)
-				fact := reportingv1.ResetCredits{Provider: "codex", ID: reportingv1.Key("credits", row.SnapshotID), LocalScope: row.AccountScope, ObservedAtMS: row.ObservedAtMS, Inventory: summary.AvailableCount, Status: "accepted", DetailsStatus: string(snapshot.DetailsStatus), NextExpiresAtMS: summary.NextExpiresAtMS}
-				counts := map[int64]int64{}
-				for _, c := range snapshot.Credits {
-					if c.Status != ResetCreditAvailable || c.ExpiresAtMS != nil && *c.ExpiresAtMS <= row.ObservedAtMS {
-						continue
+				for _, at := range quotaEndpoints(observation.FirstObservedAtMS, observation.LastObservedAtMS, start) {
+					origin := "pending_association"
+					if observation.AccountScope == QuotaAccountScopeDefault {
+						origin = "legacy_unassigned"
 					}
-					expiry := int64(-1)
-					if c.ExpiresAtMS != nil {
-						expiry = *c.ExpiresAtMS
+					source := string(observation.Source)
+					if observation.Source == QuotaSourceWham {
+						source = "legacy_wham"
 					}
-					counts[expiry]++
+					limit := valueOrUnknown(observation.LimitID)
+					page.Batch.Quotas = append(page.Batch.Quotas, reportingv1.QuotaObservation{Provider: "codex", ID: reportingv1.Key("quota", observation.ObservationID, strconv.FormatInt(at, 10)), LocalScope: observation.AccountScope, LimitID: limit, WindowKind: string(observation.WindowKind), WindowMinutes: new(observation.WindowMinutes), ResetsAtMS: new(observation.ResetsAtMS), ObservedAtMS: at, UsedPercent: new(observation.UsedPercent), Validity: string(observation.Validity), Source: source, HistoryOrigin: origin})
 				}
-				keys := make([]int64, 0, len(counts))
-				for expiry := range counts {
-					keys = append(keys, expiry)
-				}
-				sort.Slice(keys, func(i, j int) bool { return keys[i] < keys[j] })
-				for _, expiry := range keys {
-					item := reportingv1.CreditExpiry{Count: counts[expiry]}
-					if expiry >= 0 {
-						item.ExpiresAtMS = new(expiry)
-					}
-					fact.ExpirySchedule = append(fact.ExpirySchedule, item)
-				}
-				page.Batch.Credits = append(page.Batch.Credits, fact)
-				cursor = reportingQuotaCursor{Stage: "credits", At: row.ObservedAtMS, Key: row.SnapshotID}
+				cursor = reportingQuotaCursor{Stage: "quota", At: row.LastObservedAtMS, Key: row.ObservationID}
 			}
 			if len(rows) > 0 && !current {
 				page.Next = encodeQuotaCursor(cursor)
 				return nil
 			}
-			page.Done = true
-			return nil
-		case "cursor", "grok":
-			if cursor.Stage != "quota" {
-				return ErrReportingSource
-			}
-			table := "cursor_dashboard_quota_observations"
-			if provider == "grok" {
-				table = "grok_billing_quota_observations"
-			}
-			// 两个 Provider 的持久观测表共用明确列，不依赖各自当前账期快照。
-			var rows []cursorDashboardQuotaObservationModel
-			query := db.Table(table).Where("observed_at_ms >= ?", start)
-			if current {
-				query = query.Where("(limit_id, observed_at_ms, generation) IN (SELECT limit_id, observed_at_ms, generation FROM (SELECT limit_id, observed_at_ms, generation, ROW_NUMBER() OVER (PARTITION BY limit_id ORDER BY observed_at_ms DESC, generation DESC) AS rank FROM "+table+" WHERE observed_at_ms >= ?) WHERE rank = 1)", start)
-			}
-			if after != "" {
-				query = query.Where("observed_at_ms > ? OR (observed_at_ms = ? AND generation > ?) OR (observed_at_ms = ? AND generation = ? AND limit_id > ?)", cursor.At, cursor.At, cursor.Generation, cursor.At, cursor.Generation, cursor.Key)
-			}
-			if err := query.Order("observed_at_ms,generation,limit_id").Limit(100).Find(&rows).Error; err != nil {
+			cursor = reportingQuotaCursor{Stage: "credits"}
+		}
+		var rows []resetCreditsSnapshotModel
+		query := db.Where("observed_at_ms >= ?", start)
+		if current {
+			query = query.Where("snapshot_id IN (SELECT snapshot_id FROM (SELECT snapshot_id, ROW_NUMBER() OVER (PARTITION BY account_scope ORDER BY observed_at_ms DESC, snapshot_id DESC) AS rank FROM reset_credit_snapshots WHERE observed_at_ms >= ?) WHERE rank=1)", start)
+		}
+		if cursor.Key != "" {
+			query = query.Where("(observed_at_ms, snapshot_id) > (?, ?)", cursor.At, cursor.Key)
+		}
+		if err := query.Order("observed_at_ms,snapshot_id").Limit(50).Find(&rows).Error; err != nil {
+			return err
+		}
+		for _, row := range rows {
+			var details []resetCreditModel
+			if err := db.Where("snapshot_id = ?", row.SnapshotID).Order("credit_id_hash").Limit(101).Find(&details).Error; err != nil {
 				return err
 			}
-			if len(rows) == 0 {
-				page.Done = true
-				if provider == "grok" {
-					// 旧库只有当前账期时也导出真实快照；已有历史采用相同事实键去重。
-					rows, err = grokReportingCurrent(db, start)
-					if err != nil {
-						return err
-					}
-				}
+			if len(details) > 100 {
+				return ErrReportingBudget
 			}
-			for _, row := range rows {
-				kind := "primary"
-				source := "cursor_dashboard"
-				if row.LimitID == "cursor.other_models" {
-					kind = "secondary"
-				}
-				if row.LimitID == "cursor.grok_bot" {
-					kind = "additional:grok_bot"
-				}
-				if provider == "grok" {
-					source = "grok_billing"
-				}
-				minutes := (row.CycleEndAtMS - row.CycleStartAtMS) / 60000
-				if minutes <= 0 {
-					return ErrReportingSource
-				}
-				// generation 仅参与本机 keyset，不发往网络，也不作为跨机器周期身份。
-				id := reportingv1.Key("quota", provider, row.LimitID, strconv.FormatInt(row.ObservedAtMS, 10), strconv.FormatInt(row.CycleStartAtMS, 10), strconv.FormatInt(row.CycleEndAtMS, 10), strconv.FormatFloat(row.UsedPercent, 'f', -1, 64))
-				page.Batch.Quotas = append(page.Batch.Quotas, reportingv1.QuotaObservation{Provider: provider, ID: id, LocalScope: "default", LimitID: row.LimitID, WindowKind: kind, WindowMinutes: &minutes, WindowStartAtMS: new(row.CycleStartAtMS), ResetsAtMS: new(row.CycleEndAtMS), ObservedAtMS: row.ObservedAtMS, UsedPercent: new(row.UsedPercent), Validity: "accepted", Source: source, HistoryOrigin: "pending_association"})
-				cursor = reportingQuotaCursor{Stage: "quota", At: row.ObservedAtMS, Generation: row.Generation, Key: row.LimitID}
+			snapshot, err := resetCreditsSnapshotFromModels(row, details)
+			if err != nil {
+				return err
 			}
-			if current {
-				page.Done = true
+			if err := validateResetCreditsSnapshot(snapshot); err != nil {
+				return err
 			}
-			if len(rows) > 0 && !page.Done {
-				page.Next = encodeQuotaCursor(cursor)
+			attempt, found, err := sourceAttemptByID(ctx, db, row.RequestID)
+			if err != nil {
+				return err
 			}
-			return nil
-		case "dsh":
-			page.Done = true
-			return nil
-		case "agy":
-			if cursor.Stage != "quota" {
+			if !found || attempt.Outcome != SourceAttemptSucceeded || snapshot.ObservedAtMS < attempt.StartedAtMS || snapshot.ObservedAtMS > attempt.FinishedAtMS || attempt.SourceInstanceID != ResetCreditsSourceInstanceAppServer(snapshot.AccountScope) && attempt.SourceInstanceID != ResetCreditsSourceInstanceWhamDefault {
 				return ErrReportingSource
 			}
-			return exportReportingAGYQuota(db, cursor, after, start, current, &page)
-		default:
+			summary := ResetCreditsSummary{}
+			populateResetCreditsSummary(&summary, snapshot, row.ObservedAtMS)
+			fact := reportingv1.ResetCredits{Provider: "codex", ID: reportingv1.Key("credits", row.SnapshotID), LocalScope: row.AccountScope, ObservedAtMS: row.ObservedAtMS, Inventory: summary.AvailableCount, Status: "accepted", DetailsStatus: string(snapshot.DetailsStatus), NextExpiresAtMS: summary.NextExpiresAtMS}
+			counts := map[int64]int64{}
+			for _, c := range snapshot.Credits {
+				if c.Status != ResetCreditAvailable || c.ExpiresAtMS != nil && *c.ExpiresAtMS <= row.ObservedAtMS {
+					continue
+				}
+				expiry := int64(-1)
+				if c.ExpiresAtMS != nil {
+					expiry = *c.ExpiresAtMS
+				}
+				counts[expiry]++
+			}
+			keys := make([]int64, 0, len(counts))
+			for expiry := range counts {
+				keys = append(keys, expiry)
+			}
+			sort.Slice(keys, func(i, j int) bool { return keys[i] < keys[j] })
+			for _, expiry := range keys {
+				item := reportingv1.CreditExpiry{Count: counts[expiry]}
+				if expiry >= 0 {
+					item.ExpiresAtMS = new(expiry)
+				}
+				fact.ExpirySchedule = append(fact.ExpirySchedule, item)
+			}
+			page.Batch.Credits = append(page.Batch.Credits, fact)
+			cursor = reportingQuotaCursor{Stage: "credits", At: row.ObservedAtMS, Key: row.SnapshotID}
+		}
+		if len(rows) > 0 && !current {
+			page.Next = encodeQuotaCursor(cursor)
+			return nil
+		}
+		page.Done = true
+		return nil
+	case "cursor", "grok":
+		if cursor.Stage != "quota" {
 			return ErrReportingSource
 		}
-	})
-	return
+		table := "cursor_dashboard_quota_observations"
+		if provider == "grok" {
+			table = "grok_billing_quota_observations"
+		}
+		// 两个 Provider 的持久观测表共用明确列，不依赖各自当前账期快照。
+		var rows []cursorDashboardQuotaObservationModel
+		query := db.Table(table).Where("observed_at_ms >= ?", start)
+		if current {
+			query = query.Where("(limit_id, observed_at_ms, generation) IN (SELECT limit_id, observed_at_ms, generation FROM (SELECT limit_id, observed_at_ms, generation, ROW_NUMBER() OVER (PARTITION BY limit_id ORDER BY observed_at_ms DESC, generation DESC) AS rank FROM "+table+" WHERE observed_at_ms >= ?) WHERE rank = 1)", start)
+		}
+		if after != "" {
+			query = query.Where("observed_at_ms > ? OR (observed_at_ms = ? AND generation > ?) OR (observed_at_ms = ? AND generation = ? AND limit_id > ?)", cursor.At, cursor.At, cursor.Generation, cursor.At, cursor.Generation, cursor.Key)
+		}
+		if err := query.Order("observed_at_ms,generation,limit_id").Limit(100).Find(&rows).Error; err != nil {
+			return err
+		}
+		if len(rows) == 0 {
+			page.Done = true
+			if provider == "grok" {
+				// 旧库只有当前账期时也导出真实快照；已有历史采用相同事实键去重。
+				var err error
+				rows, err = grokReportingCurrent(db, start)
+				if err != nil {
+					return err
+				}
+			}
+		}
+		for _, row := range rows {
+			kind := "primary"
+			source := "cursor_dashboard"
+			if row.LimitID == "cursor.other_models" {
+				kind = "secondary"
+			}
+			if row.LimitID == "cursor.grok_bot" {
+				kind = "additional:grok_bot"
+			}
+			if provider == "grok" {
+				source = "grok_billing"
+			}
+			minutes := (row.CycleEndAtMS - row.CycleStartAtMS) / 60000
+			if minutes <= 0 {
+				return ErrReportingSource
+			}
+			// generation 仅参与本机 keyset，不发往网络，也不作为跨机器周期身份。
+			id := reportingv1.Key("quota", provider, row.LimitID, strconv.FormatInt(row.ObservedAtMS, 10), strconv.FormatInt(row.CycleStartAtMS, 10), strconv.FormatInt(row.CycleEndAtMS, 10), strconv.FormatFloat(row.UsedPercent, 'f', -1, 64))
+			page.Batch.Quotas = append(page.Batch.Quotas, reportingv1.QuotaObservation{Provider: provider, ID: id, LocalScope: "default", LimitID: row.LimitID, WindowKind: kind, WindowMinutes: &minutes, WindowStartAtMS: new(row.CycleStartAtMS), ResetsAtMS: new(row.CycleEndAtMS), ObservedAtMS: row.ObservedAtMS, UsedPercent: new(row.UsedPercent), Validity: "accepted", Source: source, HistoryOrigin: "pending_association"})
+			cursor = reportingQuotaCursor{Stage: "quota", At: row.ObservedAtMS, Generation: row.Generation, Key: row.LimitID}
+		}
+		if current {
+			page.Done = true
+		}
+		if len(rows) > 0 && !page.Done {
+			page.Next = encodeQuotaCursor(cursor)
+		}
+		return nil
+	case "dsh":
+		page.Done = true
+		return nil
+	case "agy":
+		if cursor.Stage != "quota" {
+			return ErrReportingSource
+		}
+		return exportReportingAGYQuota(db, cursor, after, start, current, page)
+	default:
+		return ErrReportingSource
+	}
 }
 
 // ReportingAGYAccounts 返回本地已持久化的非敏感 AGY 账号摘要（64位 hex account_scope 与标准化套餐，不含邮箱原文）。

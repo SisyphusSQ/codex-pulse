@@ -39,6 +39,7 @@ type Runtime struct {
 	capsCredential string
 	capsValue      syncCapabilities
 	capsCheckedAt  time.Time
+	lastStatusKey  string
 }
 
 func (r *Runtime) invalidateCapabilities() {
@@ -446,6 +447,26 @@ func (r *Runtime) cycle(ctx context.Context, cfg credentialSettings) (again bool
 		}
 	}
 	providers := reportingv1.ProviderIDs()
+	var participationByProvider map[string]participation
+	var generation uint64
+	exporter, _ := r.source.(*Exporter)
+	if exporter != nil && exporter.providers != nil {
+		generation = exporter.providers.Generation()
+		participationByProvider, err = exporter.participation(ctx)
+		if err != nil {
+			return false, err
+		}
+	}
+	// 轻量检查只判断状态，实际发送时才需要查询覆盖区间。
+	readStatus := func(provider string, coverage bool) (reportingv1.DeviceStatus, error) {
+		if participationByProvider[provider] == absent {
+			return reportingv1.DeviceStatus{Provider: provider, Status: "source_unavailable"}, nil
+		}
+		if exporter != nil {
+			return exporter.status(ctx, provider, cfg.HistoryStartAtMS, coverage)
+		}
+		return r.source.Status(ctx, provider, cfg.HistoryStartAtMS)
+	}
 	// 单轮 cycle 顶部统一同步一次账号身份，避免跨 Provider / 多分页重复读取与写事务。
 	if capturer, ok := r.source.(interface{ CaptureIdentities(context.Context) error }); ok {
 		if err := capturer.CaptureIdentities(ctx); err == nil {
@@ -463,6 +484,10 @@ func (r *Runtime) cycle(ctx context.Context, cfg credentialSettings) (again bool
 	})
 	if hasPaidCredits || hasAGYAccountUsage {
 		caps, capsErr = r.cachedSyncCapabilities(ctx, client, cfg)
+		if errors.Is(capsErr, ErrReconnect) || errors.Is(capsErr, ErrProtocol) {
+			// 中心要求重新配对或拒绝协议，不能再用同一凭据上传或覆盖暂停原因。
+			return false, capsErr
+		}
 		if capsErr != nil {
 			// 能力查询的连接和鉴权错误属于中心连接，不能写进 Provider 的协议状态。
 			returnErr = capsErr
@@ -473,8 +498,11 @@ func (r *Runtime) cycle(ctx context.Context, cfg credentialSettings) (again bool
 	if !caps.OpenCodeSummary {
 		if capsErr == nil && (hasPaidCredits || hasAGYAccountUsage) {
 			delete(sourceErrors, reportingv1.OpenCodeProvider)
-			openCodeStatus, err := r.source.Status(ctx, reportingv1.OpenCodeProvider, cfg.HistoryStartAtMS)
-			openCodeUnsupported = err == nil && openCodeStatus.CollectedAtMS != nil && openCodeStatus.Status != "disabled"
+			openCodeStatus, err := readStatus(reportingv1.OpenCodeProvider, false)
+			if err != nil {
+				record(reportingv1.OpenCodeProvider, err)
+			}
+			openCodeUnsupported = openCodeStatus.Status != "disabled" && (openCodeStatus.CollectedAtMS != nil || participationByProvider[reportingv1.OpenCodeProvider] == unavailable)
 		}
 		sessionProviders = slices.DeleteFunc(slices.Clone(providers), func(provider string) bool {
 			return provider == reportingv1.OpenCodeProvider
@@ -488,7 +516,7 @@ func (r *Runtime) cycle(ctx context.Context, cfg credentialSettings) (again bool
 	})
 	if source, ok := r.source.(interface {
 		PaidCreditFacts(context.Context, int64) ([]FactsGroup, error)
-	}); ok && capsErr == nil && caps.PaidCredits {
+	}); ok && capsErr == nil && caps.PaidCredits && participationByProvider["codex"] == participating {
 		groups, e := source.PaidCreditFacts(ctx, cfg.HistoryStartAtMS)
 		if e == nil {
 			_, e = r.state.EnqueueFactGroups(ctx, cfg.partition(), groups, -2)
@@ -499,6 +527,9 @@ func (r *Runtime) cycle(ctx context.Context, cfg credentialSettings) (again bool
 		CurrentFacts(context.Context, string, int64) (ExportFactsPage, error)
 	}); ok {
 		for _, provider := range providers {
+			if participationByProvider[provider] != participating {
+				continue
+			}
 			page, err := current.CurrentFacts(ctx, provider, cfg.HistoryStartAtMS)
 			if errors.Is(err, store.ErrReportingProviderDisabled) {
 				continue
@@ -521,21 +552,21 @@ func (r *Runtime) cycle(ctx context.Context, cfg credentialSettings) (again bool
 	}
 	if usage, ok := r.source.(interface {
 		ExportAccountUsage(context.Context, string, int64) (bool, error)
-	}); ok && capsErr == nil && caps.CodexSpawnUsage {
+	}); ok && capsErr == nil && caps.CodexSpawnUsage && participationByProvider["codex"] == participating {
 		more, err := r.periodicExport(ctx, cfg, now, "codex-account-usage", usage.ExportAccountUsage)
 		again = again || more
 		if !errors.Is(err, store.ErrReportingSource) {
 			record("codex", err)
 		}
 	}
-	if hasAGYAccountUsage && capsErr == nil && caps.MultiProviderAccountUsage {
+	if hasAGYAccountUsage && capsErr == nil && caps.MultiProviderAccountUsage && participationByProvider["agy"] == participating {
 		more, err := r.periodicExport(ctx, cfg, now, "agy-account-usage", agyUsage.ExportAGYAccountUsage)
 		again = again || more
 		if !errors.Is(err, store.ErrReportingSource) {
 			record("agy", err)
 		}
 	}
-	if capsErr == nil && caps.AccountUsageWindowsV2 && caps.CodexSpawnUsage {
+	if capsErr == nil && caps.AccountUsageWindowsV2 && caps.CodexSpawnUsage && participationByProvider["codex"] == participating {
 		if usage, ok := r.source.(interface {
 			ExportCodexWindowUsage(context.Context, string, int64) (bool, error)
 		}); ok {
@@ -551,7 +582,7 @@ func (r *Runtime) cycle(ctx context.Context, cfg credentialSettings) (again bool
 			ExportCapacityEvidence(context.Context, string, string, int64) error
 		}); ok {
 			for _, provider := range []string{"codex", "agy"} {
-				if provider == "codex" && !caps.CodexSpawnUsage {
+				if participationByProvider[provider] != participating || provider == "codex" && !caps.CodexSpawnUsage {
 					continue
 				}
 				_, err := r.periodicExport(ctx, cfg, now, "capacity:"+provider, func(ctx context.Context, partition string, start int64) (bool, error) {
@@ -564,6 +595,9 @@ func (r *Runtime) cycle(ctx context.Context, cfg credentialSettings) (again bool
 		}
 	}
 	for _, provider := range providers {
+		if participationByProvider[provider] != participating {
+			continue
+		}
 		more, unavailable, err := r.exportFacts(ctx, cfg, provider, now)
 		again = again || more
 		missing = missing || unavailable
@@ -571,8 +605,16 @@ func (r *Runtime) cycle(ctx context.Context, cfg credentialSettings) (again bool
 		record(provider, err)
 	}
 	for _, provider := range sessionProviders {
+		switch participationByProvider[provider] {
+		case absent:
+			continue
+		case unavailable:
+			missing = true
+			unavailableProviders[provider] = true
+			continue
+		}
 		if provider == reportingv1.OpenCodeProvider {
-			facts, err := r.source.Status(ctx, provider, cfg.HistoryStartAtMS)
+			facts, err := readStatus(provider, false)
 			if err != nil {
 				record(provider, err)
 				continue
@@ -601,47 +643,70 @@ func (r *Runtime) cycle(ctx context.Context, cfg credentialSettings) (again bool
 	if err != nil {
 		return false, ErrUnavailable
 	}
-	if cursor.NextDueAtMS <= now || returnErr != nil || status.FullSyncState == "running" {
-		statuses := []reportingv1.DeviceStatus{}
-		for _, provider := range providers {
-			facts, err := r.source.Status(ctx, provider, cfg.HistoryStartAtMS)
-			if err != nil {
-				record(provider, err)
-				facts = reportingv1.DeviceStatus{Provider: provider, Status: "source_unavailable"}
-			}
-			if (facts.Status == "source_unavailable" || unavailableProviders[provider] && facts.Status != "disabled") && status.FullSyncState == "running" {
-				record(provider, store.ErrReportingSource)
-			}
-			facts.Version = r.version
-			facts.PendingBatches = status.PendingBatches
-			facts.SyncState = "ready"
-			if facts.Status == "source_unavailable" {
-				facts.SyncState = "source_unavailable"
-			}
-			if err := sourceErrors[provider]; err != nil {
-				facts.SyncState = finiteState(err)
-			}
-			facts.SyncCheckedAtMS = &now
-			facts.FullSyncState = status.FullSyncState
-			statuses = append(statuses, facts)
+	// 是否阻塞全量任务每轮独立判断，不能因为省略重复心跳而提前完成。
+	send := cursor.NextDueAtMS <= now || r.lastStatusKey == ""
+	all := providers
+	if caps.OpenCodeSummary {
+		all = append(slices.Clone(providers), reportingv1.OpenCodeProvider)
+	}
+	statuses := make([]reportingv1.DeviceStatus, 0, len(all))
+	keyParts := []string{cfg.partition(), status.FullSyncState}
+	for _, provider := range all {
+		facts, err := readStatus(provider, send)
+		if err != nil {
+			record(provider, err)
+			facts = reportingv1.DeviceStatus{Provider: provider, Status: "source_unavailable"}
 		}
-		groups := []FactsGroup{{Key: reportingv1.Key("device-status"), Batch: reportingv1.Batch{Status: statuses}}}
-		if caps.OpenCodeSummary {
-			fact, err := r.source.Status(ctx, reportingv1.OpenCodeProvider, cfg.HistoryStartAtMS)
-			if err != nil {
-				record(reportingv1.OpenCodeProvider, err)
-			} else {
-				fact.Provider = reportingv1.OpenCodeProvider
-				fact.Version = r.version
-				fact.SyncCheckedAtMS = &now
-				fact.PendingBatches = status.PendingBatches
-				fact.SyncState = "ready"
-				if fact.Status == "partial" || fact.Status == "source_unavailable" {
-					fact.SyncState = fact.Status
-				}
-				fact.FullSyncState = status.FullSyncState
-				groups = append(groups, FactsGroup{Key: reportingv1.Key("device-status", fact.Provider), Batch: reportingv1.Batch{Status: []reportingv1.DeviceStatus{fact}}})
+		optional := participationByProvider[provider] == absent
+		blocked := unavailableProviders[provider] && facts.Status != "disabled" ||
+			facts.Status == "source_unavailable" && (provider != reportingv1.OpenCodeProvider || participationByProvider != nil)
+		if blocked && !optional && status.FullSyncState == "running" {
+			record(provider, store.ErrReportingSource)
+		}
+		facts.Provider = provider
+		facts.Version = r.version
+		facts.PendingBatches = status.PendingBatches
+		facts.SyncState = "ready"
+		if !optional && facts.Status != "disabled" && (unavailableProviders[provider] || facts.Status == "source_unavailable") {
+			facts.SyncState = "source_unavailable"
+		} else if provider == reportingv1.OpenCodeProvider && facts.Status == "partial" {
+			facts.SyncState = "partial"
+		}
+		if err := sourceErrors[provider]; err != nil {
+			facts.SyncState = finiteState(err)
+		}
+		facts.SyncCheckedAtMS = &now
+		facts.FullSyncState = status.FullSyncState
+		statuses = append(statuses, facts)
+		keyParts = append(keyParts, provider, facts.Status, facts.SyncState)
+	}
+	key := reportingv1.Key(keyParts...)
+	publish := send || r.lastStatusKey != key
+	if publish && !send && exporter != nil {
+		for i := range statuses {
+			st := &statuses[i]
+			if st.CollectedAtMS == nil {
+				continue
 			}
+			full, err := readStatus(st.Provider, true)
+			if err != nil {
+				record(st.Provider, err)
+				publish = false
+				break
+			}
+			if full.Status != st.Status {
+				// 两次读取不在同一快照。继续投递已入队事实，下轮重新收集状态。
+				again, publish = true, false
+				break
+			}
+			st.CollectedAtMS = full.CollectedAtMS
+			st.CoverageStartMS, st.CoverageEndMS = full.CoverageStartMS, full.CoverageEndMS
+		}
+	}
+	if publish {
+		groups := []FactsGroup{{Key: reportingv1.Key("device-status"), Batch: reportingv1.Batch{Status: statuses[:len(providers)]}}}
+		if caps.OpenCodeSummary {
+			groups = append(groups, FactsGroup{Key: reportingv1.Key("device-status", reportingv1.OpenCodeProvider), Batch: reportingv1.Batch{Status: statuses[len(providers):]}})
 		}
 		if _, err := r.state.EnqueueFactGroups(ctx, cfg.partition(), groups, -2); err != nil {
 			return false, err
@@ -650,6 +715,7 @@ func (r *Runtime) cycle(ctx context.Context, cfg credentialSettings) (again bool
 		if err := r.state.saveCursor(ctx, cursor); err != nil {
 			return false, ErrUnavailable
 		}
+		r.lastStatusKey = key
 	}
 	if err := drain(32, -2); err != nil {
 		return false, err
@@ -670,6 +736,9 @@ func (r *Runtime) cycle(ctx context.Context, cfg credentialSettings) (again bool
 	if pending.PendingBatches > 0 {
 		_, eligible := r.state.nextCompatible(ctx, cfg.partition(), caps.OpenCodeSummary)
 		again = again || eligible == nil
+	}
+	if exporter != nil && exporter.providers != nil && generation != exporter.providers.Generation() {
+		again = true
 	}
 	if returnErr == nil && !again && !openCodeUnsupported && pending.PendingBatches == 0 {
 		if err := r.state.finishFullSync(ctx, cfg.partition()); err != nil {

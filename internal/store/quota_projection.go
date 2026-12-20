@@ -5,7 +5,7 @@ import (
 	"errors"
 	"math"
 	"reflect"
-	"sort"
+	"slices"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -106,23 +106,12 @@ func (repository *Repository) rebuildQuotaWindowProjectionInTransaction(
 	if err := validateQuotaProjectionKey(key); err != nil {
 		return err
 	}
-	var observationModels []quotaObservationModel
-	if err := database.WithContext(ctx).Where(
-		"account_scope = ? AND window_kind = ? AND limit_id = ?",
-		key.accountScope, string(key.windowKind), key.limitID,
-	).Order("last_observed_at_ms").Order("observation_id").Find(&observationModels).Error; err != nil {
+	observations, err := quotaQueryWindowObservations(ctx, database, key)
+	if err != nil {
 		return err
 	}
-	if len(observationModels) == 0 {
+	if len(observations) == 0 {
 		return invalidRecord("quota projection window has no observation")
-	}
-	observations := make([]QuotaObservation, 0, len(observationModels))
-	for _, model := range observationModels {
-		observation, err := quotaObservationFromModel(model)
-		if err != nil {
-			return err
-		}
-		observations = append(observations, observation)
 	}
 	sourceStates := make(map[QuotaSource]SourceState)
 	if state, found, err := sourceStateByID(ctx, database, QuotaSourceInstanceWhamDefault); err != nil {
@@ -150,32 +139,29 @@ func (repository *Repository) rebuildQuotaWindowProjectionInTransaction(
 		return err
 	}
 
-	var storedEvidence []quotaArbitrationEvidenceModel
-	if err := database.WithContext(ctx).Where(
-		"account_scope = ? AND window_kind = ? AND limit_id = ?",
-		key.accountScope, string(key.windowKind), key.limitID,
-	).Find(&storedEvidence).Error; err != nil {
+	// 仲裁和数据库都按 observation_id 排序。一次合并即可找到新增、变化和过期的证据。
+	var changedEvidence []quotaArbitrationEvidenceModel
+	var staleObservationIDs []string
+	next := 0
+	err = scanQuotaEvidence(ctx, database, key, func(stored quotaArbitrationEvidenceModel) error {
+		for next < len(evidenceModels) && evidenceModels[next].ObservationID < stored.ObservationID {
+			changedEvidence = append(changedEvidence, evidenceModels[next])
+			next++
+		}
+		if next == len(evidenceModels) || evidenceModels[next].ObservationID != stored.ObservationID {
+			staleObservationIDs = append(staleObservationIDs, stored.ObservationID)
+			return nil
+		}
+		if !equalEvidenceModel(stored, evidenceModels[next]) {
+			changedEvidence = append(changedEvidence, evidenceModels[next])
+		}
+		next++
+		return nil
+	})
+	if err != nil {
 		return err
 	}
-	storedByObservation := make(map[string]quotaArbitrationEvidenceModel, len(storedEvidence))
-	for _, model := range storedEvidence {
-		storedByObservation[model.ObservationID] = model
-	}
-	desiredByObservation := make(map[string]quotaArbitrationEvidenceModel, len(evidenceModels))
-	changedEvidence := make([]quotaArbitrationEvidenceModel, 0, len(evidenceModels))
-	for _, model := range evidenceModels {
-		desiredByObservation[model.ObservationID] = model
-		if stored, found := storedByObservation[model.ObservationID]; !found || !reflect.DeepEqual(stored, model) {
-			changedEvidence = append(changedEvidence, model)
-		}
-	}
-	staleObservationIDs := make([]string, 0)
-	for observationID := range storedByObservation {
-		if _, found := desiredByObservation[observationID]; !found {
-			staleObservationIDs = append(staleObservationIDs, observationID)
-		}
-	}
-	sort.Strings(staleObservationIDs)
+	changedEvidence = append(changedEvidence, evidenceModels[next:]...)
 	for start := 0; start < len(staleObservationIDs); start += quotaEvidenceWriteBatchSize {
 		end := min(start+quotaEvidenceWriteBatchSize, len(staleObservationIDs))
 		if err := database.WithContext(ctx).Where(
@@ -459,6 +445,18 @@ func validateQuotaCurrent(current QuotaCurrent) error {
 	return nil
 }
 
+func equalQuotaReason[T ~string](a, b *T) bool {
+	return a == b || a != nil && b != nil && *a == *b
+}
+
+func equalEvidenceModel(a, b quotaArbitrationEvidenceModel) bool {
+	if !equalQuotaReason(a.Reason, b.Reason) {
+		return false
+	}
+	a.Reason = b.Reason
+	return a == b
+}
+
 func quotaEvidenceModelsFromDomain(evidence []QuotaArbitrationEvidence) ([]quotaArbitrationEvidenceModel, error) {
 	models := make([]quotaArbitrationEvidenceModel, 0, len(evidence))
 	for _, item := range evidence {
@@ -564,23 +562,12 @@ func (repository *Repository) readAndVerifyQuotaProjection(
 		return quotaWindowProjection{}, err
 	}
 
-	var observationModels []quotaObservationModel
-	if err := database.WithContext(ctx).Where(
-		"account_scope = ? AND window_kind = ? AND limit_id = ?",
-		key.accountScope, string(key.windowKind), key.limitID,
-	).Order("last_observed_at_ms").Order("observation_id").Find(&observationModels).Error; err != nil {
+	observations, err := quotaQueryWindowObservations(ctx, database, key)
+	if err != nil {
 		return quotaWindowProjection{}, err
 	}
-	if len(observationModels) == 0 {
+	if len(observations) == 0 {
 		return quotaWindowProjection{}, invalidRecord("stored quota projection has no raw observation")
-	}
-	observations := make([]QuotaObservation, 0, len(observationModels))
-	for _, model := range observationModels {
-		observation, err := quotaObservationFromModel(model)
-		if err != nil {
-			return quotaWindowProjection{}, invalidRecord("stored quota projection observation is invalid")
-		}
-		observations = append(observations, observation)
 	}
 	sourceStates := make(map[QuotaSource]SourceState)
 	if state, found, err := sourceStateByID(ctx, database, QuotaSourceInstanceWhamDefault); err != nil {
@@ -600,23 +587,19 @@ func (repository *Repository) readAndVerifyQuotaProjection(
 		return quotaWindowProjection{}, err
 	}
 
-	var evidenceModels []quotaArbitrationEvidenceModel
-	if err := database.WithContext(ctx).Where(
-		"account_scope = ? AND window_kind = ? AND limit_id = ?",
-		key.accountScope, string(key.windowKind), key.limitID,
-	).Order("observation_id").Find(&evidenceModels).Error; err != nil {
+	evidence, err := quotaQueryWindowEvidence(ctx, database, key)
+	if err != nil {
 		return quotaWindowProjection{}, err
 	}
-	evidence := make([]QuotaArbitrationEvidence, 0, len(evidenceModels))
-	for _, model := range evidenceModels {
-		mapped, err := quotaEvidenceFromModel(model)
-		if err != nil {
-			return quotaWindowProjection{}, err
-		}
-		evidence = append(evidence, mapped)
-	}
 	stored := quotaWindowProjection{Current: current, Evidence: evidence}
-	if !reflect.DeepEqual(stored, want) {
+	if !reflect.DeepEqual(current, want.Current) || !slices.EqualFunc(evidence, want.Evidence, func(a, b QuotaArbitrationEvidence) bool {
+		// 已校验的证据必有 WindowGeneration，Reason 可空。
+		if *a.WindowGeneration != *b.WindowGeneration || !equalQuotaReason(a.Reason, b.Reason) {
+			return false
+		}
+		a.WindowGeneration, a.Reason = b.WindowGeneration, b.Reason
+		return a == b
+	}) {
 		return quotaWindowProjection{}, invalidRecord("stored quota projection differs from recomputed arbitration")
 	}
 	return stored, nil
@@ -690,7 +673,7 @@ func (repository *Repository) verifyQuotaProjectionReadback(
 		}
 		for _, model := range stored {
 			if expectedModel, found := expected[model.ObservationID]; !found ||
-				!reflect.DeepEqual(model, expectedModel) {
+				!equalEvidenceModel(model, expectedModel) {
 				return invalidRecord("stored quota projection differs from arbitration write result")
 			}
 		}

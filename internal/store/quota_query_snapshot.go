@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
+	"sync"
 
 	"gorm.io/gorm"
 
@@ -25,7 +27,11 @@ type QuotaCurrentWindowSnapshot struct {
 
 // QuotaCurrentSnapshot is the read-only fact boundary for the M5 quota query.
 // Every field is loaded from one explicit SQLite read transaction.
+// Window observations, evidence and nested pointers are shared read-only.
+// Callers preparing mutable responses must copy the fields they publish.
 type QuotaCurrentSnapshot struct {
+	// HistoryVersion 只标识同一仓储内已校验的历史。其他 Provider 的临时快照为零。
+	HistoryVersion      int64
 	NextPaidCreditAtMS  *int64
 	PaidCredits         []creditbalance.View
 	Binding             CodexAccountBinding
@@ -76,69 +82,12 @@ func (repository *Repository) QuotaCurrentSnapshot(
 				return invalidRecord("quota current snapshot input is invalid")
 			}
 			snapshot.AccountScope = scope
-			snapshot.PaidCredits, err = readPaidCredits(ctx, transaction, scope, evaluatedAtMS)
-			if err != nil {
+			if err := repository.verifiedQuotaHistory(ctx, transaction, &snapshot); err != nil {
 				return err
 			}
-			// A historical clock can precede the first recorded paid credit.
-			if len(snapshot.PaidCredits) == 0 {
-				if err := transaction.Model(&paidCreditModel{}).Select("MIN(observed_at_ms)").
-					Where("account_scope = ? AND observed_at_ms > ?", scope, evaluatedAtMS).
-					Row().Scan(&snapshot.NextPaidCreditAtMS); err != nil {
-					return err
-				}
-			}
-			associatedHistoryScope, err := quotaAssociatedHistoryScope(ctx, transaction, scope)
-			if err != nil {
-				return err
-			}
-			observationKeys, err := quotaQueryProjectionKeys(
-				ctx, transaction, &quotaObservationModel{}, scope, "limit_id IS NOT NULL",
-			)
-			if err != nil {
-				return err
-			}
-			currentKeys, err := quotaQueryProjectionKeys(ctx, transaction, &quotaCurrentModel{}, scope, "")
-			if err != nil {
-				return err
-			}
-			evidenceKeys, err := quotaQueryProjectionKeys(
-				ctx, transaction, &quotaArbitrationEvidenceModel{}, scope, "",
-			)
-			if err != nil {
-				return err
-			}
-			if !reflect.DeepEqual(observationKeys, currentKeys) || !reflect.DeepEqual(observationKeys, evidenceKeys) {
-				return ErrNotFound
-			}
-			snapshot.Windows = make([]QuotaCurrentWindowSnapshot, 0, len(observationKeys))
-			for _, key := range observationKeys {
-				windowSnapshot, retired, err := repository.readQuotaWindowSnapshot(ctx, transaction, key)
-				if err != nil {
-					return err
-				}
-				if retired {
-					continue
-				}
-				var associatedObservations []QuotaObservation
-				var associatedEvidence []QuotaArbitrationEvidence
-				if associatedHistoryScope != nil {
-					historyKey := key
-					historyKey.accountScope = *associatedHistoryScope
-					associatedObservations, err = quotaQueryWindowObservations(ctx, transaction, historyKey)
-					if err != nil {
-						return err
-					}
-					associatedEvidence, err = quotaQueryWindowEvidence(ctx, transaction, historyKey)
-					if err != nil {
-						return err
-					}
-				}
-				windowSnapshot.Current = dynamicallyDegradeQuotaCurrent(windowSnapshot.Current, evaluatedAtMS)
-				windowSnapshot.AssociatedHistoryScope = clonePtr(associatedHistoryScope)
-				windowSnapshot.AssociatedHistoryObservations = associatedObservations
-				windowSnapshot.AssociatedHistoryEvidence = associatedEvidence
-				snapshot.Windows = append(snapshot.Windows, windowSnapshot)
+			for i := range snapshot.Windows {
+				window := &snapshot.Windows[i]
+				window.Current = dynamicallyDegradeQuotaCurrent(window.Current, evaluatedAtMS)
 			}
 
 			quotaInstanceID := QuotaSourceInstanceAppServer(scope)
@@ -156,6 +105,14 @@ func (repository *Repository) QuotaCurrentSnapshot(
 					return invalidRecord("stored quota source state is invalid")
 				}
 				snapshot.OnlineSourceState = cloneQuotaQuerySourceState(state)
+			}
+			samples, next, err := repository.paidHistory.load(transaction, scope, evaluatedAtMS)
+			if err != nil {
+				return err
+			}
+			snapshot.PaidCredits = paidCreditViews(samples, evaluatedAtMS, state)
+			if len(snapshot.PaidCredits) == 0 {
+				snapshot.NextPaidCreditAtMS = next
 			}
 			quotaRefresh, found, err := sourceRefreshScheduleByID(ctx, transaction, quotaInstanceID)
 			if err != nil {
@@ -183,6 +140,93 @@ func (repository *Repository) QuotaCurrentSnapshot(
 		})
 	})
 	return snapshot, err
+}
+
+// 仅保留最近一个绑定的不可变历史。读取版本与校验历史使用调用方已经打开的
+// SQLite 快照。付费、重置、调度和新鲜度不属于这个缓存，每次按请求时刻求值。
+type quotaHistoryCache struct {
+	mu                  sync.Mutex
+	scope               string
+	generation, version int64
+	windows             []QuotaCurrentWindowSnapshot
+}
+
+func (repository *Repository) verifiedQuotaHistory(ctx context.Context, transaction *gorm.DB, snapshot *QuotaCurrentSnapshot) error {
+	revision, err := quotaRevision(transaction, "codex", "projection")
+	if err != nil {
+		return err
+	}
+	snapshot.HistoryVersion = revision + 1
+	scope := snapshot.AccountScope
+	cache := &repository.quotaHistory
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if cache.version == snapshot.HistoryVersion && cache.scope == scope && cache.generation == snapshot.BindingGeneration {
+		snapshot.Windows = slices.Clone(cache.windows)
+		return nil
+	}
+	associatedHistoryScope, err := quotaAssociatedHistoryScope(ctx, transaction, scope)
+	if err != nil {
+		return err
+	}
+	observationKeys, err := quotaQueryProjectionKeys(
+		ctx, transaction, &quotaObservationModel{}, scope, "limit_id IS NOT NULL",
+	)
+	if err != nil {
+		return err
+	}
+	currentKeys, err := quotaQueryProjectionKeys(ctx, transaction, &quotaCurrentModel{}, scope, "")
+	if err != nil {
+		return err
+	}
+	evidenceKeys, err := quotaQueryProjectionKeys(
+		ctx, transaction, &quotaArbitrationEvidenceModel{}, scope, "",
+	)
+	if err != nil {
+		return err
+	}
+	if !reflect.DeepEqual(observationKeys, currentKeys) || !reflect.DeepEqual(observationKeys, evidenceKeys) {
+		return ErrNotFound
+	}
+	snapshot.Windows = make([]QuotaCurrentWindowSnapshot, 0, len(observationKeys))
+	for _, key := range observationKeys {
+		windowSnapshot, retired, err := repository.readQuotaWindowSnapshot(ctx, transaction, key)
+		if err != nil {
+			return err
+		}
+		if retired {
+			continue
+		}
+		var associatedObservations []QuotaObservation
+		var associatedEvidence []QuotaArbitrationEvidence
+		if associatedHistoryScope != nil {
+			historyKey := key
+			historyKey.accountScope = *associatedHistoryScope
+			associatedObservations, err = quotaQueryWindowObservations(ctx, transaction, historyKey)
+			if err != nil {
+				return err
+			}
+			associatedEvidence, err = quotaQueryWindowEvidence(ctx, transaction, historyKey)
+			if err != nil {
+				return err
+			}
+		}
+
+		windowSnapshot.AssociatedHistoryScope = clonePtr(associatedHistoryScope)
+		windowSnapshot.AssociatedHistoryObservations = associatedObservations
+		windowSnapshot.AssociatedHistoryEvidence = associatedEvidence
+		snapshot.Windows = append(snapshot.Windows, windowSnapshot)
+	}
+
+	// 旧读事务可能晚于新事务到达，不能挤掉较新的绑定或历史。
+	if snapshot.HistoryVersion >= cache.version && snapshot.BindingGeneration >= cache.generation {
+		cache.scope, cache.generation, cache.version = scope, snapshot.BindingGeneration, snapshot.HistoryVersion
+		cache.windows = slices.Clone(snapshot.Windows)
+	}
+	return nil
 }
 
 func quotaAssociatedHistoryScope(
@@ -340,45 +384,68 @@ func quotaQueryWindowObservations(
 	database *gorm.DB,
 	key quotaProjectionKey,
 ) ([]QuotaObservation, error) {
-	var models []quotaObservationModel
-	if err := database.WithContext(ctx).Where(
-		"account_scope = ? AND window_kind = ? AND limit_id = ?",
-		key.accountScope, string(key.windowKind), key.limitID,
-	).Order("last_observed_at_ms").Order("observation_id").Find(&models).Error; err != nil {
+	// 早期的投影迁移发生在 limit_name 加入前。
+	nameColumn := "limit_name"
+	if ctx.Value(quotaMigrationEvaluationTimeKey{}) != nil {
+		nameColumn = "NULL"
+	}
+	rows, err := database.WithContext(ctx).Raw(`SELECT observation_id,source,`+nameColumn+`,used_percent,window_minutes,resets_at_ms,
+		plan_type,validity,rejection_reason,first_observed_at_ms,last_observed_at_ms,sample_count,
+		request_id,session_id,source_file_id,first_source_generation,first_source_offset,source_generation,source_offset
+		FROM quota_observations WHERE account_scope=? AND window_kind=? AND limit_id=?
+		ORDER BY last_observed_at_ms, observation_id`, key.accountScope, string(key.windowKind), key.limitID).Rows()
+	if err != nil {
 		return nil, err
 	}
-	observations := make([]QuotaObservation, 0, len(models))
-	for _, model := range models {
-		observation, err := quotaObservationFromModel(model)
+	defer rows.Close()
+	observations := make([]QuotaObservation, 0)
+	m := quotaObservationModel{AccountScope: key.accountScope, WindowKind: string(key.windowKind), LimitID: &key.limitID}
+	for rows.Next() {
+		if err := rows.Scan(&m.ObservationID, &m.Source, &m.LimitName, &m.UsedPercent, &m.WindowMinutes, &m.ResetsAtMS,
+			&m.PlanType, &m.Validity, &m.RejectionReason, &m.FirstObservedAtMS, &m.LastObservedAtMS, &m.SampleCount,
+			&m.RequestID, &m.SessionID, &m.SourceFileID, &m.FirstSourceGeneration, &m.FirstSourceOffset, &m.SourceGeneration, &m.SourceOffset); err != nil {
+			return nil, err
+		}
+		observation, err := quotaObservationFromModel(m)
 		if err != nil {
 			return nil, err
 		}
 		observations = append(observations, observation)
 	}
-	return observations, nil
+	return observations, rows.Err()
 }
 
-func quotaQueryWindowEvidence(
-	ctx context.Context,
-	database *gorm.DB,
-	key quotaProjectionKey,
-) ([]QuotaArbitrationEvidence, error) {
-	var models []quotaArbitrationEvidenceModel
-	if err := database.WithContext(ctx).Where(
-		"account_scope = ? AND window_kind = ? AND limit_id = ?",
-		key.accountScope, string(key.windowKind), key.limitID,
-	).Order("observation_id").Find(&models).Error; err != nil {
-		return nil, err
+func scanQuotaEvidence(ctx context.Context, database *gorm.DB, key quotaProjectionKey, visit func(quotaArbitrationEvidenceModel) error) error {
+	rows, err := database.WithContext(ctx).Raw(`SELECT observation_id, window_generation, disposition, reason, explanation_code
+		FROM quota_arbitration_evidence WHERE account_scope=? AND window_kind=? AND limit_id=?
+		ORDER BY observation_id`, key.accountScope, string(key.windowKind), key.limitID).Rows()
+	if err != nil {
+		return err
 	}
-	evidence := make([]QuotaArbitrationEvidence, 0, len(models))
-	for _, model := range models {
+	defer rows.Close()
+	m := quotaArbitrationEvidenceModel{AccountScope: key.accountScope, WindowKind: string(key.windowKind), LimitID: key.limitID}
+	for rows.Next() {
+		if err := rows.Scan(&m.ObservationID, &m.WindowGeneration, &m.Disposition, &m.Reason, &m.ExplanationCode); err != nil {
+			return err
+		}
+		if err := visit(m); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}
+
+func quotaQueryWindowEvidence(ctx context.Context, database *gorm.DB, key quotaProjectionKey) ([]QuotaArbitrationEvidence, error) {
+	evidence := make([]QuotaArbitrationEvidence, 0)
+	err := scanQuotaEvidence(ctx, database, key, func(model quotaArbitrationEvidenceModel) error {
 		item, err := quotaEvidenceFromModel(model)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		evidence = append(evidence, item)
-	}
-	return evidence, nil
+		return nil
+	})
+	return evidence, err
 }
 
 func cloneQuotaQuerySourceState(value SourceState) *SourceState {

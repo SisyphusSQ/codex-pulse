@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,6 +30,7 @@ type ReportingPage struct {
 	Authority bool
 }
 type ReportingSource struct {
+	SkipCoverage                      bool
 	OpenCodeSourceIDs                 []string
 	OpenCodeIncomplete                bool
 	HomeID, Path, DeviceID, Partition string
@@ -590,8 +592,26 @@ func (r *Repository) ReportingStatus(ctx context.Context, provider string, sourc
 			if state.TokenScanState == "complete" {
 				status.Status = "ready"
 			}
-			if err := db.Table("light_token_timed AS t").Select("MIN(t.observed_at_ms) AS start,MAX(t.observed_at_ms) AS end").Joins("JOIN light_sessions s ON s.session_id=t.session_id AND s.active_token_generation=t.generation").Where("t.observed_at_ms >= ?", source.StartAtMS).Scan(&coverage).Error; err != nil {
+			if source.SkipCoverage {
+				return nil
+			}
+			// 用时间索引从两端寻找活动代的首尾。两次读取共享同一快照。
+			boundary := func(order string, dst **int64) error {
+				err := db.Table("light_token_timed AS t").Select("t.observed_at_ms").
+					Joins("JOIN light_sessions s ON s.session_id=t.session_id AND s.active_token_generation=t.generation").
+					Where("t.observed_at_ms >= ?", source.StartAtMS).Order(order).Limit(1).Row().Scan(dst)
+				if errors.Is(err, sql.ErrNoRows) {
+					return nil
+				}
 				return err
+			}
+			if err := boundary("t.observed_at_ms ASC", &coverage.Start); err != nil {
+				return err
+			}
+			if coverage.Start != nil {
+				if err := boundary("t.observed_at_ms DESC", &coverage.End); err != nil {
+					return err
+				}
 			}
 		} else {
 			var snapshot struct{ CollectedAtMS int64 }
@@ -632,6 +652,9 @@ func (r *Repository) ReportingStatus(ctx context.Context, provider string, sourc
 				}
 				status.CollectedAtMS = &dashboard.CollectedAtMS
 			}
+			if source.SkipCoverage {
+				return nil
+			}
 			if err := db.Table(table).Select("MIN(occurred_at_ms) AS start,MAX(occurred_at_ms) AS end").Where("occurred_at_ms >= ?", source.StartAtMS).Scan(&coverage).Error; err != nil {
 				return err
 			}
@@ -639,6 +662,35 @@ func (r *Repository) ReportingStatus(ctx context.Context, provider string, sourc
 		status.CoverageStartMS = coverage.Start
 		status.CoverageEndMS = coverage.End
 		return nil
+	})
+	return
+}
+
+// ReportingHasHistory 只探测已保存的事实。独立的在线额度可能先于本地会话到达。
+func (r *Repository) ReportingHasHistory(ctx context.Context, provider string) (present bool, err error) {
+	var tables []string
+	switch provider {
+	case "codex":
+		tables = []string{"light_index_state", "light_sessions", "quota_observations", "reset_credit_snapshots", "codex_paid_credits"}
+	case "cursor":
+		tables = []string{"cursor_sessions", "cursor_usage_events", "cursor_dashboard_snapshots", "cursor_dashboard_quota_observations", "cursor_dashboard_usage_events"}
+	case "grok":
+		tables = []string{"grok_sessions", "grok_usage_events", "grok_billing_snapshots", "grok_billing_quota_observations"}
+	case "dsh":
+		tables = []string{"dsh_sessions", "dsh_usage_events"}
+	case "agy":
+		tables = []string{"agy_sessions", "agy_usage_events", "agy_quota_snapshots", "agy_quota_observations"}
+	case reportingv1.OpenCodeProvider:
+		tables = []string{"opencode_sources"}
+	default:
+		return false, ErrReportingSource
+	}
+	query := "SELECT EXISTS(SELECT 1 FROM agent_provider_snapshots WHERE provider=?)"
+	for _, table := range tables {
+		query += " OR EXISTS(SELECT 1 FROM " + table + ")"
+	}
+	err = r.database.ViewSnapshot(ctx, func(_ context.Context, db *gorm.DB) error {
+		return db.Raw(query, provider).Row().Scan(&present)
 	})
 	return
 }

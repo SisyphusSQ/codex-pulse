@@ -1,13 +1,25 @@
 # SQLite GORM Migration、Backup 与 WriteUnit 验证 Runbook
 
-## 当前验证结果
+## TOO-804 OpenCode 轻量状态读取（v48）
+
+v48 追加 `opencode-unknown-usage-index`，checksum 为 `a202688a5a5ae5cd1fdb66360a684142a436eb706acce95b061a89a0f5587d13`。只对 `known=0` 建立 `idx_opencode_unknown_usage`。独立的 reporting.db 在打开时幂等创建 `idx_reporting_checkpoints_provider`。检查自动缺失且无历史的来源时不再逐行扫描其他来源的检查点。
+
+运行 `TestReportingUpgradePreservesV46Facts` 验证含历史事实的数据库经 v47 升至 v48 后的读回、备份和覆盖边界。运行 `TestRuntimeSchemaRequiredIndexesServeQueries`、`TestReportingHistoryUsesProviderIndex` 验证分页、OpenCode 和检查点查询计划。
+
+## TOO-804 额度事实与上报索引（v47）
+
+本机数据库追加 `quota-revisions-and-reporting-indexes`，checksum 固定为 `db9a2f44f7fc5a330e906653e86e8f3a00325950d68e1ef9b63b055d19bf1de3`。v46 及之前的目录和 checksum 保持原值。迁移创建 `quota_revisions`、来源表触发器和两个时间加 ID 的分页索引。原有事实无需回填，未写入的域从零开始。原始事实、投影、证据、关联和余额写入随事务提交一起推进对应版本，回滚不推进版本。
+
+用已备份的 v46 副本升级，读回 `schema_migrations`、两条分页查询计划和事实数，再检查同一事务回滚、已有证据删除、窗口边界和账户切换。回退使用升级前的一致备份和匹配版本的 Helper，保留新库以便对账。不要删迁移行或原地降级。实测记录见 [TOO-804](too-804-helper-cpu.md)。
+
+## 历史验证结果
 
 - 记录时间：2026-07-14 23:28 CST
 - 对应 Issue：TOO-249、TOO-250、TOO-253、TOO-254、TOO-255
 - 当前结论：`PASS`；Pure Go Store、v2 retention、v3 durable ingest、v4 attribution 与 v5 pricing/cost schema 均已按 append-only migration 合并并完成 main post-merge 验证。
 - 已验证：Pure Go GORM Store/Repository、fresh/legacy/v1/v2/v3/v4/current-v5 migration、v1～v5 checksum freeze、history drift/newer/divergence、全 pending rollback、modernc backup/restore、目录持久化发布、typed WriteUnit、durable ingest、attribution 与 pricing/cost STRICT/FK/index contract、默认应用 bootstrap、Pure Go race、全仓 test/vet/race、harness/project/version 与完整 `make verify`。
 - 后续要求：新增 migration 必须继续 append-only 并冻结各版本 checksum；不得重算 v1～v32 history。
-- 当前 application schema version 为 34；v34 名固定为 `codex-quota-history-association`，checksum 冻结为 `74e453f11f46fb98dc052c1d7ac77ce80b4b103a5963ea7fd8f8a032c3c9784e`。v33 `codex-subscription-accounts` checksum 继续冻结为 `2cb5ad03c0a51a480712df402bb962cbc0990c2826501f8abfcf6f47b8409518`；v32 checksum 继续冻结为 `0aedee7a707f37b27a1249886b260cad7cbe1da35ea4ad302b45f27c4d430f52`。
+- 当时的 application schema version 为 34；v34 名固定为 `codex-quota-history-association`，checksum 冻结为 `74e453f11f46fb98dc052c1d7ac77ce80b4b103a5963ea7fd8f8a032c3c9784e`。v33 `codex-subscription-accounts` checksum 继续冻结为 `2cb5ad03c0a51a480712df402bb962cbc0990c2826501f8abfcf6f47b8409518`；v32 checksum 继续冻结为 `0aedee7a707f37b27a1249886b260cad7cbe1da35ea4ad302b45f27c4d430f52`。
 - v34 在启动期 transaction 内创建 `codex_quota_history_association_generations` 与 `codex_quota_history_associations`，只持久可撤销关联和单调 revision；不复制、不改写、不删除 legacy quota observations。
 - v33 在启动期 transaction 内创建 `codex_subscription_detected_accounts`、`codex_subscription_manual_entries`、`codex_subscription_links` 及 email/updated 辅助索引，并为既有 `codex_account_scopes` 回填公开 UUID detected row（`automatic_plan_state=unavailable`）。legacy `account_scope=default` 不在 scopes 表中，严禁回填。专用订阅表可以保存 detected/manual email；binding、quota、日志和 Proto 仍不得暴露 private scope、原始 accountId 或凭据。
 - v32 重建 quota/reset/schedule/claim/attempt 的 FK closure，保留 legacy `account_scope='default'` 事实且不写入 `codex_account_binding`；迁移末尾执行 `PRAGMA foreign_key_check`。SQLite binding 只持久化 64 位 lowercase hex `account_scope`、binding state 与 generation，不保存原始 accountId、token、JWT。

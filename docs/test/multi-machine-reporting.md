@@ -2,6 +2,10 @@
 
 总体方案：[多机汇总与 Web](../design/details/multi-machine-reporting/README.md)。确定性开发证据使用隔离 SQLite 与 synthetic/empty Home；2026-10-03 补充了本机真实 Home Live E2E，以及 DEV SeekDB/MySQL 协议与 Tailscale 三机 HTTP 联调，见文末。各证据不能互相替代，不代表三台原生 App 全矩阵或正式部署已验收。2026-10-03 之后的中心结构 v4 见 [center-query-retention-20261003.md](center-query-retention-20261003.md) 与 [center-query-handoff-20261003.md](center-query-handoff-20261003.md)；v0.15.3 / schema v5 见 [account-cycle-tokens.md](account-cycle-tokens.md)；v0.16.0 / v0.16.1 见 [dsh-provider.md](dsh-provider.md)。这些指针不是把本文改写成最新现行版本，也不是新的验收日。
 
+## TOO-804 后台同步
+
+[真实 Home 对照与固定快照重放](too-804-helper-cpu.md)覆盖自动缺失来源、恢复、分页确认、最新额度和覆盖区间。验收需同时核对全量任务状态、实际事实和待发队列。心跳降频后，确认批次数不能用来代替导出事实数。
+
 ## 聚焦开发入口
 
 ```sh

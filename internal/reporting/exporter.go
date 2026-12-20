@@ -9,6 +9,7 @@ import (
 	reportingv1 "github.com/SisyphusSQ/codex-pulse/api/codexpulse/reporting/v1"
 	"github.com/SisyphusSQ/codex-pulse/internal/opencodeprovider"
 	"github.com/SisyphusSQ/codex-pulse/internal/preferences"
+	"github.com/SisyphusSQ/codex-pulse/internal/providercontrol"
 	"github.com/SisyphusSQ/codex-pulse/internal/store"
 )
 
@@ -16,6 +17,7 @@ type Preferences interface {
 	LoadPreferences(context.Context) (preferences.Snapshot, error)
 }
 type Exporter struct {
+	providers   providercontrol.StateReader
 	repository  *store.Repository
 	preferences Preferences
 	state       *State
@@ -126,7 +128,11 @@ func (e *Exporter) Page(ctx context.Context, provider, after string, start int64
 }
 
 func (e *Exporter) Status(ctx context.Context, provider string, start int64) (reportingv1.DeviceStatus, error) {
+	return e.status(ctx, provider, start, true)
+}
+func (e *Exporter) status(ctx context.Context, provider string, start int64, coverage bool) (reportingv1.DeviceStatus, error) {
 	source, err := e.source(ctx, provider, start)
+	source.SkipCoverage = !coverage
 	if errors.Is(err, store.ErrReportingProviderDisabled) {
 		return reportingv1.DeviceStatus{Provider: provider, Status: "disabled"}, nil
 	}

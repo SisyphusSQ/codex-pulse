@@ -65,7 +65,9 @@ const (
 	applicationSchemaV44Version = 44
 	applicationSchemaV45Version = 45
 	applicationSchemaV46Version = 46
-	applicationSchemaVersion    = applicationSchemaV46Version
+	applicationSchemaV47Version = 47
+	applicationSchemaV48Version = 48
+	applicationSchemaVersion    = applicationSchemaV48Version
 )
 
 // ApplicationSchemaVersion 返回当前二进制支持的 schema，不访问数据库。
@@ -388,6 +390,12 @@ var applicationMigrations = []migrationDefinition{
 	}},
 	{version: applicationSchemaV46Version, name: "codex-owned-usage", apply: func(ctx context.Context, tx *gorm.DB) error {
 		return tx.WithContext(ctx).Exec(storelight.AddPriorColumn).Error
+	}},
+	{version: applicationSchemaV47Version, name: "quota-revisions-and-reporting-indexes", apply: func(ctx context.Context, tx *gorm.DB) error {
+		return storeschema.EnsureObjects(ctx, tx, quotaRevisionObjects)
+	}},
+	{version: applicationSchemaV48Version, name: "opencode-unknown-usage-index", apply: func(ctx context.Context, tx *gorm.DB) error {
+		return storeschema.EnsureObjects(ctx, tx, openCodeUnknownUsageObjects)
 	}},
 }
 
@@ -929,7 +937,7 @@ func verifyApplicationSchema(ctx context.Context, transaction *gorm.DB) error {
 		schedulerSchemaObjects, lifecycleSchemaObjects,
 		currentQuotaSchemaObjects(), quotaProjectionSchemaObjectsV32, quotaScheduleSchemaObjectsV32,
 		currentAccountBindingSchemaObjects(),
-		metricsSchemaObjects, quotaPerformanceSchemaObjects,
+		metricsSchemaObjects, quotaPerformanceSchemaObjects, quotaRevisionObjects, openCodeUnknownUsageObjects,
 		storelight.CurrentSchemaObjects(),
 		currentAGYProviderSchemaObjects(),
 		dshMissingUsageObjects, agyCapacityObjects,
@@ -1359,6 +1367,10 @@ func applicationSchemaChecksumSpec(version int) (schemaChecksumSpec, bool) {
 		}, true
 	case applicationSchemaV43Version:
 		return schemaChecksumSpec{version: applicationSchemaV43Version, name: "agy-capacity-catalog", objectGroups: [][]storeschema.Object{agyCapacityObjects}}, true
+	case applicationSchemaV48Version:
+		return schemaChecksumSpec{version: applicationSchemaV48Version, name: "opencode-unknown-usage-index", objectGroups: [][]storeschema.Object{openCodeUnknownUsageObjects}}, true
+	case applicationSchemaV47Version:
+		return schemaChecksumSpec{version: applicationSchemaV47Version, name: "quota-revisions-and-reporting-indexes", objectGroups: [][]storeschema.Object{quotaRevisionObjects}}, true
 	case applicationSchemaV46Version:
 		return schemaChecksumSpec{version: applicationSchemaV46Version, name: "codex-owned-usage", leadingLines: []string{storelight.AddPriorColumn}}, true
 	case applicationSchemaV45Version:
