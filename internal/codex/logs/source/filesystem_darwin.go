@@ -233,25 +233,33 @@ func openAtNoFollow(rootDescriptor int, relativePath string, finalDirectory bool
 		strings.HasPrefix(relativePath, ".."+string(filepath.Separator)) {
 		return -1, ErrUnsafeSource
 	}
+	if relativePath == "." && !finalDirectory {
+		return -1, ErrUnsupportedFile
+	}
+	// macOS 15+ 可在一次 openat 中拒绝路径任意层的符号链接。
+	// 超出单次系统调用路径长度时仍逐层打开。
+	flags := unix.O_RDONLY | unix.O_CLOEXEC | unix.O_NOFOLLOW_ANY
+	if finalDirectory {
+		flags |= unix.O_DIRECTORY
+	} else {
+		flags |= unix.O_NONBLOCK
+	}
+	fd, err := unix.Openat(rootDescriptor, relativePath, flags, 0)
+	if !errors.Is(err, unix.ENAMETOOLONG) {
+		return fd, err
+	}
 	current, err := unix.Dup(rootDescriptor)
 	if err != nil {
 		return -1, err
 	}
 	unix.CloseOnExec(current)
-	if relativePath == "." {
-		if !finalDirectory {
-			_ = unix.Close(current)
-			return -1, ErrUnsupportedFile
-		}
-		return current, nil
-	}
 	components := strings.Split(relativePath, string(filepath.Separator))
 	for index, component := range components {
 		if component == "" || component == "." || component == ".." {
 			_ = unix.Close(current)
 			return -1, ErrUnsafeSource
 		}
-		flags := unix.O_RDONLY | unix.O_CLOEXEC | unix.O_NOFOLLOW
+		flags := unix.O_RDONLY | unix.O_CLOEXEC | unix.O_NOFOLLOW_ANY
 		isLast := index == len(components)-1
 		if !isLast || finalDirectory {
 			flags |= unix.O_DIRECTORY

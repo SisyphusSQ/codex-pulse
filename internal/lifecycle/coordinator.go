@@ -23,6 +23,7 @@ var (
 type ReconcileReason string
 
 const (
+	ReconcileManual       ReconcileReason = "manual"
 	ReconcileUserResume   ReconcileReason = "user_resume"
 	ReconcileSystemWake   ReconcileReason = "system_wake"
 	ReconcileSourceChange ReconcileReason = "source_change"
@@ -70,6 +71,7 @@ type command struct {
 	generation int64
 	scope      store.LifecyclePauseScope
 	available  bool
+	reason     ReconcileReason
 	response   chan commandResult
 }
 
@@ -150,7 +152,13 @@ func (coordinator *Coordinator) SourceChanged(
 	eventID string,
 	available bool,
 ) (store.SchedulerLifecycle, error) {
-	return coordinator.submit(command{ctx: ctx, kind: commandSourceChanged, eventID: eventID, available: available})
+	return coordinator.submit(command{ctx: ctx, kind: commandSourceChanged, eventID: eventID, available: available, reason: ReconcileSourceChange})
+}
+
+// ReconcileNow keeps an explicit request distinct from an automatic source
+// check while preserving sleep, pause, generation and event replay semantics.
+func (coordinator *Coordinator) ReconcileNow(ctx context.Context, eventID string) (store.SchedulerLifecycle, error) {
+	return coordinator.submit(command{ctx: ctx, kind: commandSourceChanged, eventID: eventID, available: true, reason: ReconcileManual})
 }
 
 func (coordinator *Coordinator) Recover(
@@ -249,7 +257,7 @@ func (coordinator *Coordinator) execute(value command) (store.SchedulerLifecycle
 	case commandWake:
 		return coordinator.reconcile(value.ctx, current, value.eventID, ReconcileSystemWake, true)
 	case commandSourceChanged:
-		return coordinator.sourceChanged(value.ctx, current, value.eventID, value.available)
+		return coordinator.sourceChanged(value.ctx, current, value.eventID, value.available, value.reason)
 	case commandRecover:
 		return coordinator.recover(value.ctx, current, value.eventID)
 	case commandHomeChanged:
@@ -392,7 +400,7 @@ func (coordinator *Coordinator) sourceChanged(
 	ctx context.Context,
 	current store.SchedulerLifecycle,
 	eventID string,
-	available bool,
+	available bool, reason ReconcileReason,
 ) (store.SchedulerLifecycle, error) {
 	if available {
 		if current.SystemState == store.LifecycleSystemSleeping {
@@ -403,7 +411,7 @@ func (coordinator *Coordinator) sourceChanged(
 				next.SourceState = store.LifecycleSourceUnknown
 			})
 		}
-		return coordinator.reconcile(ctx, current, eventID, ReconcileSourceChange, false)
+		return coordinator.reconcile(ctx, current, eventID, reason, false)
 	}
 	if current.SourceState == store.LifecycleSourceUnavailable &&
 		current.Transition == store.LifecycleTransitionBlocked && eventTerminal(current.LastEventID, eventID) {

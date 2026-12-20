@@ -105,7 +105,7 @@ type CodexQuotaRefresher interface {
 }
 
 type CodexLocalRefresher interface {
-	RefreshLocal(context.Context) ComponentResult
+	RefreshLocal(context.Context, bool) ComponentResult
 }
 
 type CodexAdapter struct {
@@ -125,7 +125,7 @@ func (adapter *CodexAdapter) RefreshProvider(ctx context.Context, trigger string
 	observed := adapter.now().UnixMilli()
 	local := ComponentResult{Status: StatusSkippedUnavailable, ReasonCode: ReasonUnavailable}
 	if adapter != nil && adapter.local != nil {
-		local = adapter.local.RefreshLocal(ctx)
+		local = adapter.local.RefreshLocal(ctx, InteractiveTrigger(trigger))
 	}
 	quota := adapter.refreshCodexSource(ctx, quotaonline.RefreshSourceQuota, trigger)
 	reset := adapter.refreshCodexSource(ctx, quotaonline.RefreshSourceResetCredits, trigger)

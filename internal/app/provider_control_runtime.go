@@ -228,9 +228,9 @@ func (runtime *applicationControlRuntime) installAccountReaders() {
 	}
 }
 
-func (runtime *applicationControlRuntime) SetGlobalRefresh(orchestrator *providerrefresh.Orchestrator) {
+func (runtime *applicationControlRuntime) SetGlobalRefresh(orchestrator *providerrefresh.Orchestrator) <-chan struct{} {
 	if runtime == nil || orchestrator == nil {
-		return
+		return nil
 	}
 	runtime.mu.Lock()
 	runtime.orchestrator = orchestrator
@@ -244,11 +244,14 @@ func (runtime *applicationControlRuntime) SetGlobalRefresh(orchestrator *provide
 		orchestrator.BindCodex(providerrefresh.NewCodexAdapter(worker, worker, nil))
 	}
 	if spawnLoop {
+		ready := make(chan struct{})
 		go func() {
 			defer runtime.refreshLoopWG.Done()
-			runtime.runProviderRefreshLoop(orchestrator)
+			runtime.runProviderRefreshLoop(orchestrator, ready)
 		}()
+		return ready
 	}
+	return nil
 }
 
 func (runtime *applicationControlRuntime) AttachWorker(worker *applicationLifecycleRuntime) {
@@ -318,12 +321,10 @@ func (runtime *applicationControlRuntime) refreshDiscoveryAndWorkers(
 }
 
 func (runtime *applicationControlRuntime) runProviderRefreshLoop(
-	orchestrator *providerrefresh.Orchestrator,
+	orchestrator *providerrefresh.Orchestrator, ready chan<- struct{},
 ) {
-	if runtime == nil || orchestrator == nil || runtime.controlCtx == nil {
-		return
-	}
 	_, _ = orchestrator.Refresh(runtime.controlCtx, providerrefresh.TriggerStartup)
+	close(ready)
 	timer := time.NewTimer(providerDiscoveryInterval)
 	defer timer.Stop()
 	for {

@@ -494,10 +494,10 @@ type applicationBootstrapAwareReconcileRunner struct {
 
 type applicationLightIndexReconcileRunner struct {
 	mu      sync.RWMutex
-	trigger func()
+	trigger func(bool) bool
 }
 
-func (runner *applicationLightIndexReconcileRunner) setTrigger(trigger func()) {
+func (runner *applicationLightIndexReconcileRunner) setTrigger(trigger func(bool) bool) {
 	if runner == nil {
 		return
 	}
@@ -509,7 +509,7 @@ func (runner *applicationLightIndexReconcileRunner) setTrigger(trigger func()) {
 func (runner *applicationLightIndexReconcileRunner) RunReconcile(
 	ctx context.Context,
 	_ appLifecycle.ConfirmedHome,
-	_ appLifecycle.ReconcileReason,
+	reason appLifecycle.ReconcileReason,
 ) error {
 	if runner == nil || ctx == nil {
 		return ErrApplicationLifecycleRuntime
@@ -521,20 +521,18 @@ func (runner *applicationLightIndexReconcileRunner) RunReconcile(
 	trigger := runner.trigger
 	runner.mu.RUnlock()
 	if trigger != nil {
-		trigger()
+		trigger(reason == appLifecycle.ReconcileUserResume || reason == appLifecycle.ReconcileManual)
 	}
 	return nil
 }
 
-func (runtime *applicationLifecycleRuntime) triggerLightIndex() {
-	if runtime == nil {
-		return
-	}
+func (runtime *applicationLifecycleRuntime) triggerLightIndex(interactive bool) bool {
 	runtime.lightMu.Lock()
 	defer runtime.lightMu.Unlock()
-	if runtime.lightRun != nil {
-		_ = runtime.lightRun.Trigger()
+	if interactive {
+		return runtime.lightRun.Trigger()
 	}
+	return runtime.lightRun.TriggerBackground()
 }
 
 func (runner *applicationBootstrapAwareReconcileRunner) RunReconcile(

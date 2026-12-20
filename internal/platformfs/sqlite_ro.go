@@ -73,7 +73,9 @@ func SQLiteWALSignature(dbPath string) (string, bool) {
 	}
 	var walSize int64
 	var walMtime int64
-	if walInfo, err := os.Lstat(dbPath + "-wal"); err == nil && walInfo.Mode().IsRegular() {
+	// 只读连接也可能创建空 WAL。它没有提交帧，与缺失时的数据库内容相同。
+	// 非空 WAL 截断时签名仍会变化，checkpoint 写回则由主库的签名覆盖。
+	if walInfo, err := os.Lstat(dbPath + "-wal"); err == nil && walInfo.Mode().IsRegular() && walInfo.Size() > 0 {
 		walSize = walInfo.Size()
 		walMtime = walInfo.ModTime().UnixNano()
 	}

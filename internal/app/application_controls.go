@@ -190,7 +190,7 @@ func (runtime *applicationLifecycleRuntime) RunRuntimeAction(
 	case core.RuntimeActionResume:
 		state, err = runtime.coordinator.Resume(operationContext, eventID)
 	case core.RuntimeActionReconcile:
-		state, err = runtime.coordinator.SourceChanged(operationContext, eventID, true)
+		state, err = runtime.coordinator.ReconcileNow(operationContext, eventID)
 	default:
 		return core.RuntimeActionReceipt{}, basequery.NewValidationFailure("action", nil)
 	}

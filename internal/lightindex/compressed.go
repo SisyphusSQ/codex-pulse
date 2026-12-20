@@ -12,16 +12,15 @@ import (
 type compressedScanIdentity struct{ path, encoded, decoded string }
 
 func (runtime *Runtime) scanCompressedSession(ctx context.Context, home storelight.LightHomeIdentity, session storelight.LightSessionMetadata, discoverer rolloutInspector, reader *logsource.SnapshotReader, cached *storelight.LightSessionScanSnapshot, budget *scanSliceBudget) (bool, error) {
-	physical, err := discoverer.Inspect(ctx, *session.RolloutPath, nil)
-	if err != nil {
-		return false, err
-	}
 	previous := runtime.compressedScans[session.SessionID]
 	if cached.Pending == nil && cached.Active != nil && session.ScanState == "complete" &&
-		cached.Active.ParserVersion == throughput.ScanVersion(session.SpawnedAtMS()) && previous.path == physical.Path &&
-		previous.encoded == physical.Fingerprint.Digest && previous.decoded == cached.Active.Identity.FingerprintSHA256 {
-		same := true
-		if isPageScan(cached.Active.Identity.SourceFileID) {
+		cached.Active.ParserVersion == throughput.ScanVersion(session.SpawnedAtMS()) && previous.path == *session.RolloutPath &&
+		previous.decoded == cached.Active.Identity.FingerprintSHA256 {
+		same, err := discoverer.MatchesFingerprint(ctx, previous.path, previous.encoded)
+		if err != nil {
+			return false, err
+		}
+		if same && isPageScan(cached.Active.Identity.SourceFileID) {
 			h := runtime.pageHistory[session.SessionID]
 			same = h != nil
 			if same {
@@ -37,6 +36,10 @@ func (runtime *Runtime) scanCompressedSession(ctx context.Context, home storelig
 			}
 			return false, nil
 		}
+	}
+	physical, err := discoverer.Inspect(ctx, *session.RolloutPath, nil)
+	if err != nil {
+		return false, err
 	}
 	view, logical, err := reader.OpenZstdSnapshot(ctx, physical)
 	if err != nil {

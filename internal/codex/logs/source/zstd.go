@@ -1,6 +1,7 @@
 package source
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -27,6 +28,7 @@ type decodedSnapshot struct {
 	file              *os.File
 	decoder           *zstd.Decoder
 	input             *contextDecoder
+	buffered          *bufio.Reader
 	closeFile         func()
 	accountedBytes    int64
 }
@@ -57,12 +59,19 @@ func (reader *SnapshotReader) OpenZstdSnapshot(ctx context.Context, physical Sna
 	}
 	closeSource := func() { closeFile(); _ = root.Close() }
 	input := &contextDecoder{ctx: ctx, reader: io.NewSectionReader(file, 0, physical.Fingerprint.SizeBytes)}
-	decoder, err := zstd.NewReader(input, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(MaxZstdWindowBytes), zstd.WithDecoderLowmem(true))
+	// 合并解码器对帧头、块头的小读。计数器在缓冲区下层，预读也计入物理开销。
+	const replayBuffer = 64 << 10
+	bufferSize := replayBuffer
+	if physical.Fingerprint.SizeBytes >= 1<<20 {
+		bufferSize = 256 << 10
+	}
+	buffered := bufio.NewReaderSize(input, bufferSize)
+	decoder, err := zstd.NewReader(buffered, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(MaxZstdWindowBytes), zstd.WithDecoderLowmem(true))
 	if err != nil {
 		closeSource()
 		return nil, Snapshot{}, errors.Join(ErrInvalidCompressedSource, err)
 	}
-	v := &decodedSnapshot{physical: physical, reader: reader, file: file, decoder: decoder, input: input, closeFile: closeSource}
+	v := &decodedSnapshot{physical: physical, reader: reader, file: file, decoder: decoder, input: input, buffered: buffered, closeFile: closeSource}
 	view := *reader
 	view.decoded = v
 	success := false
@@ -91,12 +100,21 @@ func (reader *SnapshotReader) OpenZstdSnapshot(ctx context.Context, physical Sna
 	logical.Fingerprint = buildFingerprint(physical.Fingerprint.DeviceID, physical.Fingerprint.Inode, size+int64(len(prefix)), physical.Fingerprint.MTimeNS, int64(len(prefix)), hex.EncodeToString(sum[:]))
 	logical.Comparison = nil
 	v.logical = logical
-	input.reader = io.NewSectionReader(file, 0, physical.Fingerprint.SizeBytes)
-	if err := decoder.Reset(input); err != nil {
+	// 第二遍可能只读取页头，使用小缓冲避免放大预读。
+	if bufferSize > replayBuffer {
+		v.buffered = bufio.NewReaderSize(input, replayBuffer)
+	}
+	if err := v.rewind(); err != nil {
 		return nil, Snapshot{}, errors.Join(ErrInvalidCompressedSource, err)
 	}
 	success = true
 	return &view, logical, nil
+}
+
+func (v *decodedSnapshot) rewind() error {
+	v.input.reader = io.NewSectionReader(v.file, 0, v.physical.Fingerprint.SizeBytes)
+	v.buffered.Reset(v.input)
+	return v.decoder.Reset(v.buffered)
 }
 
 type contextDecoder struct {
@@ -157,8 +175,7 @@ func (reader *SnapshotReader) readDecoded(ctx context.Context, snapshot Snapshot
 		v.accountedBytes = v.input.bytes
 	}()
 	if start < v.base || start > v.base+int64(len(v.data)) {
-		v.input.reader = io.NewSectionReader(v.file, 0, v.physical.Fingerprint.SizeBytes)
-		if err := v.decoder.Reset(v.input); err != nil {
+		if err := v.rewind(); err != nil {
 			return result, err
 		}
 		if _, err := io.CopyN(io.Discard, contextReader(ctx, v.decoder), start); err != nil {

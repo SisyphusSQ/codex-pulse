@@ -1148,11 +1148,12 @@ func (c *Collector) readTrajectoryDB(
 		}
 	}
 
+	// 多行查询的 BLOB 只在本行内解码。跨行保存的字段均为自有字符串或数值。
 	if cols := platformfs.TableColumns(ctx, tx, "parent_references"); cols["data"] {
 		if rows, err := tx.QueryContext(ctx, "SELECT data FROM parent_references ORDER BY idx ASC"); err == nil {
 			defer rows.Close()
 			for rows.Next() {
-				var blob []byte
+				var blob sql.RawBytes
 				if rows.Scan(&blob) == nil && len(blob) > 0 {
 					if ref := decodeParentReferenceCascadeID(blob); ref != "" && ref != cascadeID {
 						out.ForkParentID = ref
@@ -1168,7 +1169,7 @@ func (c *Collector) readTrajectoryDB(
 		if rows, err := tx.QueryContext(ctx, "SELECT data FROM gen_metadata ORDER BY idx ASC"); err == nil {
 			defer rows.Close()
 			for rows.Next() {
-				var blob []byte
+				var blob sql.RawBytes
 				if rows.Scan(&blob) != nil || len(blob) == 0 {
 					continue
 				}
@@ -1287,7 +1288,7 @@ func selectTrajectoryUsageSteps(rows *sql.Rows, cascadeID string, genByStep map[
 	seen := make(map[int64]bool)
 	for rows.Next() {
 		var idx, status int64
-		var blob []byte
+		var blob sql.RawBytes
 		if err := rows.Scan(&idx, &status, &blob); err != nil {
 			continue
 		}

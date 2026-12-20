@@ -176,9 +176,7 @@ func openNormalRuntime(
 	if composition.runtimeInfo != nil {
 		composition.runtimeInfo.BindProviderSources(controlRuntime)
 	}
-	if composition.providerRefresh != nil {
-		controlRuntime.SetGlobalRefresh(composition.providerRefresh)
-	}
+	initialRefresh := controlRuntime.SetGlobalRefresh(composition.providerRefresh)
 	err = core.BindDependencies(service, core.ServiceConfig{
 		QuotaRefresh: controlRuntime, RuntimeControls: controlRuntime, SessionDeepIndex: controlRuntime,
 		AccountSnapshot: controlRuntime,
@@ -212,7 +210,7 @@ func openNormalRuntime(
 	reportingRuntime := &reporting.Runtime{}
 	reportingState, reportingErr := reporting.OpenState(ctx, filepath.Join(filepath.Dir(database.Config().Path), "reporting.db"))
 	if reportingErr == nil {
-		reportingRuntime = reporting.StartWithVersion(reportingState, reporting.NewExporter(composition.repository, preferenceStore, reportingState, controlRuntime).WithProviderStates(controller), config.HelperVersion)
+		reportingRuntime = reporting.StartAfterRefresh(reportingState, reporting.NewExporter(composition.repository, preferenceStore, reportingState, controlRuntime).WithProviderStates(controller), config.HelperVersion, initialRefresh)
 		if composition.agyQuota != nil {
 			composition.agyQuota.SetObservationNotifier(reportingRuntime.AGYQuotaUpdated)
 		}
