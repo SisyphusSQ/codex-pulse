@@ -137,3 +137,41 @@ func TestHeatmapReadPreservesFilteredFacts(t *testing.T) {
 		})
 	}
 }
+
+func TestCodexRoleFilterUsesPublishedSourceAndSeparatesTotals(t *testing.T) {
+	engine := centerfixture.Engine(t)
+	access := access_srv.NewAccess(access_repo.NewAccess(engine))
+	admin := centerfixture.Admin(t, access).Principal
+	client := centerfixture.Collector(t, access, admin, "synthetic")
+	reporting := reporting_srv.NewReporting(reporting_repo.NewReporting(engine))
+	stats := NewStatistics(statistics_repo.NewStatistics(engine))
+	for i, role := range []string{"exec", "fork", "agent", "subagent", ""} {
+		s := centerfixture.Snapshot()
+		s.SessionID = "role-" + role
+		s.SessionRole = role
+		c := centerfixture.Contribution(int64(i+1), 2000)
+		c.ID = reportingv1.ContributionID(s.Provider, s.SessionID, c, 0)
+		s.Contributions = []reportingv1.Contribution{c}
+		centerfixture.SendSnapshot(t, reporting, client, s)
+	}
+	for _, id := range []string{"", client.ID} {
+		for i, role := range []string{"exec", "fork", "agent", "subagent", "main"} {
+			q := statisticsTestQuery(t, url.Values{"provider": {"codex"}, "codex_role": {role}})
+			q.ClientID = id
+			page, e := stats.Sessions(t.Context(), admin, q)
+			if e != nil || len(page.Items) != 1 {
+				t.Fatalf("role %s: %v (%d)", role, e, len(page.Items))
+			}
+			if role != "main" && (page.Items[0].SessionRole == nil || *page.Items[0].SessionRole != role) {
+				t.Fatalf("missing %s badge", role)
+			}
+			want := []string{"1", "2", "3", "4", "5"}[i]
+			decimal(t, page.Totals.TotalTokens, want)
+			sources, err := stats.SourceUsage(t.Context(), admin, q)
+			if err != nil || len(sources.Items) != 1 {
+				t.Fatalf("sources %s: %v %+v", role, err, sources)
+			}
+			decimal(t, sources.Items[0].Totals.TotalTokens, want)
+		}
+	}
+}

@@ -31,6 +31,15 @@ func (r *Statistics) sessionFilter(q statistics_dto.StatisticsQuery, db *gorm.DB
 	if q.Provider != "" {
 		db = db.Where("s.provider = ?", q.Provider)
 	}
+	if q.CodexRole != "" {
+		role := r.engine.DB(db.Statement.Context).Table("pulse_session_capsules AS cr").Select("1").Where("cr.session_key=s.id")
+		if q.ClientID == "" {
+			role = role.Where("cr.kind='canonical' AND cr.id=s.id")
+		} else {
+			role = role.Joins("JOIN pulse_machine_usage_sources picked ON picked.source_id=cr.id AND picked.session_key=cr.session_key").Where("cr.kind='source' AND picked.client_id=?", q.ClientID)
+		}
+		db = db.Where("EXISTS (?)", codexRoleQuery(role, q.CodexRole))
+	}
 	if q.MatchedSessionKeys != nil {
 		db = db.Where("s.id IN ?", q.MatchedSessionKeys)
 	}
@@ -219,4 +228,12 @@ func (r *Statistics) SpawnBranches(ctx context.Context, root, client string) ([]
  WHERE e.kind=? AND e.client_id=? AND e.child_key<>?)
  SELECT branch_key,child_key FROM tree ORDER BY branch_key,child_key`, kind, client, root, root, kind, client, root).Scan(&branches).Error
 	return branches, err
+}
+
+// Each statistics scope must filter the same capsule it uses for totals.
+func codexRoleQuery(db *gorm.DB, role string) *gorm.DB {
+	if role == "main" {
+		return db.Where("COALESCE(cr.session_role,'') IN ('','main')")
+	}
+	return db.Where("cr.session_role=?", role)
 }

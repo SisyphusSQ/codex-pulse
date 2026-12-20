@@ -20,6 +20,7 @@ type LightHomeIdentity struct {
 }
 
 type LightSessionMetadata struct {
+	Origin             string
 	ParentSessionID    *string
 	SessionID          string
 	ThreadName         *string
@@ -84,6 +85,7 @@ type lightIndexStateModel struct {
 func (lightIndexStateModel) TableName() string { return "light_index_state" }
 
 type lightSessionModel struct {
+	Origin                string  `gorm:"column:origin"`
 	ParentSessionID       *string `gorm:"column:parent_session_id"`
 	SessionID             string  `gorm:"column:session_id;primaryKey"`
 	ThreadName            *string `gorm:"column:thread_name"`
@@ -276,7 +278,7 @@ func (repository *Repository) replaceLightMetadata(
 			}
 			delete(existing, session.SessionID)
 			model := lightSessionModel{
-				ParentSessionID: session.ParentSessionID, SessionID: session.SessionID, ThreadName: session.ThreadName, CWD: session.CWD,
+				Origin: session.Origin, ParentSessionID: session.ParentSessionID, SessionID: session.SessionID, ThreadName: session.ThreadName, CWD: session.CWD,
 				RolloutPath: session.RolloutPath, CreatedAtMS: session.CreatedAtMS, UpdatedAtMS: session.UpdatedAtMS,
 				RecencyAtMS: session.RecencyAtMS, MetadataGeneration: snapshot.Generation,
 				ScanState: "pending", RowUpdatedAtMS: snapshot.ReadyAtMS,
@@ -284,7 +286,7 @@ func (repository *Repository) replaceLightMetadata(
 			if err := transaction.WithContext(ctx).Clauses(clause.OnConflict{
 				Columns: []clause.Column{{Name: "session_id"}},
 				DoUpdates: clause.AssignmentColumns([]string{
-					"thread_name", "parent_session_id", "cwd", "rollout_path", "created_at_ms", "updated_at_ms",
+					"thread_name", "origin", "parent_session_id", "cwd", "rollout_path", "created_at_ms", "updated_at_ms",
 					"recency_at_ms", "metadata_generation", "row_updated_at_ms",
 				}),
 			}).Create(&model).Error; err != nil {
@@ -340,7 +342,7 @@ func lightMetadataSnapshotMatches(current map[string]lightSessionModel, snapshot
 }
 
 func lightSessionMetadataMatches(persisted lightSessionModel, candidate LightSessionMetadata) bool {
-	return equalLightString(persisted.ParentSessionID, candidate.ParentSessionID) && equalLightString(persisted.ThreadName, candidate.ThreadName) &&
+	return persisted.Origin == candidate.Origin && equalLightString(persisted.ParentSessionID, candidate.ParentSessionID) && equalLightString(persisted.ThreadName, candidate.ThreadName) &&
 		persisted.CWD == candidate.CWD &&
 		equalLightString(persisted.RolloutPath, candidate.RolloutPath) &&
 		persisted.CreatedAtMS == candidate.CreatedAtMS &&
@@ -516,7 +518,7 @@ func lightIndexStateFromModel(model lightIndexStateModel) LightIndexState {
 
 func lightSessionFromModel(model lightSessionModel) LightSessionMetadata {
 	return LightSessionMetadata{
-		ParentSessionID: model.ParentSessionID, SessionID: model.SessionID, ThreadName: model.ThreadName, CWD: model.CWD, RolloutPath: model.RolloutPath,
+		Origin: model.Origin, ParentSessionID: model.ParentSessionID, SessionID: model.SessionID, ThreadName: model.ThreadName, CWD: model.CWD, RolloutPath: model.RolloutPath,
 		CreatedAtMS: model.CreatedAtMS, UpdatedAtMS: model.UpdatedAtMS, RecencyAtMS: model.RecencyAtMS,
 		MetadataGeneration: model.MetadataGeneration, ActiveGeneration: model.ActiveTokenGeneration,
 		PendingGeneration: model.PendingGeneration, ScanState: model.ScanState,

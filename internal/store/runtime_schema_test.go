@@ -286,7 +286,7 @@ func TestRuntimeSchemaColumnsForeignKeysAndIndexes(t *testing.T) {
 		"light_sessions": {
 			"session_id", "thread_name", "cwd", "rollout_path", "created_at_ms", "updated_at_ms",
 			"recency_at_ms", "metadata_generation", "active_token_generation",
-			"pending_token_generation", "scan_state", "row_updated_at_ms", "parent_session_id",
+			"pending_token_generation", "scan_state", "row_updated_at_ms", "parent_session_id", "origin",
 		},
 		"light_token_scans": {
 			"session_id", "generation", "rollout_path", "source_file_id", "home_path", "home_device_id", "home_inode",

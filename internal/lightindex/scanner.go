@@ -171,6 +171,8 @@ type TokenScannerOptions struct {
 type TokenScanner struct {
 	missingHistory  bool
 	pageFirst       pageCounters
+	forkFirst       int64
+	forkBalance     counterKey
 	parentCounters  ParentCounters
 	parentCollector ParentCounters
 	parentID        string
@@ -466,6 +468,14 @@ func (scanner *TokenScanner) processLine(
 	// has no preceding balance. Only a source-proven fresh counter can start
 	// from zero there. Keep the currently published generation otherwise.
 	oldPageCharge, pageBoundary := scanner.pageFirst[endOffset]
+	if scanner.forkFirst != 0 && endOffset == scanner.forkFirst {
+		baseline, valid := forkBaseline(scanner.forkBalance, payload.Info.Total, payload.Info.Last)
+		if !valid {
+			result.pageGap = true
+			return
+		}
+		result.State.LastRaw = baseline
+	}
 	if pageBoundary && !pageCountersContinuous(result.State.LastRaw, current, payload.Info.Total, payload.Info.Last) {
 		result.pageGap = true
 		return

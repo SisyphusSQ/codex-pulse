@@ -316,3 +316,10 @@ func TestApplicationSchemaV49ChecksumIsFrozen(t *testing.T) {
 		t.Fatalf("v49 checksum %q, want %q", got, checksum)
 	}
 }
+
+func TestApplicationSchemaV50ChecksumIsFrozen(t *testing.T) {
+	const checksum = "f1640d2854a63e4f9321b479932c97b533e153f59a0f61ef316655dd5177b7cd"
+	if got := applicationSchemaChecksum(50); got != checksum {
+		t.Fatalf("v50 checksum %q, want %q", got, checksum)
+	}
+}

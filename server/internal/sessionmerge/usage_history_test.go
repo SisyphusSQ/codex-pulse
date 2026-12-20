@@ -135,3 +135,18 @@ func TestAGYModelArbitrationAcrossClients(t *testing.T) {
 		}
 	}
 }
+
+func TestCodexRoleSurvivesLegacyAndEquivalentCopies(t *testing.T) {
+	for _, role := range []string{"exec", "fork", "agent", "subagent"} {
+		old := reporting_dto.SourceSnapshot{ID: "old", Snapshot: reportingv1.SessionSnapshot{Provider: "codex", SessionID: "s", Complete: true, CodexUsageVersion: 1}}
+		tagged := old
+		tagged.ID = "current"
+		tagged.Snapshot.SessionRole = role
+		if got := ProtectUsage(tagged.Snapshot, old.Snapshot, 0); got.SessionRole != role {
+			t.Fatal(role, got.SessionRole)
+		}
+		if got := DecideSnapshot([]reporting_dto.SourceSnapshot{old, tagged}, &old); got.Conflict || got.Source.ID != tagged.ID {
+			t.Fatal(role, got)
+		}
+	}
+}

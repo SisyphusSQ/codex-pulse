@@ -594,6 +594,13 @@ func TestCodexTreeUsesFilteredOwnUsageAndSelectedCollectors(t *testing.T) {
 		decimal(t, tree.DescendantTokens, "40")
 		decimal(t, tree.TreeTokens, "51")
 		decimal(t, tree.Children[0].OwnTokens, "17")
+		filtered := q
+		filtered.Provider, filtered.CodexRole = "codex", "main"
+		child, e := stats.Session(t.Context(), admin, filtered, reportingv1.Key("codex", "child"))
+		if e != nil {
+			t.Fatalf("child drilldown with root role: %v", e)
+		}
+		decimal(t, child.Session.Totals.TotalTokens, "17")
 		summary, err := stats.Summary(t.Context(), admin, q)
 		if err != nil {
 			t.Fatal(err)

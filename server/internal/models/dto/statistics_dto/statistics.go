@@ -8,6 +8,7 @@ type SpawnBranch struct{ BranchKey, ChildKey string }
 type StatisticsQuery struct {
 	// MatchedSessionKeys 只由 service 的字面搜索结果设置；nil 保留原会话子查询。
 	MatchedSessionKeys []string
+	CodexRole          string
 	StartAtMS          int64
 	EndAtMS            int64
 	TimeZone           string

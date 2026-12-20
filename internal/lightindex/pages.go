@@ -28,11 +28,12 @@ type historyBase struct {
 	Bytes   int64  `json:"end_byte_offset"`
 }
 type pageMeta struct {
-	Source  json.RawMessage `json:"source"`
-	Fork    string          `json:"forked_from_id"`
-	ID      string          `json:"id"`
-	Session string          `json:"session_id"`
-	Base    *historyBase    `json:"history_base"`
+	Source      json.RawMessage `json:"source"`
+	ForkOrdinal int64           `json:"forked_from_ordinal_exclusive"`
+	Fork        string          `json:"forked_from_id"`
+	ID          string          `json:"id"`
+	Session     string          `json:"session_id"`
+	Base        *historyBase    `json:"history_base"`
 }
 
 func (m pageMeta) belongsTo(id string) bool {
@@ -42,7 +43,21 @@ func (m pageMeta) belongsTo(id string) bool {
 	return m.ID == id
 }
 func (m pageMeta) isSpawned() bool {
-	return m.Fork != "" || bytes.Contains(m.Source, []byte(`"subagent"`))
+	return bytes.Contains(m.Source, []byte(`"subagent"`))
+}
+
+func (m pageMeta) standaloneAgent() bool {
+	var source struct {
+		Subagent json.RawMessage `json:"subagent"`
+	}
+	if json.Unmarshal(m.Source, &source) != nil {
+		return false
+	}
+	if string(source.Subagent) == `"review"` {
+		return true
+	}
+	var fields map[string]string
+	return json.Unmarshal(source.Subagent, &fields) == nil && len(fields) == 1 && fields["other"] == "guardian"
 }
 
 type pageSegment struct {
@@ -53,6 +68,11 @@ type pageSegment struct {
 type pageHistory struct {
 	head         string
 	base         historyBase
+	fork         *historyBase
+	forkSources  []logsource.Snapshot
+	forkID       string
+	forkOrdinal  int64
+	balance      counterKey
 	parents      []pageSegment // oldest first, no source content
 	headSnapshot logsource.Snapshot
 	streamDigest string
@@ -205,35 +225,62 @@ func parentBoundary(path, id string, meta pageMeta, b historyBase) (historyBase,
 			return b, true
 		}
 	}
+	// The first physical page of a fork has no suffix but its ordinals
+	// already include the inherited prefix.
+	if meta.Fork != "" && meta.Base != nil && meta.ForkOrdinal == meta.Base.Ordinal {
+		if b.Ordinal <= meta.ForkOrdinal {
+			return historyBase{}, false
+		}
+		b.Ordinal -= meta.ForkOrdinal
+	}
 	return b, meta.ID == b.Thread
 }
 
-func rolloutCandidates(ctx context.Context, home, id, thread string) (paths []string, err error) {
-	for _, dir := range []string{"sessions", "archived_sessions"} {
-		root := filepath.Join(home, dir)
-		err = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
-			if err != nil {
-				if path == root && errors.Is(err, fs.ErrNotExist) {
+// Lazily enumerate once per scan pass. A missing predecessor can reappear
+// on the next pass, so never persist negative results across refreshes.
+type rolloutIndex struct {
+	byRoot  map[string][]string
+	renamed []string
+}
+
+func (index *rolloutIndex) candidates(ctx context.Context, home, id, thread string) ([]string, error) {
+	if index.byRoot == nil {
+		var next rolloutIndex
+		next.byRoot = map[string][]string{}
+
+		for _, dir := range []string{"sessions", "archived_sessions"} {
+			root := filepath.Join(home, dir)
+			err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+				if err != nil {
+					if path == root && errors.Is(err, fs.ErrNotExist) {
+						return nil
+					}
+					return err
+				}
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				if entry.IsDir() || !(strings.HasSuffix(path, ".jsonl") || strings.HasSuffix(path, ".jsonl.zst")) {
 					return nil
 				}
-				return err
-			}
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			if entry.IsDir() || !(strings.HasSuffix(path, ".jsonl") || strings.HasSuffix(path, ".jsonl.zst")) {
+				if name := canonicalRolloutName.FindStringSubmatch(entry.Name()); name != nil {
+					next.byRoot[name[1]] = append(next.byRoot[name[1]], path)
+				} else {
+					next.renamed = append(next.renamed, path)
+				}
 				return nil
+			})
+			if err != nil {
+				return nil, err
 			}
-			if strings.Contains(entry.Name(), id) || strings.Contains(entry.Name(), thread) || !canonicalRolloutName.MatchString(entry.Name()) {
-				paths = append(paths, path)
-			}
-			return nil
-		})
-		if err != nil {
-			return nil, err
 		}
+		*index = next
 	}
-	return paths, nil
+	// Legacy page names can carry only the physical thread UUID.
+	if thread != id {
+		return slices.Concat(index.byRoot[id], index.byRoot[thread], index.renamed), nil
+	}
+	return slices.Concat(index.byRoot[id], index.renamed), nil
 }
 func inspectParent(ctx context.Context, r *logsource.SnapshotReader, ins rolloutInspector, path, id string, b historyBase) (seg pageSegment, meta pageMeta, match bool, err error) {
 	physical, err := ins.Inspect(ctx, path, nil)
@@ -269,6 +316,25 @@ func inspectParent(ctx context.Context, r *logsource.SnapshotReader, ins rollout
 	return
 }
 func (h *pageHistory) unchanged(ctx context.Context, ins rolloutInspector) (bool, error) {
+	for i, src := range h.forkSources {
+		same, err := ins.Unchanged(ctx, src.Path, src)
+		if err == nil && !same && !strings.HasSuffix(src.Path, ".zst") {
+			// Use the same append proof as an incremental rollout scan. Nothing
+			// after the validated fork boundary is ever read as a child event.
+			var current logsource.Snapshot
+			current, err = ins.Inspect(ctx, src.Path, &src)
+			if err == nil && forkAppended(src, current) {
+				h.forkSources[i] = current
+				continue
+			}
+		}
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		}
+		if err != nil || !same {
+			return false, err
+		}
+	}
 	for _, p := range h.parents {
 		same, err := ins.Unchanged(ctx, p.physical.Path, p.physical)
 		if errors.Is(err, fs.ErrNotExist) {
@@ -280,8 +346,9 @@ func (h *pageHistory) unchanged(ctx context.Context, ins rolloutInspector) (bool
 	}
 	return true, nil
 }
-func resolvePages(ctx context.Context, home storelight.LightHomeIdentity, id string, head logsource.Snapshot, b historyBase, r *logsource.SnapshotReader, ins rolloutInspector, cached *pageHistory) (*pageHistory, error) {
-	if cached != nil && cached.head == head.Path && cached.base == b {
+func resolvePages(ctx context.Context, home storelight.LightHomeIdentity, id string, head logsource.Snapshot, leaf pageMeta, r *logsource.SnapshotReader, ins rolloutInspector, cached *pageHistory, index *rolloutIndex) (*pageHistory, error) {
+	b := *leaf.Base
+	if cached != nil && cached.forkID == leaf.Fork && cached.forkOrdinal == leaf.ForkOrdinal && cached.head == head.Path && cached.base == b {
 		same, err := cached.unchanged(ctx, ins)
 		if err != nil {
 			return nil, err
@@ -293,15 +360,27 @@ func resolvePages(ctx context.Context, home storelight.LightHomeIdentity, id str
 	if b.Thread == "" || b.Bytes <= 0 || b.Ordinal <= 0 {
 		return nil, errPageHistory
 	}
-	h := &pageHistory{head: head.Path, base: b}
-	paths, err := rolloutCandidates(ctx, home.Path, id, b.Thread)
-	if err != nil {
-		return nil, err
+	h := &pageHistory{head: head.Path, base: b, forkID: leaf.Fork, forkOrdinal: leaf.ForkOrdinal}
+	if leaf.Fork != "" && (leaf.Fork == id || leaf.ForkOrdinal < 0 || leaf.ID != id || leaf.ForkOrdinal == 0 && leaf.Fork != b.Thread) {
+		return nil, errPageHistory
 	}
 	used := map[string]bool{head.Path: true}
 	for {
 		if b.Thread == "" || b.Bytes <= 0 || b.Ordinal <= 0 {
 			return nil, errPageHistory
+		}
+		if leaf.Fork != "" && (b.Ordinal <= leaf.ForkOrdinal || leaf.ForkOrdinal == 0) {
+			if leaf.ForkOrdinal != 0 && b.Ordinal != leaf.ForkOrdinal {
+				return nil, errPageHistory
+			}
+			if err := h.resolveFork(ctx, home, id, b, r, ins, index); err != nil {
+				return nil, err
+			}
+			break
+		}
+		paths, err := index.candidates(ctx, home.Path, id, b.Thread)
+		if err != nil {
+			return nil, err
 		}
 		var selected pageSegment
 		var next *historyBase
@@ -311,12 +390,16 @@ func resolvePages(ctx context.Context, home storelight.LightHomeIdentity, id str
 			}
 			p, meta, ok, err := inspectParent(ctx, r, ins, path, id, b)
 			if err != nil {
+				name := filepath.Base(path)
+				if ctx.Err() == nil && !meta.belongsTo(id) && !strings.Contains(name, id) && !strings.Contains(name, b.Thread) && !canonicalRolloutName.MatchString(name) {
+					continue
+				}
 				return nil, err
 			}
 			if !ok {
 				continue
 			}
-			if selected.end != 0 {
+			if meta.Fork != leaf.Fork || meta.ForkOrdinal != leaf.ForkOrdinal || selected.end != 0 {
 				return nil, errPageHistory
 			}
 			selected = p
@@ -328,6 +411,9 @@ func resolvePages(ctx context.Context, home storelight.LightHomeIdentity, id str
 		used[selected.physical.Path] = true
 		h.parents = append(h.parents, selected)
 		if next == nil {
+			if leaf.Fork != "" {
+				return nil, errPageHistory
+			}
 			break
 		}
 		b = *next
@@ -342,6 +428,7 @@ type pageReader struct {
 	history        *pageHistory
 	segments       []pageSegment
 	firstCounters  pageCounters
+	forkFirst      int64
 	snapshot       logsource.Snapshot
 	compressedView *logsource.SnapshotReader
 	compressedPath string
@@ -349,7 +436,7 @@ type pageReader struct {
 }
 
 func newPageReader(ctx context.Context, r, leaf *logsource.SnapshotReader, ins rolloutInspector, h *pageHistory, s logsource.Snapshot) (*pageReader, error) {
-	if len(h.parents) > 0 && h.headSnapshot.Fingerprint.Digest != s.Fingerprint.Digest {
+	if (len(h.parents) > 0 || h.fork != nil) && h.headSnapshot.Fingerprint.Digest != s.Fingerprint.Digest {
 		counters, err := initialPageCounters(ctx, leaf, s)
 		if err != nil {
 			return nil, err
@@ -368,6 +455,9 @@ func newPageReader(ctx context.Context, r, leaf *logsource.SnapshotReader, ins r
 		for offset, old := range seg.counters {
 			if offset <= seg.end {
 				p.firstCounters[start+offset] = old
+				if h.fork != nil && (p.forkFirst == 0 || start+offset < p.forkFirst) {
+					p.forkFirst = start + offset
+				}
 			}
 		}
 		start += seg.end
@@ -376,7 +466,11 @@ func newPageReader(ctx context.Context, r, leaf *logsource.SnapshotReader, ins r
 		}
 	}
 	p.snapshot.SourceFileID = storelight.PageSourcePrefix + s.SourceFileID
-	if len(h.parents) == 0 {
+	if h.fork != nil {
+		p.snapshot.SourceFileID = storelight.ForkSourcePrefix + s.SourceFileID
+		// Parent appends and recompression cannot change the validated cut.
+		fmt.Fprintf(hash, "fork:%s:%v:%v\n", h.forkID, *h.fork, h.balance)
+	} else if len(h.parents) == 0 {
 		p.snapshot.SourceFileID = storelight.PageGapSourcePrefix + s.SourceFileID
 		fmt.Fprint(hash, "unverified")
 	}
@@ -449,7 +543,7 @@ func (p *pageReader) parentReader(ctx context.Context, seg pageSegment) (*logsou
 }
 func pageCoverageMissing(reader tokenRangeReader) bool {
 	pages, ok := reader.(*pageReader)
-	return ok && len(pages.history.parents) == 0
+	return ok && pages.history.fork == nil && len(pages.history.parents) == 0
 }
 
 // Each batch stays within one physical segment, with a logical offset across
@@ -527,7 +621,23 @@ func (runtime *Runtime) scanRolloutView(ctx context.Context, home storelight.Lig
 	if err != nil {
 		return false, err
 	}
-	if meta.Base == nil || meta.Base.Thread != session.SessionID && (meta.Base.Thread == meta.Fork || session.ParentSessionID != nil && *session.ParentSessionID == meta.Base.Thread) {
+	// Standalone Guardian and Review rollouts can carry the task's session_id.
+	// They are independently billable only when their own ID and fresh counter agree.
+	if session.Origin == "subagent" {
+		if meta.ID != session.SessionID || meta.Base != nil || meta.Fork != "" || !meta.standaloneAgent() {
+			return false, errPageHistory
+		}
+		total, last, _, err := firstRequest(ctx, view, head)
+		if err != nil {
+			return false, err
+		}
+		if total != last {
+			return false, errPageHistory
+		}
+	} else if session.Origin != "" && (meta.ID != session.SessionID || !meta.belongsTo(session.SessionID) || meta.isSpawned()) {
+		return false, errPageHistory
+	}
+	if meta.Base == nil || meta.Base.Thread != session.SessionID && session.ParentSessionID != nil && *session.ParentSessionID == meta.Base.Thread {
 		if runtime.singleFiles == nil {
 			runtime.singleFiles = map[string]string{}
 		}
@@ -538,8 +648,9 @@ func (runtime *Runtime) scanRolloutView(ctx context.Context, home storelight.Lig
 	if !meta.belongsTo(session.SessionID) {
 		return false, errPageHistory
 	}
-	h, err := resolvePages(ctx, home, session.SessionID, head, *meta.Base, root, ins, runtime.pageHistory[session.SessionID])
+	h, err := runtime.rolloutHistory(ctx, home, session.SessionID, head, meta, root, ins)
 	if errors.Is(err, errPageHistory) {
+		delete(runtime.pageHistory, session.SessionID)
 		// A head-only scan can preserve independently observed suffix deltas.
 		// Never replace a verified prefix with a suffix of unknown overlap.
 		active := cached.Active
@@ -550,7 +661,7 @@ func (runtime *Runtime) scanRolloutView(ctx context.Context, home storelight.Lig
 				decision := DecideRefresh(checkpointFromStoredScan(*active), homeIdentity(home), fileIdentity(identityFromSnapshot(home, head)), active.ParserVersion)
 				oldSingleFile = decision.Kind == RefreshReuse || decision.Kind == RefreshAppend
 			}
-			if !sameGap && !oldSingleFile {
+			if !sameGap && (!oldSingleFile || meta.Fork != "") {
 				return false, err
 			}
 		}

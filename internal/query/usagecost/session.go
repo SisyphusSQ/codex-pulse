@@ -930,12 +930,16 @@ func mapSessionItem(
 	if err != nil {
 		return SessionItem{}, err
 	}
+	titleReason := string(record.TitleReason)
+	if record.CodexRole != "" {
+		titleReason = "role:" + record.CodexRole
+	}
 	return SessionItem{
 		CacheHitRate: &cacheHitRate,
 		Throughput:   throughputValue,
 		SessionID:    record.SessionID, DisplayTitle: record.DisplayTitle,
 		TitleConfidence: string(record.TitleConfidence), TitleSource: string(record.TitleSource),
-		TitleReason: string(record.TitleReason), Activity: string(record.Activity),
+		TitleReason: titleReason, Activity: string(record.Activity),
 		Project: AttributionValue{
 			ID:          cloneStringPointer(record.Project.ProjectID),
 			DisplayName: cloneStringPointer(record.Project.DisplayName),

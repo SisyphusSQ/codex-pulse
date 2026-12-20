@@ -53,7 +53,7 @@ describe('server records and explicit project relationship',()=>{
    }
    return success(records([session(root,'根任务')]));
   });
-  render(<OperationNotifications><QueryClientProvider client={createQueryClient()}><MemoryRouter><Sessions /></MemoryRouter></QueryClientProvider></OperationNotifications>);
+  render(<OperationNotifications><QueryClientProvider client={createQueryClient()}><MemoryRouter initialEntries={['/sessions?provider=codex&codex_role=main']}><Sessions /></MemoryRouter></QueryClientProvider></OperationNotifications>);
   const user=userEvent.setup();await user.click(await screen.findByRole('button',{name:'根任务'}));
   await user.click(await screen.findByText(/直接子代理/));
   await user.click(screen.getByRole('button',{name:new RegExp(child.slice(0,12))}));
@@ -61,6 +61,7 @@ describe('server records and explicit project relationship',()=>{
   await user.click(screen.getByRole('button',{name:'返回父会话'}));
   await screen.findByRole('heading',{name:'根任务'});
   const detailURLs=fetcher.mock.calls.map(([path])=>new URL(String(path),'http://localhost')).filter(url=>url.pathname.endsWith('/'+child)||url.pathname.endsWith('/'+root));
+  expect(detailURLs.every(url=>!url.searchParams.has('codex_role'))).toBe(true);
   expect(new Set(detailURLs.map(url=>url.search)).size).toBe(1);
  });
  it('paginates and searches on Server, keeps full totals, opens escaped session details',async()=>{
@@ -189,4 +190,24 @@ describe('server records and explicit project relationship',()=>{
   expect(screen.queryByText(/agy_local/)).not.toBeInTheDocument();
  });
 
+});
+
+it('按 Codex 来源请求会话列表并在切换平台后清除来源',async()=>{
+ fetcher.mockImplementation(async path=>{
+  const url=new URL(String(path),'http://localhost');
+  if(url.pathname==='/api/v1/devices/status')return success([]);
+  return success(records([{...session('exec','命令任务'),session_role:'exec'}],1,1));
+ });
+ render(<OperationNotifications><QueryClientProvider client={createQueryClient()}><MemoryRouter initialEntries={['/sessions?provider=codex&codex_role=exec']}><Sessions /></MemoryRouter></QueryClientProvider></OperationNotifications>);
+ await screen.findByRole('button',{name:'命令任务'});
+ const lastList=()=>fetcher.mock.calls.map(([p])=>new URL(String(p),'http://localhost')).filter(p=>p.pathname==='/api/v1/sessions').at(-1);
+ expect(lastList()?.searchParams.get('codex_role')).toBe('exec');
+ const user=userEvent.setup();
+ await user.click(screen.getByRole('combobox',{name:'Codex 会话来源'}));
+ await user.click(await screen.findByText('Fork'));
+ await waitFor(()=>expect(lastList()?.searchParams.get('codex_role')).toBe('fork'));
+ expect(lastList()?.searchParams.get('page')).toBe('1');
+ await user.click(screen.getByRole('combobox',{name:'Provider'}));
+ await user.click(await screen.findByText('全部平台'));
+ await waitFor(()=>expect(lastList()?.searchParams.has('codex_role')).toBe(false));
 });

@@ -14,7 +14,7 @@ import (
 
 func sessionRolePointer(role string) *string {
 	switch role {
-	case "main", "subagent", "swarm_worker", "side_question":
+	case "exec", "agent", "fork", "main", "subagent", "swarm_worker", "side_question":
 		return new(role)
 	default:
 		return nil

@@ -45,24 +45,24 @@ func TestOpenCodeQueueRetainedForOlderCenter(t *testing.T) {
 	if err := state.Enqueue(ctx, "center", "sweep", openCode); err != nil {
 		t.Fatal(err)
 	}
-	first, err := state.nextCompatible(ctx, "center", true)
+	first, err := state.next(ctx, "center")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := state.Enqueue(ctx, "center", "sweep", testSnapshot()); err != nil {
 		t.Fatal(err)
 	}
-	legacy, err := state.nextCompatible(ctx, "center", false)
+	legacy, err := state.nextCompatible(ctx, "center", syncCapabilities{})
 	if err != nil || legacy.BatchID == first.BatchID {
 		t.Fatalf("legacy batch = %q, err = %v", legacy.BatchID, err)
 	}
 	if err := state.Ack(ctx, legacy, reportingv1.Receipt{Version: 1, BatchID: legacy.BatchID, ReceivedAtMS: 3000}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := state.nextCompatible(ctx, "center", false); !errors.Is(err, gorm.ErrRecordNotFound) {
+	if _, err := state.nextCompatible(ctx, "center", syncCapabilities{}); !errors.Is(err, gorm.ErrRecordNotFound) {
 		t.Fatalf("OpenCode batch remains selectable: %v", err)
 	}
-	resumed, err := state.nextCompatible(ctx, "center", true)
+	resumed, err := state.next(ctx, "center")
 	if err != nil || resumed.BatchID != first.BatchID || string(resumed.Body) != string(first.Body) {
 		t.Fatalf("OpenCode retry changed: %v", err)
 	}

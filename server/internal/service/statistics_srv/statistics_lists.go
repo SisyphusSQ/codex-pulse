@@ -129,6 +129,8 @@ func (s *Statistics) Session(ctx context.Context, p access_dto.Principal, q stat
 	if !statisticsKey(key) {
 		return result, utils.ErrBadParamInput
 	}
+	// 来源是列表筛选项。精确定位时允许从主会话进入其他角色的子会话。
+	q.CodexRole = ""
 	q.SessionKey = key
 	err = s.repository.Snapshot(ctx, func(ctx context.Context) error {
 		read, err := s.readFor(ctx, q, "session")
@@ -344,6 +346,7 @@ func (s *Statistics) sessionTree(ctx context.Context, q statistics_dto.Statistic
 	}
 	q.SessionKey = ""
 	q.Search = ""
+	q.CodexRole = ""
 	q.MatchedSessionKeys = make([]string, 0, len(edges))
 	assigned := make(map[string]string, len(edges))
 	for _, edge := range edges {

@@ -1,7 +1,6 @@
 package reporting
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"slices"
@@ -422,19 +421,12 @@ func (r *Runtime) cycle(ctx context.Context, cfg credentialSettings) (again bool
 				deferred = ErrBatchDeferred
 				break
 			}
-			item, err := r.state.nextCompatible(ctx, cfg.partition(), caps.OpenCodeSummary, priority...)
+			item, err := r.state.nextCompatible(ctx, cfg.partition(), caps, priority...)
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				break
 			}
 			if err != nil {
 				return err
-			}
-			// Outbox bodies are generated JSON. An exact unescaped field name cannot match a title string.
-			if !caps.CodexRolloutPages && bytes.Contains(item.Body, []byte(`"basis":"matched_rollout_page"`)) {
-				return ErrProtocol
-			}
-			if !caps.CodexOwnership && bytes.Contains(item.Body, []byte(`"codex_ownership":`)) {
-				return ErrProtocol
 			}
 			receipt, err := client.Upload(ctx, cfg.Credential, item)
 			if err != nil {
@@ -657,7 +649,11 @@ func (r *Runtime) cycle(ctx context.Context, cfg credentialSettings) (again bool
 				continue
 			}
 		}
-		more, unavailable, err := r.exportSessions(ctx, cfg, provider, now, caps.CodexSpawnUsage)
+		more, unavailable, err := r.exportSessions(ctx, cfg, provider, now, caps)
+		if errors.Is(err, ErrBatchDeferred) {
+			missing = true
+			continue
+		}
 		again = again || more
 		missing = missing || unavailable
 		unavailableProviders[provider] = unavailableProviders[provider] || unavailable
@@ -768,7 +764,10 @@ func (r *Runtime) cycle(ctx context.Context, cfg credentialSettings) (again bool
 		return false, ErrUnavailable
 	}
 	if pending.PendingBatches > 0 {
-		_, eligible := r.state.nextCompatible(ctx, cfg.partition(), caps.OpenCodeSummary)
+		_, eligible := r.state.nextCompatible(ctx, cfg.partition(), caps)
+		if errors.Is(eligible, gorm.ErrRecordNotFound) && cfg.State == "ready" {
+			cfg.State = "partial"
+		}
 		again = again || eligible == nil
 	}
 	if exporter != nil && exporter.providers != nil && generation != exporter.providers.Generation() {
@@ -850,7 +849,7 @@ func (r *Runtime) exportFacts(ctx context.Context, cfg credentialSettings, provi
 	}
 	return changed, false, nil
 }
-func (r *Runtime) exportSessions(ctx context.Context, cfg credentialSettings, provider string, now int64, spawnSupported bool) (again, missing bool, err error) {
+func (r *Runtime) exportSessions(ctx context.Context, cfg credentialSettings, provider string, now int64, caps syncCapabilities) (again, missing bool, err error) {
 	homeID, err := r.source.Partition(ctx, provider)
 	if errors.Is(err, store.ErrReportingSource) {
 		return false, !errors.Is(err, store.ErrReportingProviderDisabled), nil
@@ -870,8 +869,8 @@ func (r *Runtime) exportSessions(ctx context.Context, cfg credentialSettings, pr
 	incremental = incremental && provider == "codex"
 	if incremental {
 		s := &r.codexSweep
-		if s.partition != cfg.partition() || s.homeID != homeID || s.start != cfg.HistoryStartAtMS || s.spawn != spawnSupported {
-			*s = codexSweep{partition: cfg.partition(), homeID: homeID, start: cfg.HistoryStartAtMS, spawn: spawnSupported}
+		if s.partition != cfg.partition() || s.homeID != homeID || s.start != cfg.HistoryStartAtMS || s.spawn != caps.CodexSpawnUsage {
+			*s = codexSweep{partition: cfg.partition(), homeID: homeID, start: cfg.HistoryStartAtMS, spawn: caps.CodexSpawnUsage}
 		}
 		page, err = exporter.page(ctx, provider, cursor.After, cfg.HistoryStartAtMS, s)
 		if err == nil && cursor.After == "" {
@@ -888,8 +887,11 @@ func (r *Runtime) exportSessions(ctx context.Context, cfg credentialSettings, pr
 	}
 	cursor.Authority = cursor.Authority && page.Authority
 	for _, snap := range page.Sessions {
-		if !spawnSupported && (snap.CodexUsageVersion != 0 || snap.ParentSessionKey != "") {
-			return false, false, ErrProtocol
+		if !caps.CodexRoles && (snap.SessionRole == "exec" || snap.SessionRole == "agent" || snap.SessionRole == "fork") {
+			return false, false, ErrBatchDeferred
+		}
+		if !caps.CodexSpawnUsage && (snap.CodexUsageVersion != 0 || snap.ParentSessionKey != "") {
+			return false, false, ErrBatchDeferred
 		}
 		if snap.HomeID != homeID {
 			return false, false, store.ErrReportingSource
