@@ -40,6 +40,7 @@ func TestEnsureApplicationSchemaCreatesStrictRuntimeTables(t *testing.T) {
 		"codex_account_binding",
 		"codex_account_scope_key",
 		"codex_account_scopes",
+		"codex_export_changes",
 		"codex_paid_credits",
 		"codex_quota_history_association_generations",
 		"codex_quota_history_associations",
@@ -388,7 +389,8 @@ func TestRuntimeSchemaColumnsForeignKeysAndIndexes(t *testing.T) {
 		"quota_observation_receipts": {
 			"observation_id", "segment_observation_id", "sample_sha256",
 		},
-		"quota_revisions": {"domain", "revision"},
+		"codex_export_changes": {"revision", "session_id"},
+		"quota_revisions":      {"domain", "revision"},
 		"quota_current": {
 			"account_scope", "window_kind", "limit_id", "observation_id", "effective_used_percent",
 			"window_minutes", "resets_at_ms", "window_generation", "selected_source", "freshness_state",
@@ -499,6 +501,7 @@ func TestRuntimeSchemaColumnsForeignKeysAndIndexes(t *testing.T) {
 		"idx_agy_quota_observations_window",
 		"idx_agy_sessions_activity",
 		"idx_agy_sessions_project",
+		"idx_agy_usage_session_time",
 		"idx_agy_usage_time",
 		"idx_api_subscription_balance_period",
 		"idx_api_subscription_quota_period",
@@ -551,9 +554,11 @@ func TestRuntimeSchemaColumnsForeignKeysAndIndexes(t *testing.T) {
 		"idx_quota_arbitration_evidence_observation",
 		"idx_quota_current_freshness",
 		"idx_quota_observation_receipts_segment",
+		"idx_quota_observations_capacity",
 		"idx_quota_observations_current",
 		"idx_quota_observations_projection",
 		"idx_quota_observations_reporting",
+		"idx_quota_observations_request",
 		"idx_quota_observations_source_position",
 		"idx_reset_credit_snapshots_current",
 		"idx_reset_credit_snapshots_reporting",
@@ -716,6 +721,10 @@ func TestRuntimeSchemaRequiredIndexesServeQueries(t *testing.T) {
 	)
 	healthJobQuery, healthJobArguments := buildHealthEventsQuery(HealthEventFilter{JobID: &jobID}, 10)
 	queries := []queryPlanCase{
+		{"SEARCH codex_export_changes USING INTEGER PRIMARY KEY", "SELECT session_id FROM codex_export_changes WHERE revision>=?", []any{1}},
+		{"idx_agy_usage_session_time", "SELECT * FROM agy_usage_events WHERE external_session_id=? ORDER BY occurred_at_ms,event_id", []any{"session"}},
+		{"idx_quota_observations_capacity", "SELECT * FROM quota_observations WHERE account_scope=? AND source='app_server' AND first_observed_at_ms BETWEEN ? AND ? ORDER BY first_observed_at_ms,observation_id", []any{"default", 1, 42}},
+		{"idx_quota_observations_request", "SELECT * FROM quota_observations WHERE account_scope=? AND source=? AND source_file_id IS NULL AND window_kind=? AND limit_id=? AND session_id IS NULL AND source_generation=? AND request_id=? ORDER BY source_offset DESC, observation_id DESC LIMIT 1", []any{"default", "wham", "primary", "codex", 0, "request"}},
 		{"idx_quota_observations_reporting", "SELECT * FROM quota_observations WHERE last_observed_at_ms >= ? AND (last_observed_at_ms, observation_id) > (?, ?) ORDER BY last_observed_at_ms, observation_id LIMIT 100", []any{0, 100, "a"}},
 		{"idx_reset_credit_snapshots_reporting", "SELECT * FROM reset_credit_snapshots WHERE observed_at_ms >= ? AND (observed_at_ms, snapshot_id) > (?, ?) ORDER BY observed_at_ms, snapshot_id LIMIT 50", []any{0, 100, "a"}},
 		{"idx_opencode_unknown_usage", "SELECT EXISTS(SELECT 1 FROM opencode_usage WHERE source_id IN (?,?) AND (occurred_at_ms >= ? OR occurred_at_ms=0) AND known=0)", []any{"a", "b", 100}},

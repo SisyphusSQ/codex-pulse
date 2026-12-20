@@ -76,6 +76,12 @@ func TestRuntimeCompressedRebuildRestartFailureAndRecovery(t *testing.T) {
 	if err != nil || b.Generation != a.Generation || b.Checkpoint.PhysicalBytesRead != a.Checkpoint.PhysicalBytesRead {
 		t.Fatal("unchanged archive rescanned", err)
 	}
+	var obs RefreshObservation
+	r.observeRefresh = func(v RefreshObservation) { obs = v }
+	_, complete, err := r.scanBudgetedSlice(t.Context(), home, &scanContinuation{}, false)
+	if err != nil || !complete || obs.Unchanged != 1 || obs.BytesRead != 0 {
+		t.Fatal("unchanged compressed slice did not reuse the verified archive", obs, err)
+	}
 	r = makeRuntime()
 	refresh()
 	b, err = repository.ActiveLightTokenScan(t.Context(), "one")

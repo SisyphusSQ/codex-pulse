@@ -1,5 +1,13 @@
 # SQLite GORM Migration、Backup 与 WriteUnit 验证 Runbook
 
+## TOO-806 会话变更和额度请求索引（v49）
+
+v49 追加 `incremental-codex-export`，checksum 为 `7197bd978fbcdc036a71c1ce9a6a018f36104ff738a49b45027688353d4c1a27`。新增 `codex_export_changes` 与同事务写入的变更触发器。已有会话不回填，首次扫描读取全部。在线请求按 `request_id` 及来源位置倒序建立部分索引。AGY 用量增加会话与时间索引，Codex 在线额度增加账号与首次观测时间索引。既有事实和 reporting.db 的格式不变。回退旧版需恢复升级前应用库备份。
+
+本分支未发布过 v49，第一阶段临时测试用的 v49 校验和不同。复测使用新的 v48 副本，不能直接沿用第一阶段的测试库。
+
+用 `TestReportingUpgradePreservesV46Facts` 验证连续升级，`TestRuntimeSchemaRequiredIndexesServeQueries` 验证请求查询计划，`TestCodexIncrementalSweep` 验证翻页与重启，`TestQuotaAppendMatchesFullArbitration` 和 `TestQuotaAppendSequence` 校验增量结果、回滚和证据失效。
+
 ## TOO-804 OpenCode 轻量状态读取（v48）
 
 v48 追加 `opencode-unknown-usage-index`，checksum 为 `a202688a5a5ae5cd1fdb66360a684142a436eb706acce95b061a89a0f5587d13`。只对 `known=0` 建立 `idx_opencode_unknown_usage`。独立的 reporting.db 在打开时幂等创建 `idx_reporting_checkpoints_provider`。检查自动缺失且无历史的来源时不再逐行扫描其他来源的检查点。

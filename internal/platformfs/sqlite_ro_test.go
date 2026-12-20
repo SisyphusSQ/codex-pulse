@@ -69,3 +69,41 @@ func TestOpenReadOnlySQLiteAndWALSignature(t *testing.T) {
 		}
 	}
 }
+
+func TestSQLiteWALSignatureIgnoresOnlyEmptyCompanion(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "source.db")
+	write := func(name, body string) {
+		t.Helper()
+		if err := os.WriteFile(name, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	signature := func() string {
+		t.Helper()
+		s, ok := SQLiteWALSignature(path)
+		if !ok {
+			t.Fatal("missing database signature")
+		}
+		return s
+	}
+	write(path, "db")
+	initial := signature()
+	write(path+"-wal", "")
+	if signature() != initial {
+		t.Fatal("empty WAL invalidated an unchanged database")
+	}
+	write(path+"-wal", "frames")
+	frames := signature()
+	if frames == initial {
+		t.Fatal("WAL growth missed")
+	}
+	write(path+"-wal", "")
+	if signature() == frames {
+		t.Fatal("WAL truncation missed")
+	}
+	write(path, "checkpoint")
+	if signature() == initial {
+		t.Fatal("main database change missed")
+	}
+}

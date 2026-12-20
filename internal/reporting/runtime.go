@@ -20,26 +20,36 @@ import (
 // before closing reporting.db; no process or scheduler survives the owning App.
 const syncCapabilitiesTTL = 5 * time.Minute
 
+// operations 串行保护。只在完整一轮成功落盘后推进，重启时从全量校验恢复。
+type codexSweep struct {
+	partition, homeID string
+	start             int64
+	spawn             bool
+	since, next       int64
+}
+
 type Runtime struct {
-	state          *State
-	source         Source
-	ctx            context.Context
-	cancel         context.CancelFunc
-	done           chan struct{}
-	shutdownDone   chan struct{}
-	wake           chan struct{}
-	agyQuotaDirty  atomic.Bool
-	operations     sync.Mutex
-	cycleMu        sync.Mutex
-	cycleCancel    context.CancelFunc
-	closeOnce      sync.Once
-	closeErr       error
-	version        string
-	capsEndpoint   string
-	capsCredential string
-	capsValue      syncCapabilities
-	capsCheckedAt  time.Time
-	lastStatusKey  string
+	codexSweep            codexSweep
+	state                 *State
+	source                Source
+	ctx                   context.Context
+	cancel                context.CancelFunc
+	done                  chan struct{}
+	shutdownDone          chan struct{}
+	wake                  chan struct{}
+	agyQuotaDirty         atomic.Bool
+	initialRefreshPending atomic.Bool
+	operations            sync.Mutex
+	cycleMu               sync.Mutex
+	cycleCancel           context.CancelFunc
+	closeOnce             sync.Once
+	closeErr              error
+	version               string
+	capsEndpoint          string
+	capsCredential        string
+	capsValue             syncCapabilities
+	capsCheckedAt         time.Time
+	lastStatusKey         string
 }
 
 func (r *Runtime) invalidateCapabilities() {
@@ -67,12 +77,19 @@ func Start(state *State, source Source) *Runtime {
 	return StartWithVersion(state, source, "development")
 }
 func StartWithVersion(state *State, source Source, version string) *Runtime {
+	return StartAfterRefresh(state, source, version, nil)
+}
+
+// StartAfterRefresh lets the first automatic export see refreshed identities
+// and usage. Pending uploads, full sync, explicit wakes and shutdown never wait.
+func StartAfterRefresh(state *State, source Source, version string, ready <-chan struct{}) *Runtime {
 	if version == "" {
 		version = "development"
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	r := &Runtime{version: version, state: state, source: source, ctx: ctx, cancel: cancel, done: make(chan struct{}), shutdownDone: make(chan struct{}), wake: make(chan struct{}, 1)}
-	go r.run()
+	r.initialRefreshPending.Store(ready != nil)
+	go r.run(ready)
 	return r
 }
 func (r *Runtime) Status(ctx context.Context) (Status, error) {
@@ -91,7 +108,11 @@ func (r *Runtime) signal() {
 // AGYQuotaUpdated 只合并唤醒请求，配额采集不等待上报锁或网络。
 func (r *Runtime) AGYQuotaUpdated() {
 	r.agyQuotaDirty.Store(true)
-	r.signal()
+	// 启动期间只记账，第一次 cycle 会消费。先写 dirty 再看等待标记，
+	// 与 run 先清标记再消费的顺序配对，不丢失跨越启动边界的通知。
+	if !r.initialRefreshPending.Load() {
+		r.signal()
+	}
 }
 func (r *Runtime) stopCycle() {
 	r.cycleMu.Lock()
@@ -134,6 +155,7 @@ func (r *Runtime) Pair(ctx context.Context, request PairRequest) (Status, error)
 	if err := r.state.saveSettings(ctx, cfg); err != nil {
 		return Status{}, ErrUnavailable
 	}
+	r.codexSweep = codexSweep{}
 	r.invalidateCapabilities()
 	return r.state.Status(ctx)
 }
@@ -174,6 +196,7 @@ func (r *Runtime) Configure(ctx context.Context, request ConfigureRequest) (Stat
 		return Status{}, ErrPending
 	}
 	if request.ClearPending {
+		r.codexSweep = codexSweep{}
 		if err := r.state.clearPending(ctx, cfg.partition()); err != nil {
 			return Status{}, ErrUnavailable
 		}
@@ -263,9 +286,15 @@ func (r *Runtime) Close(ctx context.Context) error {
 		return ctx.Err()
 	}
 }
-func (r *Runtime) run() {
+func (r *Runtime) run(ready <-chan struct{}) {
 	defer close(r.done)
 	delay := time.Duration(0)
+	if ready != nil {
+		if status, err := r.state.Status(r.ctx); err == nil && status.Enabled && status.PendingBatches == 0 && status.FullSyncState != "running" {
+			// 一次性上限，慢来源或离线服务不会持续阻塞首轮同步。
+			delay = 5 * time.Second
+		}
+	}
 	retry := time.Second
 	timer := time.NewTimer(delay)
 	defer timer.Stop()
@@ -274,7 +303,12 @@ func (r *Runtime) run() {
 		case <-r.ctx.Done():
 			return
 		case <-r.wake:
+		case <-ready:
 		case <-timer.C:
+		}
+		if ready != nil {
+			ready = nil
+			r.initialRefreshPending.Store(false)
 		}
 		if !timer.Stop() {
 			select {
@@ -831,7 +865,21 @@ func (r *Runtime) exportSessions(ctx context.Context, cfg credentialSettings, pr
 	if cursor.NextDueAtMS > now {
 		return false, false, nil
 	}
-	page, err := r.source.Page(ctx, provider, cursor.After, cfg.HistoryStartAtMS)
+	var page ExportPage
+	exporter, incremental := r.source.(*Exporter)
+	incremental = incremental && provider == "codex"
+	if incremental {
+		s := &r.codexSweep
+		if s.partition != cfg.partition() || s.homeID != homeID || s.start != cfg.HistoryStartAtMS || s.spawn != spawnSupported {
+			*s = codexSweep{partition: cfg.partition(), homeID: homeID, start: cfg.HistoryStartAtMS, spawn: spawnSupported}
+		}
+		page, err = exporter.page(ctx, provider, cursor.After, cfg.HistoryStartAtMS, s)
+		if err == nil && cursor.After == "" {
+			s.next = page.codexNextRevision
+		}
+	} else {
+		page, err = r.source.Page(ctx, provider, cursor.After, cfg.HistoryStartAtMS)
+	}
 	if errors.Is(err, store.ErrReportingSource) {
 		return false, !errors.Is(err, store.ErrReportingProviderDisabled), nil
 	}
@@ -881,6 +929,10 @@ func (r *Runtime) exportSessions(ctx context.Context, cfg credentialSettings, pr
 	}
 	if err := r.state.saveCursor(ctx, cursor); err != nil {
 		return false, false, ErrUnavailable
+	}
+	if incremental && !again {
+		r.codexSweep.since = r.codexSweep.next
+		r.codexSweep.next = 0
 	}
 	return again, false, nil
 }

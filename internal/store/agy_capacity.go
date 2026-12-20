@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"sort"
 
 	"gorm.io/gorm"
 
@@ -47,35 +48,46 @@ func (r *Repository) AGYCapacityCatalogs(ctx context.Context, start, at int64) (
 	return
 }
 
-// AGYCapacityFacts 复用正式上报投影的贡献 ID，不产生第二套事实身份。
-func (r *Repository) AGYCapacityFacts(ctx context.Context, source ReportingSource, from, through int64) (ids []string, complete bool, err error) {
-	complete = true
-	after := ""
-	for {
-		page, e := r.ReportingPage(ctx, "agy", source, after)
-		if e != nil {
-			return nil, false, e
-		}
-		complete = complete && page.Authority
-		for _, session := range page.Sessions {
-			complete = complete && session.Complete
-			for _, f := range session.Contributions {
-				if f.ObservedAtMS == nil {
-					complete = false
-					continue
-				}
-				if *f.ObservedAtMS > from && *f.ObservedAtMS <= through {
-					ids = append(ids, f.ID)
+// AGYCapacityFacts 一次读取所有会话，按 ReportingAGYAccountRanges 返回的有序、不相交区间分配。
+// 任一会话证据缺失都不能宣称完整，空区间也不能掩盖缺失。
+func (r *Repository) AGYCapacityFacts(ctx context.Context, source ReportingSource, ranges []ReportingAccountRange) (map[ReportingAccountRange][]string, bool, error) {
+	ids := make(map[ReportingAccountRange][]string)
+	complete := true
+	err := r.database.ViewSnapshot(ctx, func(_ context.Context, db *gorm.DB) error {
+		after := ""
+		for {
+			var page ReportingPage
+			if err := exportReportingAgent(db, "agy", source, after, &page); err != nil {
+				return err
+			}
+			complete = complete && page.Authority
+			for _, session := range page.Sessions {
+				complete = complete && session.Complete
+				for _, f := range session.Contributions {
+					if f.ObservedAtMS == nil {
+						complete = false
+						continue
+					}
+					at := *f.ObservedAtMS
+					i := sort.Search(len(ranges), func(i int) bool { return ranges[i].ThroughMS >= at })
+					if i == len(ranges) || at <= ranges[i].FromMS {
+						continue
+					}
+					key := ranges[i]
+					if len(ids[key]) >= quotaevidence.MaxFacts {
+						return ErrReportingBudget
+					}
+					ids[key] = append(ids[key], f.ID)
 				}
 			}
+			if page.Next == "" || page.Next == after {
+				return nil
+			}
+			after = page.Next
 		}
-		if len(ids) > quotaevidence.MaxFacts {
-			return nil, false, ErrReportingBudget
-		}
-		if page.Next == "" || page.Next == after {
-			break
-		}
-		after = page.Next
+	})
+	if err != nil {
+		return nil, false, err
 	}
-	return
+	return ids, complete, nil
 }

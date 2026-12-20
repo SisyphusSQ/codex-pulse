@@ -67,7 +67,8 @@ const (
 	applicationSchemaV46Version = 46
 	applicationSchemaV47Version = 47
 	applicationSchemaV48Version = 48
-	applicationSchemaVersion    = applicationSchemaV48Version
+	applicationSchemaV49Version = 49
+	applicationSchemaVersion    = applicationSchemaV49Version
 )
 
 // ApplicationSchemaVersion 返回当前二进制支持的 schema，不访问数据库。
@@ -396,6 +397,9 @@ var applicationMigrations = []migrationDefinition{
 	}},
 	{version: applicationSchemaV48Version, name: "opencode-unknown-usage-index", apply: func(ctx context.Context, tx *gorm.DB) error {
 		return storeschema.EnsureObjects(ctx, tx, openCodeUnknownUsageObjects)
+	}},
+	{version: applicationSchemaV49Version, name: "incremental-codex-export", apply: func(ctx context.Context, tx *gorm.DB) error {
+		return storeschema.EnsureObjects(ctx, tx, incrementalExportObjects)
 	}},
 }
 
@@ -937,7 +941,7 @@ func verifyApplicationSchema(ctx context.Context, transaction *gorm.DB) error {
 		schedulerSchemaObjects, lifecycleSchemaObjects,
 		currentQuotaSchemaObjects(), quotaProjectionSchemaObjectsV32, quotaScheduleSchemaObjectsV32,
 		currentAccountBindingSchemaObjects(),
-		metricsSchemaObjects, quotaPerformanceSchemaObjects, quotaRevisionObjects, openCodeUnknownUsageObjects,
+		metricsSchemaObjects, quotaPerformanceSchemaObjects, quotaRevisionObjects, openCodeUnknownUsageObjects, incrementalExportObjects,
 		storelight.CurrentSchemaObjects(),
 		currentAGYProviderSchemaObjects(),
 		dshMissingUsageObjects, agyCapacityObjects,
@@ -1367,6 +1371,8 @@ func applicationSchemaChecksumSpec(version int) (schemaChecksumSpec, bool) {
 		}, true
 	case applicationSchemaV43Version:
 		return schemaChecksumSpec{version: applicationSchemaV43Version, name: "agy-capacity-catalog", objectGroups: [][]storeschema.Object{agyCapacityObjects}}, true
+	case applicationSchemaV49Version:
+		return schemaChecksumSpec{version: applicationSchemaV49Version, name: "incremental-codex-export", objectGroups: [][]storeschema.Object{incrementalExportObjects}}, true
 	case applicationSchemaV48Version:
 		return schemaChecksumSpec{version: applicationSchemaV48Version, name: "opencode-unknown-usage-index", objectGroups: [][]storeschema.Object{openCodeUnknownUsageObjects}}, true
 	case applicationSchemaV47Version:

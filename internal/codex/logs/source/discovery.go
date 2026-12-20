@@ -18,7 +18,7 @@ type Discoverer struct {
 	filesystem   fileSystem
 }
 
-// BatchInspector reuses one confirmed Home descriptor for metadata-only checks
+// BatchInspector reuses one confirmed Home descriptor for unchanged checks
 // within a bounded refresh slice. Content reads still reopen and verify the
 // exact source snapshot through SnapshotReader.
 type BatchInspector struct {
@@ -46,6 +46,27 @@ func (batch *BatchInspector) Inspect(ctx context.Context, absolutePath string, p
 		return Snapshot{}, ErrInvalidHome
 	}
 	return batch.discoverer.Inspect(ctx, absolutePath, previous)
+}
+
+// MatchesFingerprint 在批次内复核未变来源，包含物理前缀。只返回是否
+// 命中，不能用于发布新快照。调用方仍须在批次结束时 VerifyHome。
+func (batch *BatchInspector) MatchesFingerprint(ctx context.Context, path, digest string) (bool, error) {
+	if batch == nil || batch.root == nil {
+		return false, ErrInvalidHome
+	}
+	return batch.discoverer.matchesFingerprint(ctx, path, digest, batch.root)
+}
+
+func (discoverer *Discoverer) MatchesFingerprint(ctx context.Context, path, digest string) (bool, error) {
+	return discoverer.matchesFingerprint(ctx, path, digest, nil)
+}
+
+func (discoverer *Discoverer) matchesFingerprint(ctx context.Context, path, digest string, root scanRoot) (bool, error) {
+	current, err := discoverer.inspect(ctx, path, nil, root)
+	if err != nil {
+		return false, err
+	}
+	return current.Fingerprint.Digest == digest, nil
 }
 
 func (batch *BatchInspector) Unchanged(ctx context.Context, absolutePath string, previous Snapshot) (bool, error) {
@@ -123,6 +144,10 @@ func (discoverer *Discoverer) Inspect(
 	absolutePath string,
 	previous *Snapshot,
 ) (Snapshot, error) {
+	return discoverer.inspect(ctx, absolutePath, previous, nil)
+}
+
+func (discoverer *Discoverer) inspect(ctx context.Context, absolutePath string, previous *Snapshot, root scanRoot) (Snapshot, error) {
 	if discoverer == nil || discoverer.filesystem == nil || ctx == nil {
 		return Snapshot{}, ErrInvalidHome
 	}
@@ -148,13 +173,15 @@ func (discoverer *Discoverer) Inspect(
 		return Snapshot{}, ErrUnsafeSource
 	}
 
-	root, err := discoverer.filesystem.OpenRoot(discoverer.home, true)
-	if err != nil {
-		return Snapshot{}, fmt.Errorf("%w: %v", ErrHomeChanged, err)
-	}
-	defer func() { _ = root.Close() }()
-	if !samePersistentRootIdentity(root.Identity(), discoverer.rootIdentity) {
-		return Snapshot{}, ErrHomeChanged
+	if root == nil {
+		root, err = discoverer.filesystem.OpenRoot(discoverer.home, true)
+		if err != nil {
+			return Snapshot{}, fmt.Errorf("%w: %v", ErrHomeChanged, err)
+		}
+		defer func() { _ = root.Close() }()
+		if !samePersistentRootIdentity(root.Identity(), discoverer.rootIdentity) {
+			return Snapshot{}, ErrHomeChanged
+		}
 	}
 	previousByID := make(map[string]Snapshot)
 	if previous != nil {

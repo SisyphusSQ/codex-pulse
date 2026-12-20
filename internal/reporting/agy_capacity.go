@@ -38,6 +38,32 @@ func (e *Exporter) exportAGYCapacity(ctx context.Context, partition string, hist
 	if err != nil {
 		return err
 	}
+	eligible := make(map[string]bool)
+	for _, identity := range identities {
+		if identity.Provider == "agy" {
+			eligible[identity.LocalScope] = true
+		}
+	}
+	active := make(map[string]bool)
+	for _, c := range catalogs {
+		if eligible[c.AccountScope] && c.ObservedAtMS != 0 {
+			active[c.AccountScope] = true
+		}
+	}
+	targets := ranges[:0]
+	for _, r := range ranges {
+		if active[r.AccountScope] && r.FromMS < r.ThroughMS {
+			targets = append(targets, r)
+		}
+	}
+	var facts map[store.ReportingAccountRange][]string
+	var complete bool
+	if len(targets) > 0 {
+		facts, complete, err = e.repository.AGYCapacityFacts(ctx, source, targets)
+		if err != nil {
+			return err
+		}
+	}
 	groups := []FactsGroup{}
 	for _, identity := range identities {
 		if identity.Provider != "agy" {
@@ -96,14 +122,11 @@ func (e *Exporter) exportAGYCapacity(ctx context.Context, partition string, hist
 		// (t,t] 是真实空消费范围，只承载当前目录；不能形成校准区间。
 		catalog := reportingv1.CapacityEvidence{Provider: "agy", AccountID: identity.AccountID, LocalScope: e.state.PublicScope("agy", identity.LocalScope), PoolID: "agy.account", Rule: rule, SourceEpoch: reportingv1.Key(source.HomeID, identity.LocalScope, "catalog"), HomeID: source.HomeID, FromMS: catalogAt, ThroughMS: catalogAt, CollectedAtMS: catalogAt, FactsDigest: reportingv1.CapacityFactsDigest(nil), Models: models}
 		groups = append(groups, FactsGroup{Key: reportingv1.Key("agy-current-model-catalog", source.HomeID, identity.AccountID), Batch: reportingv1.Batch{Bindings: []reportingv1.AccountBinding{bindingForIdentity(e.state, identity)}, CapacityEvidence: []reportingv1.CapacityEvidence{catalog}}})
-		for _, r := range ranges {
+		for _, r := range targets {
 			if r.AccountScope != identity.LocalScope || r.FromMS >= r.ThroughMS {
 				continue
 			}
-			ids, complete, err := e.repository.AGYCapacityFacts(ctx, source, r.FromMS, r.ThroughMS)
-			if err != nil {
-				return err
-			}
+			ids := facts[r]
 			if !complete {
 				continue
 			}

@@ -107,6 +107,7 @@ type RefreshObservation struct {
 }
 
 type rolloutInspector interface {
+	MatchesFingerprint(context.Context, string, string) (bool, error)
 	Inspect(context.Context, string, *logsource.Snapshot) (logsource.Snapshot, error)
 	Unchanged(context.Context, string, logsource.Snapshot) (bool, error)
 }
@@ -151,11 +152,12 @@ type Runtime struct {
 }
 
 type Run struct {
-	cancel   context.CancelFunc
-	trigger  chan struct{}
-	done     chan error
-	finished chan struct{}
-	once     sync.Once
+	cancel     context.CancelFunc
+	trigger    chan struct{}
+	background chan struct{}
+	done       chan error
+	finished   chan struct{}
+	once       sync.Once
 }
 
 func NewRuntime(config RuntimeConfig) (*Runtime, error) {
@@ -338,10 +340,10 @@ func (runtime *Runtime) startWorker(
 ) *Run {
 	workerCtx, cancel := context.WithCancel(ctx)
 	run := &Run{
-		cancel: cancel, trigger: make(chan struct{}, 1), done: make(chan error, 1), finished: make(chan struct{}),
+		cancel: cancel, trigger: make(chan struct{}, 1), background: make(chan struct{}, 1), done: make(chan error, 1), finished: make(chan struct{}),
 	}
 	go func() {
-		run.done <- runtime.run(workerCtx, home, initialMetadataChanged, run.trigger)
+		run.done <- runtime.run(workerCtx, home, initialMetadataChanged, run)
 		close(run.done)
 		close(run.finished)
 	}()
@@ -352,7 +354,7 @@ func (runtime *Runtime) run(
 	ctx context.Context,
 	home storelight.LightHomeIdentity,
 	initialMetadataChanged bool,
-	trigger <-chan struct{},
+	run *Run,
 ) error {
 	if runtime.refreshInterval <= 0 {
 		published, err := runtime.scanAll(ctx, home)
@@ -389,9 +391,11 @@ func (runtime *Runtime) run(
 				case <-ctx.Done():
 					return ctx.Err()
 				case <-ticker.C:
-				case <-trigger:
+				case <-run.background:
+				case <-run.trigger:
 					interactive = true
 				}
+				interactive = run.mergeRequests(interactive, ticker.C)
 				changed, refreshErr := runtime.refreshMetadata(ctx, home)
 				if refreshErr != nil {
 					if ctx.Err() != nil {
@@ -414,7 +418,8 @@ func (runtime *Runtime) run(
 			case <-ctx.Done():
 				return ctx.Err()
 			case <-ticker.C:
-			case <-trigger:
+			case <-run.background:
+			case <-run.trigger:
 			default:
 				continue
 			}
@@ -423,12 +428,14 @@ func (runtime *Runtime) run(
 			case <-ctx.Done():
 				return ctx.Err()
 			case <-ticker.C:
-			case <-trigger:
+			case <-run.background:
+			case <-run.trigger:
 				interactive = true
 			case <-time.After(backgroundScanYield):
 				continue
 			}
 		}
+		interactive = run.mergeRequests(interactive, ticker.C)
 		changed, refreshErr := runtime.refreshMetadata(ctx, home)
 		if refreshErr != nil {
 			if ctx.Err() != nil {
@@ -494,6 +501,26 @@ func sqliteScanError(err error) bool {
 		errors.Is(err, storesqlite.ErrCallbackPanic)
 }
 
+// After a wakeup, coalesce pending automatic and manual signals before
+// taking the metadata snapshot. A simultaneous manual request wins regardless
+// of which ready channel select picked. Later requests remain queued.
+func (run *Run) mergeRequests(interactive bool, ticks <-chan time.Time) bool {
+	select {
+	case <-ticks:
+	default:
+	}
+	select {
+	case <-run.background:
+	default:
+	}
+	select {
+	case <-run.trigger:
+		return true
+	default:
+		return interactive
+	}
+}
+
 func (run *Run) Cancel() {
 	if run == nil || run.cancel == nil {
 		return
@@ -504,7 +531,17 @@ func (run *Run) Cancel() {
 // Trigger requests one coalesced metadata and rollout refresh. It returns false
 // after a one-shot run finishes or a monitored run has stopped.
 func (run *Run) Trigger() bool {
-	if run == nil || run.trigger == nil || run.finished == nil {
+	return run.request(true)
+}
+
+// TriggerBackground refreshes metadata immediately without turning the rest
+// of an automatic scan into an uninterrupted interactive catch-up.
+func (run *Run) TriggerBackground() bool {
+	return run.request(false)
+}
+
+func (run *Run) request(interactive bool) bool {
+	if run == nil || run.finished == nil {
 		return false
 	}
 	select {
@@ -512,8 +549,12 @@ func (run *Run) Trigger() bool {
 		return false
 	default:
 	}
+	queue := run.background
+	if interactive {
+		queue = run.trigger
+	}
 	select {
-	case run.trigger <- struct{}{}:
+	case queue <- struct{}{}:
 	default:
 	}
 	return true

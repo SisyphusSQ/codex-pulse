@@ -26,8 +26,8 @@ func (runtime *applicationLifecycleRuntime) refreshGlobal(ctx context.Context, t
 	_ = runtime.quota.requestLifecycleRefresh(ctx, providerrefresh.StoreTrigger(trigger))
 }
 
-func (runtime *applicationLifecycleRuntime) RefreshLocal(ctx context.Context) providerrefresh.ComponentResult {
-	if runtime == nil || runtime.lightRun == nil {
+func (runtime *applicationLifecycleRuntime) RefreshLocal(ctx context.Context, interactive bool) providerrefresh.ComponentResult {
+	if runtime == nil {
 		return providerrefresh.ComponentResult{
 			Status: providerrefresh.StatusSkippedUnavailable, ReasonCode: providerrefresh.ReasonUnavailable,
 		}
@@ -39,7 +39,7 @@ func (runtime *applicationLifecycleRuntime) RefreshLocal(ctx context.Context) pr
 			}
 		}
 	}
-	if runtime.lightRun.Trigger() {
+	if runtime.triggerLightIndex(interactive) {
 		return providerrefresh.ComponentResult{
 			Status: providerrefresh.StatusRefreshed, ReasonCode: providerrefresh.StatusRefreshed, Attempted: true,
 		}

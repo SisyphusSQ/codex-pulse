@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestConfirmedDiscovererInspectsOnlyRequestedRollout(t *testing.T) {
@@ -133,6 +134,9 @@ func TestBatchInspectorRejectsHomeReplacementBeforePublishingSlice(t *testing.T)
 	if unchanged, err := batch.Unchanged(context.Background(), path, previous); err != nil || !unchanged {
 		t.Fatalf("batch unchanged = %t, %v", unchanged, err)
 	}
+	if ok, err := batch.MatchesFingerprint(t.Context(), path, previous.Fingerprint.Digest); err != nil || !ok {
+		t.Fatalf("fingerprint before Home replacement = %t, %v", ok, err)
+	}
 	oldHome := home + "-moved"
 	if err := os.Rename(home, oldHome); err != nil {
 		t.Fatal(err)
@@ -160,4 +164,45 @@ func confirmedInspectFixture(t *testing.T) (string, *Discoverer) {
 		t.Fatal(err)
 	}
 	return metadata.Path, discoverer
+}
+
+func TestBatchFingerprintChecksPrefixAndRejectsLinkedDirectory(t *testing.T) {
+	home, discoverer := confirmedInspectFixture(t)
+	path := filepath.Join(home, "sessions", "2026", "archive.jsonl.zst")
+	if err := os.WriteFile(path, []byte("first"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	previous, err := discoverer.Inspect(t.Context(), path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	batch, err := discoverer.OpenBatchInspector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer batch.Close()
+	digest := previous.Fingerprint.Digest
+	if ok, err := batch.MatchesFingerprint(t.Context(), path, digest); err != nil || !ok {
+		t.Fatalf("unchanged = %t, %v", ok, err)
+	}
+	if err := os.WriteFile(path, []byte("other"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	mtime := time.Unix(0, previous.Fingerprint.MTimeNS)
+	if err := os.Chtimes(path, mtime, mtime); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := batch.MatchesFingerprint(t.Context(), path, digest); err != nil || ok {
+		t.Fatalf("rewrite with preserved size and mtime = %t, %v", ok, err)
+	}
+	dir := filepath.Dir(path)
+	if err := os.Rename(dir, dir+"-moved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(dir+"-moved", dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := batch.MatchesFingerprint(t.Context(), path, digest); !errors.Is(err, ErrUnsafeSource) {
+		t.Fatalf("intermediate symlink = %v", err)
+	}
 }

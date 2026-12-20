@@ -61,6 +61,12 @@ func TestLightSessionThroughputAtomicPublicationAndGenerationFence(t *testing.T)
 	if len(page.Records) != 1 || !reflect.DeepEqual(page.Records[0].Throughput, stats) {
 		t.Fatalf("list/detail mismatch: %+v", page.Records)
 	}
+	*page.Records[0].Throughput.OutputTokens = 0
+	again, err := repository.ListSessionAnalytics(t.Context(), SessionAnalyticsFilter{Limit: 20, SortField: SessionAnalyticsSortLastActivity, SortDirection: AnalyticsSortDescending})
+	if err != nil || len(again.Records) != 1 || !reflect.DeepEqual(again.Records[0].Throughput, stats) {
+		t.Fatalf("list reused mutable stats: %v", err)
+	}
+
 	// Pending parser rebuild must not make the prior result look current/complete.
 	if _, err := repository.StartLightTokenRebuild(t.Context(), "one", identity, throughput.ParserVersion, 3000); err != nil {
 		t.Fatal(err)
@@ -71,5 +77,9 @@ func TestLightSessionThroughputAtomicPublicationAndGenerationFence(t *testing.T)
 	}
 	if detail.Record.Throughput.Status != "partial" || *detail.Record.Throughput.AverageMilliTPS != 10000 {
 		t.Fatalf("pending result=%+v", detail.Record.Throughput)
+	}
+	pending, err := repository.ListSessionAnalytics(t.Context(), SessionAnalyticsFilter{Limit: 20, SortField: SessionAnalyticsSortLastActivity, SortDirection: AnalyticsSortDescending})
+	if err != nil || len(pending.Records) != 1 || !reflect.DeepEqual(pending.Records[0].Throughput, detail.Record.Throughput) {
+		t.Fatalf("stale pending stats: %v", err)
 	}
 }

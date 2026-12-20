@@ -164,7 +164,7 @@ func (repository *Repository) verifiedQuotaHistory(ctx context.Context, transact
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if cache.version == snapshot.HistoryVersion && cache.scope == scope && cache.generation == snapshot.BindingGeneration {
+	if (cache.version == snapshot.HistoryVersion && cache.scope == scope && cache.generation == snapshot.BindingGeneration) || repository.quotaTail.Load().advanceHistory(cache, snapshot) {
 		snapshot.Windows = slices.Clone(cache.windows)
 		return nil
 	}

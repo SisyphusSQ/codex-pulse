@@ -554,3 +554,20 @@ func openLifecycleRepository(t *testing.T) *store.Repository {
 	}
 	return repository
 }
+
+func TestManualReconcileIsDistinctFromAutomaticSourceCheck(t *testing.T) {
+	r := &fakeReconciler{result: ReconcileResult{HomeGeneration: 7, SourceState: store.LifecycleSourceAvailable}}
+	c := newLifecycleCoordinator(t, openLifecycleRepository(t), &fakeSchedulerControl{}, r)
+	if _, err := c.Initialize(t.Context(), 7, "startup:7"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.SourceChanged(t.Context(), "source:available", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.ReconcileNow(t.Context(), "user:reconcile"); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(r.reasons, []ReconcileReason{ReconcileSourceChange, ReconcileManual}) {
+		t.Fatal(r.reasons)
+	}
+}

@@ -168,6 +168,15 @@ func TestReportingAGYExportPricingCapsulesHistoryFilterAndStatus(t *testing.T) {
 	if snap.Provider != "agy" || snap.SourceKind != "agy_local" || snap.SessionRole != "main" || !snap.Complete || len(snap.Contributions) != 3 {
 		t.Fatalf("unexpected AGY snapshot: %+v", snap)
 	}
+	ranges := []ReportingAccountRange{
+		{AccountScope: "one", FromMS: phase1At - 1, ThroughMS: phase1At},
+		{AccountScope: "two", FromMS: phase1At, ThroughMS: phase2At},
+		{AccountScope: "one", FromMS: phase2At + 500, ThroughMS: phase2At + 501},
+	}
+	ids, complete, err := repo.AGYCapacityFacts(ctx, source, ranges)
+	if err != nil || !complete || len(ids[ranges[0]]) != 1 || len(ids[ranges[1]]) != 1 || len(ids[ranges[2]]) != 0 || ids[ranges[0]][0] != snap.Contributions[0].ID || ids[ranges[1]][0] != snap.Contributions[1].ID {
+		t.Fatalf("AGY range attribution: %v complete=%t err=%v", ids, complete, err)
+	}
 	if snap.CacheUsage == nil || snap.CacheUsage.InputTokens == nil || *snap.CacheUsage.InputTokens != 3300 || *snap.CacheUsage.CachedInputTokens != 1100 {
 		t.Fatalf("unexpected AGY cache usage: %+v", snap.CacheUsage)
 	}

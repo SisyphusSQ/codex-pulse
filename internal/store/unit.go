@@ -205,7 +205,7 @@ func (unit *WriteUnit) flushQuotaProjections() error {
 			unit.transaction,
 			key,
 			evaluatedAtMS,
-			defaultQuotaArbitrationRule(),
+			defaultQuotaArbitrationRule(), nil,
 		); err != nil {
 			return err
 		}

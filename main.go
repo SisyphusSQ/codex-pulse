@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	_ "time/tzdata"
@@ -30,11 +31,20 @@ func main() {
 		log.Print("codex-pulse invalid_startup_configuration")
 		os.Exit(2)
 	}
+	configureHelperParallelism()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := helper.Run(ctx, config); err != nil {
 		log.Print("codex-pulse helper_failed")
 		os.Exit(1)
+	}
+}
+
+func configureHelperParallelism() {
+	// macOS 常驻 Helper 默认限制同时执行 Go 代码的并行度，避免多来源
+	// 冷读与 GC 抢占前台应用。I/O 仍可并发，显式运行时配置优先。
+	if runtime.GOOS == "darwin" && os.Getenv("GOMAXPROCS") == "" && runtime.GOMAXPROCS(0) > 2 {
+		runtime.GOMAXPROCS(2)
 	}
 }
 

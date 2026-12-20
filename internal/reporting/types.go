@@ -59,9 +59,10 @@ type ConfigureRequest struct {
 	ClearPending     bool  `json:"clearPending"`
 }
 type ExportPage struct {
-	Sessions  []reportingv1.SessionSnapshot
-	Next      string
-	Authority bool
+	codexNextRevision int64
+	Sessions          []reportingv1.SessionSnapshot
+	Next              string
+	Authority         bool
 }
 type Source interface {
 	FactsPartition(context.Context, string) (string, error)

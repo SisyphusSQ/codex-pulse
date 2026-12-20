@@ -103,9 +103,18 @@ func (e *Exporter) Partition(ctx context.Context, provider string) (string, erro
 	return s.HomeID, err
 }
 func (e *Exporter) Page(ctx context.Context, provider, after string, start int64) (ExportPage, error) {
+	return e.page(ctx, provider, after, start, nil)
+}
+func (e *Exporter) page(ctx context.Context, provider, after string, start int64, sweep *codexSweep) (ExportPage, error) {
 	before, err := e.source(ctx, provider, start)
 	if err != nil {
 		return ExportPage{}, err
+	}
+	if sweep != nil {
+		if before.HomeID != sweep.homeID {
+			return ExportPage{}, store.ErrReportingSource
+		}
+		before.CodexSince = &sweep.since
 	}
 	page, err := e.repository.ReportingPage(ctx, provider, before, after)
 	if err != nil {
@@ -124,7 +133,7 @@ func (e *Exporter) Page(ctx context.Context, provider, after string, start int64
 			page.Sessions[i].Complete = false
 		}
 	}
-	return ExportPage{Sessions: page.Sessions, Next: page.Next, Authority: page.Authority}, nil
+	return ExportPage{codexNextRevision: page.CodexNextRevision, Sessions: page.Sessions, Next: page.Next, Authority: page.Authority}, nil
 }
 
 func (e *Exporter) Status(ctx context.Context, provider string, start int64) (reportingv1.DeviceStatus, error) {

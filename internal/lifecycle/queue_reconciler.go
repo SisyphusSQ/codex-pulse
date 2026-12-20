@@ -183,7 +183,7 @@ func writeReconcileIdentity(hasher hash.Hash, value string) {
 
 func validReconcileReason(reason ReconcileReason) bool {
 	switch reason {
-	case ReconcileUserResume, ReconcileSystemWake, ReconcileSourceChange, ReconcileStartup:
+	case ReconcileManual, ReconcileUserResume, ReconcileSystemWake, ReconcileSourceChange, ReconcileStartup:
 		return true
 	default:
 		return false

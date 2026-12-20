@@ -309,3 +309,10 @@ func TestLatestProviderPagesMatchFreshReadsAfterReplacement(t *testing.T) {
 		}
 	}
 }
+
+func TestApplicationSchemaV49ChecksumIsFrozen(t *testing.T) {
+	const checksum = "7197bd978fbcdc036a71c1ce9a6a018f36104ff738a49b45027688353d4c1a27"
+	if got := applicationSchemaChecksum(49); got != checksum {
+		t.Fatalf("v49 checksum %q, want %q", got, checksum)
+	}
+}

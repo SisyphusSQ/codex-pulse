@@ -17,7 +17,8 @@ func (repository *Repository) RecordQuotaFetch(ctx context.Context, record Quota
 	if err := validateQuotaFetchRecord(record); err != nil {
 		return err
 	}
-	return repository.database.Write(ctx, func(ctx context.Context, transaction *gorm.DB) error {
+	var tail quotaAppendTail
+	err := repository.database.Write(ctx, func(ctx context.Context, transaction *gorm.DB) error {
 		if err := requireOnlineFetchAccountFence(ctx, transaction, record.AccountScope, record.ScopeKey, record.BindingGeneration); err != nil {
 			return err
 		}
@@ -64,6 +65,10 @@ func (repository *Repository) RecordQuotaFetch(ctx context.Context, record Quota
 		if err != nil {
 			return err
 		}
+		previous := repository.quotaTail.Load()
+		if previous != nil && !previous.matchesVersion(database) {
+			previous = nil
+		}
 		if !found {
 			model := sourceStateModelFromDomain(projected)
 			if err := database.Create(&model).Error; err != nil {
@@ -94,10 +99,18 @@ func (repository *Repository) RecordQuotaFetch(ctx context.Context, record Quota
 				return invalidRecord("quota source state changed during writer transaction")
 			}
 		}
-		return repository.rebuildQuotaScopeProjectionInTransaction(
-			ctx, database, record.ScopeKey, evaluatedAtMS, defaultQuotaArbitrationRule(),
-		)
+		if err := repository.projectQuotaFetch(ctx, database, record, evaluatedAtMS, previous, &tail); err != nil {
+			return err
+		}
+		if len(tail.windows) > 0 {
+			tail.version, err = quotaRevision(database, "codex", "projection")
+		}
+		return err
 	})
+	if err == nil && len(tail.windows) > 0 {
+		repository.publishQuotaTail(&tail)
+	}
+	return err
 }
 
 func validateQuotaFetchRecord(record QuotaFetchRecord) error {
