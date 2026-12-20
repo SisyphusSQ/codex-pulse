@@ -116,3 +116,33 @@ func TestAGYCatalogVersionedPhasesAndObservedUnknown(t *testing.T) {
 		t.Fatalf("AGY release dates mismatch: opus46=%v gemini31=%v carbonUnknown=%v", hasOpus46Release, hasGemini31Release, carbonReleaseUnknown)
 	}
 }
+
+func TestHeliumReleaseAndPricing(t *testing.T) {
+	engine := centerfixture.Engine(t)
+	db := engine.DB(t.Context())
+	if err := db.Create(&reporting_do.Session{ID: "helium", Provider: "agy", SessionID: "helium", CanonicalRevision: 1}).Error; err != nil {
+		t.Fatal(err)
+	}
+	seedPublishedCatalogUsage(t, db, reporting_do.Usage{SessionKey: "helium", ContributionID: "1", Position: 1, Model: new("gemini-helium-high"), PricingVersion: new(pricing.AGYCatalogVersion), InputPrice: new(int64(1500000)), CachedPrice: new(int64(75000)), OutputPrice: new(int64(7500000))})
+	svc := NewCatalog(catalog_repo.NewCatalog(engine))
+	out, err := svc.Current(t.Context(), access_dto.Principal{ID: "synthetic-admin", Purpose: "admin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := map[string]int{}
+	for _, m := range out.Models {
+		if m.Provider != "agy" || (m.Model != "gemini-helium" && m.Model != "gemini-helium-high") {
+			continue
+		}
+		found[m.Model+":"+m.Evidence]++
+		if m.SourceURL == "" || m.Version != pricing.AGYCatalogVersion {
+			t.Fatal(m)
+		}
+		if m.ReleasedAtMS == nil || *m.ReleasedAtMS != time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC).UnixMilli() || m.VerifiedAtMS != pricing.AGYCatalogVerifiedAtMS || m.EffectiveFromMS != nil || *m.CachedPrice != "0.075" {
+			t.Fatal(m)
+		}
+	}
+	if len(found) != 3 || found["gemini-helium:current"] != 1 || found["gemini-helium:historical"] != 1 || found["gemini-helium-high:historical"] != 1 {
+		t.Fatal(found)
+	}
+}

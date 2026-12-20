@@ -1,6 +1,7 @@
 package pricing
 
 import (
+	"slices"
 	"testing"
 	"time"
 )
@@ -83,5 +84,43 @@ func TestAGYReferenceRatesAt(t *testing.T) {
 		if rates[i-1].ModelID >= rates[i].ModelID {
 			t.Fatalf("rates not strictly sorted at %d: %s >= %s", i, rates[i-1].ModelID, rates[i].ModelID)
 		}
+	}
+}
+
+func TestAGYHeliumAliasesRatesAndUnknownModels(t *testing.T) {
+	for alias, want := range map[string]string{
+		"MODEL_PLACEHOLDER_M556": "gemini-helium-high", "MODEL_PLACEHOLDER_M557": "gemini-helium-medium",
+		"MODEL_PLACEHOLDER_M558": "gemini-helium-low", "MODEL_PLACEHOLDER_M559": "gemini-helium-xhigh",
+		"gemini-4-helium": "gemini-helium", "gemini-helium": "gemini-helium",
+	} {
+		id, name := ResolveAGYModelID(alias, "gemini-4-helium")
+		if id != want || name == "" || !slices.Contains(AGYModelFilterIDs(AGYHeliumBase), alias) {
+			t.Fatal(alias, id, name)
+		}
+		for _, key := range []string{alias, id} {
+			r, ok := AGYRateAt(key, AGYCatalogVerifiedAtMS)
+			if !ok || r.InputMicros != 1500000 || r.CachedMicros != 75000 || r.OutputMicros != 7500000 || r.PricingVersion() != "agy-api-2026-12-20" {
+				t.Fatal(key, r)
+			}
+		}
+	}
+	if id, _ := ResolveAGYModelID("MODEL_PLACEHOLDER_M532", "gemini-4-neon-control"); id != "gemini-4-neon-high" {
+		t.Fatal(id)
+	}
+	for _, alias := range []string{"gemini-4-helium", "MODEL_PLACEHOLDER_M556"} {
+		keys := AGYModelFilterIDs(alias)
+		if !slices.IsSorted(keys) || len(keys) != len(slices.Compact(keys)) {
+			t.Fatal(keys)
+		}
+	}
+	for response, want := range map[string]string{"gemini-4-helium": "MODEL_PLACEHOLDER_M998", "gemini-4-hydrogen": "MODEL_PLACEHOLDER_M998", "gemini-new-1.2-high": "gemini-new-1.2-high", "": "MODEL_PLACEHOLDER_M998", "gemini-new?secret": "MODEL_PLACEHOLDER_M998"} {
+		id, _ := ResolveAGYModelID("MODEL_PLACEHOLDER_M998", response)
+		if _, priced := AGYRateAt(id, AGYCatalogVerifiedAtMS); id != want || priced {
+			t.Fatal(id, priced)
+		}
+	}
+	id, _ := ResolveAGYModelID("MODEL_PLACEHOLDER_M530", "gemini-4-hydrogen")
+	if _, priced := AGYRateAt(id, AGYCatalogVerifiedAtMS); id != "gemini-4-hydrogen-tiered-high" || priced {
+		t.Fatal(id, priced)
 	}
 }

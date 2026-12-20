@@ -7,6 +7,7 @@ import (
 	"gorm.io/gorm"
 
 	reportingv1 "github.com/SisyphusSQ/codex-pulse/api/codexpulse/reporting/v1"
+	"github.com/SisyphusSQ/codex-pulse/internal/pricing"
 	gormv2 "github.com/SisyphusSQ/codex-pulse/server/internal/lib/gorm"
 	access_do "github.com/SisyphusSQ/codex-pulse/server/internal/models/do/mysql/access_do"
 	reporting_do "github.com/SisyphusSQ/codex-pulse/server/internal/models/do/mysql/reporting_do"
@@ -100,7 +101,11 @@ func (r *Statistics) usageFilter(ctx context.Context, q statistics_dto.Statistic
 	if q.Model == "unknown" {
 		db = db.Where("(u.model IS NULL OR u.model = '' OR u.model = ?)", q.Model)
 	} else if q.Model != "" {
-		db = db.Where("u.model = ?", q.Model)
+		if q.Provider == "" || q.Provider == "agy" {
+			db = db.Where("u.model IN ?", pricing.AGYModelFilterIDs(q.Model))
+		} else {
+			db = db.Where("u.model = ?", q.Model)
+		}
 	}
 	return db
 }

@@ -2,17 +2,21 @@ package pricing
 
 import (
 	"math/big"
+	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 )
 
 const (
-	AGYPriceVersion = "agy-api-2026-11-25"
-	AGYPriceSource  = "agy_provider_api_pricing"
+	AGYCatalogVersion = "agy-api-2026-12-20"
+	AGYPriceVersion   = "agy-api-2026-11-25"
+	AGYPriceSource    = "agy_provider_api_pricing"
 )
 
 var (
+	AGYCatalogVerifiedAtMS = time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC).UnixMilli()
 	AGYPricingVerifiedAtMS = time.Date(2026, 11, 25, 0, 0, 0, 0, time.UTC).UnixMilli()
 
 	agyCarbonPhaseCutoffMS = time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC).UnixMilli()
@@ -112,6 +116,14 @@ var (
 )
 
 var agyPlaceholderCatalog = map[string]agyPlaceholderEntry{
+	"MODEL_PLACEHOLDER_M530":                      {ModelID: "gemini-4-hydrogen-tiered-high", DisplayName: "Gemini 4 Hydrogen (Tiered High)"},
+	"MODEL_PLACEHOLDER_M532":                      {ModelID: "gemini-4-neon-high", DisplayName: "Gemini 4 Neon (High)"},
+	"MODEL_PLACEHOLDER_M533":                      {ModelID: "gemini-4-neon-medium", DisplayName: "Gemini 4 Neon (Medium)"},
+	"MODEL_PLACEHOLDER_M534":                      {ModelID: "gemini-4-neon-low", DisplayName: "Gemini 4 Neon (Low)"},
+	"MODEL_PLACEHOLDER_M556":                      {ModelID: "gemini-helium-high", DisplayName: "Gemini Helium (High)"},
+	"MODEL_PLACEHOLDER_M557":                      {ModelID: "gemini-helium-medium", DisplayName: "Gemini Helium (Medium)"},
+	"MODEL_PLACEHOLDER_M558":                      {ModelID: "gemini-helium-low", DisplayName: "Gemini Helium (Low)"},
+	"MODEL_PLACEHOLDER_M559":                      {ModelID: "gemini-helium-xhigh", DisplayName: "Gemini Helium (XHigh)"},
 	"MODEL_PLACEHOLDER_M667":                      {ModelID: "gemini-pro-orchestrator", DisplayName: "Orchestrator (Carbon)"},
 	"MODEL_PLACEHOLDER_M681":                      {ModelID: "gemini-pro-orchestrator-argon", DisplayName: "Orchestrator (Argon)"},
 	"MODEL_PLACEHOLDER_M537":                      {ModelID: "gemini-pro-orchestrator-neon", DisplayName: "Orchestrator (Neon)"},
@@ -186,6 +198,11 @@ var agyPlaceholderCatalog = map[string]agyPlaceholderEntry{
 }
 
 var agyPricingCatalog = []agyCatalogEntry{
+	{ModelID: "gemini-helium", DisplayName: "Gemini Helium", Family: "Gemini", InputMicros: 1_500_000, CachedMicros: 75_000, OutputMicros: 7_500_000},
+	{ModelID: "gemini-helium-high", DisplayName: "Gemini Helium (High)", Family: "Gemini", InputMicros: 1_500_000, CachedMicros: 75_000, OutputMicros: 7_500_000, HideInMenu: true},
+	{ModelID: "gemini-helium-medium", DisplayName: "Gemini Helium (Medium)", Family: "Gemini", InputMicros: 1_500_000, CachedMicros: 75_000, OutputMicros: 7_500_000, HideInMenu: true},
+	{ModelID: "gemini-helium-low", DisplayName: "Gemini Helium (Low)", Family: "Gemini", InputMicros: 1_500_000, CachedMicros: 75_000, OutputMicros: 7_500_000, HideInMenu: true},
+	{ModelID: "gemini-helium-xhigh", DisplayName: "Gemini Helium (XHigh)", Family: "Gemini", InputMicros: 1_500_000, CachedMicros: 75_000, OutputMicros: 7_500_000, HideInMenu: true},
 	// Gemini Orchestrator & Gemini 4 Carbon / Argon / Neon / Hydrogen / Helix
 	{ModelID: "gemini-pro-orchestrator", DisplayName: "Orchestrator (Carbon)", Family: "Gemini", InputMicros: 2_000_000, CachedMicros: 100_000, OutputMicros: 10_000_000, Phases: agyCarbonPhases},
 	{ModelID: "orchestrator-carbon", DisplayName: "Orchestrator (Carbon)", Family: "Gemini", InputMicros: 2_000_000, CachedMicros: 100_000, OutputMicros: 10_000_000, Phases: agyCarbonPhases, HideInMenu: true},
@@ -369,6 +386,34 @@ func buildAGYPricingIndex() map[string]agyCatalogEntry {
 	return index
 }
 
+var agyPublicModelID = regexp.MustCompile(`^gemini-[a-z0-9][a-z0-9.-]{0,119}$`)
+
+// AGYHeliumBase 是 AGY 目录和家族查询使用的基础型号。
+const AGYHeliumBase = "gemini-helium"
+
+func agyModelIdentity(value string) (string, string) {
+	if value == "" {
+		return "", ""
+	}
+	if entry, ok := agyPricingIndex[value]; ok {
+		return value, entry.DisplayName
+	}
+	if mapped, ok := agyPlaceholderCatalog[strings.ToUpper(value)]; ok {
+		return mapped.ModelID, mapped.DisplayName
+	}
+	id := strings.ToLower(value)
+	switch id {
+	case "gemini-4-helium":
+		id = AGYHeliumBase
+	case "gemini-4-hydrogen-tiered-high":
+		return id, agyPlaceholderCatalog["MODEL_PLACEHOLDER_M530"].DisplayName
+	}
+	if entry, ok := agyPricingIndex[id]; ok {
+		return entry.ModelID, entry.DisplayName
+	}
+	return "", ""
+}
+
 // ResolveAGYModelID 将原始模型枚举、占位符（MODEL_PLACEHOLDER_M*）或响应模型名规范化为稳定模型标识。
 // 未知模型保持原样归一化值，不套用其他模型映射。
 func ResolveAGYModelID(rawModel, responseModel string) (canonicalID string, displayName string) {
@@ -380,28 +425,67 @@ func ResolveAGYModelID(rawModel, responseModel string) (canonicalID string, disp
 	if strings.EqualFold(resp, "unknown") {
 		resp = ""
 	}
-	if raw != "" {
-		if mapped, ok := agyPlaceholderCatalog[strings.ToUpper(raw)]; ok {
-			return mapped.ModelID, mapped.DisplayName
+	if id, name := agyModelIdentity(raw); id != "" {
+		return id, name
+	}
+	// 未登记的档位可能与基础模型共用响应名。保留其原始身份，不能继承基础价。
+	placeholder := strings.HasPrefix(strings.ToUpper(raw), "MODEL_PLACEHOLDER_M")
+	if id, name := agyModelIdentity(resp); id != "" {
+		if placeholder {
+			return raw, ""
 		}
-		lower := strings.ToLower(raw)
-		if entry, ok := agyPricingIndex[lower]; ok {
-			return entry.ModelID, entry.DisplayName
+		return id, name
+	}
+	// 只信任本次生成的响应 ID 或同一份 LS 模型声明，绝不把当前选择回填给历史请求。
+	if raw == "" {
+		return resp, ""
+	}
+	if placeholder && agyPublicModelID.MatchString(resp) {
+		return resp, ""
+	}
+	return raw, ""
+}
+
+// AGYModelKey 将旧快照中的别名投影成与新采集一致的模型维度。
+func AGYModelKey(model *string) *string {
+	if model == nil {
+		return nil
+	}
+	if _, ok := agyPricingIndex[*model]; ok {
+		return model
+	}
+	id, _ := ResolveAGYModelID(*model, "")
+	if id == *model || id == "" {
+		return model
+	}
+	return &id
+}
+
+// IsAGYHeliumTier 只匹配目录明确收录的 Helium 档位。
+func IsAGYHeliumTier(id string) bool {
+	_, ok := agyPricingIndex[id]
+	return ok && strings.HasPrefix(id, AGYHeliumBase+"-")
+}
+
+// AGYModelFilterIDs 返回精确白名单。只有基础型号查询可包含多个推理档位。
+func AGYModelFilterIDs(filter string) []string {
+	id, _ := ResolveAGYModelID(filter, "")
+	keys := []string{filter}
+	if id != filter && id != "" {
+		keys = append(keys, id)
+	}
+	if id == AGYHeliumBase {
+		keys = append(keys, "gemini-4-helium")
+	}
+	for alias, entry := range agyPlaceholderCatalog {
+		if id == AGYHeliumBase && IsAGYHeliumTier(entry.ModelID) {
+			keys = append(keys, entry.ModelID, alias)
+		} else if entry.ModelID == id {
+			keys = append(keys, alias)
 		}
 	}
-	if resp != "" {
-		if mapped, ok := agyPlaceholderCatalog[strings.ToUpper(resp)]; ok {
-			return mapped.ModelID, mapped.DisplayName
-		}
-		lowerResp := strings.ToLower(resp)
-		if entry, ok := agyPricingIndex[lowerResp]; ok {
-			return entry.ModelID, entry.DisplayName
-		}
-	}
-	if raw != "" {
-		return raw, ""
-	}
-	return resp, ""
+	slices.Sort(keys)
+	return slices.Compact(keys)
 }
 
 // AGYRateAt 按模型标识与发生时间匹配冻结 API 参考单价；未收录模型返回 false（保持 unpriced）。
@@ -423,6 +507,9 @@ func AGYRateAt(modelKey string, atMS int64) (AGYRate, bool) {
 		InputMicros:  entry.InputMicros,
 		CachedMicros: entry.CachedMicros,
 		OutputMicros: entry.OutputMicros,
+	}
+	if entry.ModelID == AGYHeliumBase || IsAGYHeliumTier(entry.ModelID) {
+		rate.Version = AGYCatalogVersion
 	}
 	if len(entry.Phases) > 0 && atMS > 0 {
 		for _, phase := range entry.Phases {

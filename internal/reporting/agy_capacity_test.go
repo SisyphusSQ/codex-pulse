@@ -29,7 +29,11 @@ func TestAGYCapacityCatalogSurvivesStorageAndExportsConfirmedAccount(t *testing.
 		if err := r.AppendAGYQuotaObservation(ctx, store.AGYQuotaObservation{AccountScope: scope, LimitID: "agy.gemini", WindowKind: "primary", ObservedAtMS: point, UsedPercent: 20, ResetsAtMS: &reset}, 256); err != nil {
 			t.Fatal(err)
 		}
-		if err := r.RecordAGYCapacityCatalog(ctx, scope, plan, point, []reportingv1.CapacityModel{{ID: "gemini-4-neon", Name: "Gemini 4 Neon", PoolID: "agy.group:gemini", PoolName: "Gemini", PoolBasis: "official_group_description", PoolMembers: []string{"gemini-4-neon"}, Windows: []reportingv1.CapacityModelWindow{{Kind: "primary", Minutes: 300, Observations: []reportingv1.CapacityModelObservation{{AtMS: point, UsedPercent: new(20.0), ResetMS: reset}}}}, Observations: []reportingv1.CapacityModelObservation{{AtMS: point, UsedPercent: new(20.0), ResetMS: reset}}}}); err != nil {
+		id := "gemini-helium-high"
+		if point < at {
+			id = "MODEL_PLACEHOLDER_M556"
+		}
+		if err := r.RecordAGYCapacityCatalog(ctx, scope, plan, point, []reportingv1.CapacityModel{{ID: id, Name: "Gemini Helium (High)", PoolID: "agy.group:gemini", PoolName: "Gemini", PoolBasis: "official_group_description", PoolMembers: []string{"gemini-helium-high", "MODEL_PLACEHOLDER_M556"}, Windows: []reportingv1.CapacityModelWindow{{Kind: "primary", Minutes: 300, Observations: []reportingv1.CapacityModelObservation{{AtMS: point, UsedPercent: new(20.0), ResetMS: reset}}}}, Observations: []reportingv1.CapacityModelObservation{{AtMS: point, UsedPercent: new(20.0), ResetMS: reset}}}}); err != nil {
 			t.Fatal(err)
 		}
 	}

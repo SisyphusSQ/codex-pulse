@@ -11,7 +11,15 @@ import (
 func ownAGYInputs(account string, evidence SourceEvidence, at int64) []Input {
 	prices, version := agyReferenceModels(evidence, at)
 	out := []Input{}
-	for _, model := range evidence.Models {
+	// 一份旧目录可以同时包含原枚举和标准名。合并同一个自有窗口的观测，消费只挂载一次。
+	groups := map[string][]int{}
+	for i, m := range evidence.Models {
+		groups[m.ID] = append(groups[m.ID], i)
+	}
+	for i, model := range evidence.Models {
+		if groups[model.ID][0] != i {
+			continue
+		}
 		pool := "agy.model:" + model.ID
 		in := Input{Provider: "agy", Account: account, Pool: pool, Window: pool, Scope: "center_observed_only", EvaluatedAtMS: at, PriceVersion: version, PrecisionPP: 1, Targets: []string{model.ID}, Models: slices.Clone(prices), Coverage: evidence.Coverage, State: "unavailable", Reason: evidence.Reason}
 		for _, f := range evidence.Facts {
@@ -21,29 +29,35 @@ func ownAGYInputs(account string, evidence SourceEvidence, at int64) []Input {
 			}
 			in.Facts = append(in.Facts, f)
 		}
-		for _, o := range model.Observations {
-			if o.AtMS > at || o.UsedPercent == nil {
-				continue
-			}
-			epoch, rule := "", ""
-			for _, c := range in.Coverage {
-				if c.FromMS <= o.AtMS && o.AtMS <= c.ThroughMS {
-					if epoch != "" && epoch != c.Epoch {
-						epoch = ""
-						rule = ""
-						break
+		observations := map[int64]Observation{}
+		for _, index := range groups[model.ID] {
+			for _, o := range evidence.Models[index].Observations {
+				if o.AtMS > at || o.UsedPercent == nil {
+					continue
+				}
+				epoch, rule := "", ""
+				for _, c := range in.Coverage {
+					if c.FromMS <= o.AtMS && o.AtMS <= c.ThroughMS {
+						if epoch != "" && epoch != c.Epoch {
+							epoch = ""
+							rule = ""
+							break
+						}
+						epoch = c.Epoch
+						rule = evidence.Rules[epoch]
 					}
-					epoch = c.Epoch
-					rule = evidence.Rules[epoch]
+				}
+				recordAGYObservation(&in, observations, Observation{AtMS: o.AtMS, ResetMS: o.ResetMS, UsedPercent: *o.UsedPercent, Epoch: epoch, Rule: rule, Trusted: epoch != ""})
+				if o.AtMS >= in.SnapshotAtMS {
+					in.SnapshotAtMS = o.AtMS
+					in.ResetMS = o.ResetMS
+					in.RemainingPercent = new(100 - *o.UsedPercent)
+					in.Rule = rule
 				}
 			}
-			in.Observations = append(in.Observations, Observation{AtMS: o.AtMS, ResetMS: o.ResetMS, UsedPercent: *o.UsedPercent, Epoch: epoch, Rule: rule, Trusted: epoch != ""})
-			if o.AtMS >= in.SnapshotAtMS {
-				in.SnapshotAtMS = o.AtMS
-				in.ResetMS = o.ResetMS
-				in.RemainingPercent = new(100 - *o.UsedPercent)
-				in.Rule = rule
-			}
+		}
+		for _, o := range observations {
+			in.Observations = append(in.Observations, o)
 		}
 		if in.SnapshotAtMS > 0 && at-in.SnapshotAtMS <= 5*60_000 {
 			in.State = "fresh"
@@ -66,14 +80,43 @@ func ownAGYInputs(account string, evidence SourceEvidence, at int64) []Input {
 	return out
 }
 
+func recordAGYObservation(in *Input, observations map[int64]Observation, obs Observation) {
+	if old, exists := observations[obs.AtMS]; exists {
+		if old.UsedPercent != obs.UsedPercent || old.ResetMS != obs.ResetMS {
+			in.Reason = "source_conflict"
+			obs.Trusted = false
+		}
+		obs.Trusted = obs.Trusted && old.Trusted
+	}
+	observations[obs.AtMS] = obs
+}
+
 // AGYInputs 优先按来源明确声明的共享池和窗口建立输入；旧元数据保留模型自有窗口。
 func AGYInputs(account string, evidence SourceEvidence, at int64) []Input {
+	// 老客户端把占位符写入模型 ID 和事实；先统一两侧，再按官方声明关联池。
+	evidence.Models = slices.Clone(evidence.Models)
+	for i, m := range evidence.Models {
+		evidence.Models[i].ID = Canonical("agy", m.ID)
+	}
+	evidence.Facts = slices.Clone(evidence.Facts)
+	for i, f := range evidence.Facts {
+		evidence.Facts[i].Model = Canonical("agy", f.Model)
+	}
 	prices, version := agyReferenceModels(evidence, at)
 	aliases := map[string]string{}
 	membership := map[string]string{}
 	for _, m := range evidence.Models {
 		for _, alias := range m.Aliases {
-			aliases[Canonical("agy", alias)] = m.ID
+			key := Canonical("agy", alias)
+			// 基础响应名可由多个档位共享，只能用官方池成员关系归池。
+			if key == pricing.AGYHeliumBase && pricing.IsAGYHeliumTier(m.ID) {
+				continue
+			}
+			if previous, ok := aliases[key]; ok && previous != m.ID {
+				aliases[key] = ""
+			} else {
+				aliases[key] = m.ID
+			}
 		}
 		if m.PoolID != "" {
 			membership[m.ID] = m.PoolID
@@ -142,13 +185,7 @@ func AGYInputs(account string, evidence SourceEvidence, at int64) []Input {
 				if o.ResetMS > 0 {
 					obs.StartMS = o.ResetMS - window.Minutes*60_000
 				}
-				if old, exists := observations[key][o.AtMS]; exists && (old.UsedPercent != obs.UsedPercent || old.ResetMS != obs.ResetMS || !old.Trusted) {
-					obs.Trusted = false
-					if old.UsedPercent != obs.UsedPercent || old.ResetMS != obs.ResetMS {
-						in.Reason = "source_conflict"
-					}
-				}
-				observations[key][o.AtMS] = obs
+				recordAGYObservation(in, observations[key], obs)
 				if o.AtMS >= in.SnapshotAtMS {
 					in.SnapshotAtMS = o.AtMS
 					in.StartMS = obs.StartMS
@@ -164,7 +201,7 @@ func AGYInputs(account string, evidence SourceEvidence, at int64) []Input {
 			in.Observations = append(in.Observations, o)
 		}
 		for _, f := range evidence.Facts {
-			if id, ok := aliases[f.Model]; ok {
+			if id := aliases[f.Model]; id != "" {
 				f.Model = id
 			}
 			f.Pool = membership[f.Model]

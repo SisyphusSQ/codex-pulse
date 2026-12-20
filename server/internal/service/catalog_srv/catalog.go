@@ -74,7 +74,7 @@ func readSnapshots[T any](baseline []byte, additions ...[]byte) ([]T, error) {
 }
 
 func (s *Catalog) current(ctx context.Context) (out catalog_vo.Response, err error) {
-	out.Version = "reference-2026-12-12"
+	out.Version = "reference-2026-12-20"
 	out.Models, err = readSnapshots[catalog_vo.Model](publicModels, publicModels20261118, publicModels20261212)
 	if err != nil {
 		return out, fmt.Errorf("read public model catalog: %w", err)
@@ -125,13 +125,28 @@ func (s *Catalog) current(ctx context.Context) (out catalog_vo.Response, err err
 	}
 	for _, r := range evidence {
 		a, b, c, d := amount(r.InputPrice), amount(r.CachedPrice), amount(r.CacheWritePrice), amount(r.OutputPrice)
-		duplicate := slices.ContainsFunc(out.Models, func(m catalog_vo.Model) bool {
-			return m.Provider == r.Provider && m.Model == r.Model && m.Version == r.PricingVersion && sameAmount(m.InputPrice, a) && sameAmount(m.CachedPrice, b) && sameAmount(m.CacheWritePrice, c) && sameAmount(m.OutputPrice, d)
-		})
-		if duplicate {
-			continue
+		row := catalog_vo.Model{Key: reportingv1.Key("price-evidence", r.Provider, r.Model, r.PricingVersion, value(a), value(b), value(c), value(d)), Provider: r.Provider, Model: r.Model, Mode: "已上报历史费率", Currency: "USD", Unit: "1M tokens", InputPrice: a, CachedPrice: b, CacheWritePrice: c, OutputPrice: d, Version: r.PricingVersion, Evidence: "historical", Notes: "来自已接受的结构化费率证据；没有额外官方核对时间，不改写历史成本。"}
+		isTier := r.Provider == "agy" && pricing.IsAGYHeliumTier(r.Model)
+		duplicate := false
+		for _, ref := range out.Models {
+			if ref.Provider != r.Provider || ref.Version != r.PricingVersion || (ref.Model != r.Model && !(isTier && ref.Model == pricing.AGYHeliumBase)) {
+				continue
+			}
+			if !sameAmount(ref.InputPrice, a) || !sameAmount(ref.CachedPrice, b) || !sameAmount(ref.CacheWritePrice, c) || !sameAmount(ref.OutputPrice, d) {
+				continue
+			}
+			if ref.Model == r.Model {
+				duplicate = true
+				break
+			}
+			// 保留档位深链，只有完全匹配目录版本和费率时才引用官方证据。
+			if ref.Evidence == "current" {
+				row.SourceURL, row.VerifiedAtMS, row.Notes = ref.SourceURL, ref.VerifiedAtMS, ref.Notes
+			}
 		}
-		out.Models = append(out.Models, catalog_vo.Model{Key: reportingv1.Key("price-evidence", r.Provider, r.Model, r.PricingVersion, value(a), value(b), value(c), value(d)), Provider: r.Provider, Model: r.Model, Mode: "已上报历史费率", Currency: "USD", Unit: "1M tokens", InputPrice: a, CachedPrice: b, CacheWritePrice: c, OutputPrice: d, Version: r.PricingVersion, Evidence: "historical", Notes: "来自已接受的结构化费率证据；没有额外官方核对时间，不改写历史成本。"})
+		if !duplicate {
+			out.Models = append(out.Models, row)
+		}
 	}
 	observed, err := s.repository.Models(ctx)
 	if err != nil {
@@ -144,6 +159,9 @@ func (s *Catalog) current(ctx context.Context) (out catalog_vo.Response, err err
 		}
 	}
 	for _, m := range observed {
+		if m.Provider == "agy" {
+			m.Model = *pricing.AGYModelKey(&m.Model)
+		}
 		if known[m.Provider+"\x00"+strings.ToLower(m.Model)] {
 			continue
 		}
@@ -152,6 +170,7 @@ func (s *Catalog) current(ctx context.Context) (out catalog_vo.Response, err err
 				continue
 			}
 		}
+		known[m.Provider+"\x00"+strings.ToLower(m.Model)] = true
 		out.Models = append(out.Models, catalog_vo.Model{Key: m.Provider + ":observed:" + m.Model, Provider: m.Provider, Model: m.Model, Mode: "已观测 · 参考价未知", Currency: "USD", Unit: "未知", Evidence: "observed", Notes: "保留实际模型名；没有匹配公开价格证据，不猜价或视为免费。"})
 	}
 	if err := applyModelReleases(out.Models); err != nil {
@@ -186,24 +205,24 @@ func agyCatalogModels(nowMS int64) []catalog_vo.Model {
 	rates := pricing.AGYReferenceRatesAt(nowMS)
 	out := make([]catalog_vo.Model, 0, len(rates)*2)
 	const agyNotes = "Antigravity 公开 API 参考价格目录，按请求时间适用生效阶段单价；不是实际订阅账单，未收录模型保持未定价。"
-	probes := []struct {
-		atMS            int64
-		effectiveFromMS int64
-	}{
-		{atMS: pricing.AGYPricingVerifiedAtMS, effectiveFromMS: pricing.AGYPricingVerifiedAtMS},
-		{atMS: agyCarbonPhaseCutoffMS, effectiveFromMS: agyCarbonPhaseCutoffMS},
-		{atMS: agyFlashPhaseCutoffMS, effectiveFromMS: agyFlashPhaseCutoffMS},
-	}
+	probes := []int64{pricing.AGYPricingVerifiedAtMS, agyCarbonPhaseCutoffMS, agyFlashPhaseCutoffMS}
 	for _, ref := range rates {
 		seenVersions := map[string]bool{}
-		var activeEffective int64 = pricing.AGYPricingVerifiedAtMS
+		var effective *int64
 		currentRate, ok := pricing.AGYRateAt(ref.ModelID, nowMS)
 		if !ok {
 			continue
 		}
 		currentVersion := currentRate.PricingVersion()
-		for _, probe := range probes {
-			rate, ok := pricing.AGYRateAt(ref.ModelID, probe.atMS)
+		source, verified := pricing.AGYPriceSource, pricing.AGYPricingVerifiedAtMS
+		history := probes
+		if ref.ModelID == pricing.AGYHeliumBase {
+			// 公告仅给出发布日期，不能将旧价格表的分段日期当成 Helium 的生效时间。
+			source, verified = "https://ai.google.dev/gemini-api/docs/pricing#gemini-helium", pricing.AGYCatalogVerifiedAtMS
+			history = []int64{verified}
+		}
+		for _, probe := range history {
+			rate, ok := pricing.AGYRateAt(ref.ModelID, probe)
 			if !ok {
 				continue
 			}
@@ -212,8 +231,12 @@ func agyCatalogModels(nowMS int64) []catalog_vo.Model {
 				continue
 			}
 			seenVersions[version] = true
+			var from *int64
+			if ref.ModelID != pricing.AGYHeliumBase {
+				from = &probe
+			}
 			if version == currentVersion {
-				activeEffective = probe.effectiveFromMS
+				effective = from
 			}
 			mode := "Antigravity · API 公价估算"
 			if rate.Phase != "" {
@@ -230,9 +253,9 @@ func agyCatalogModels(nowMS int64) []catalog_vo.Model {
 				CachedPrice:     amount(new(rate.CachedMicros)),
 				OutputPrice:     amount(new(rate.OutputMicros)),
 				Version:         version,
-				SourceURL:       pricing.AGYPriceSource,
-				VerifiedAtMS:    pricing.AGYPricingVerifiedAtMS,
-				EffectiveFromMS: new(probe.effectiveFromMS),
+				SourceURL:       source,
+				VerifiedAtMS:    verified,
+				EffectiveFromMS: from,
 				Evidence:        "historical",
 				Notes:           agyNotes,
 			})
@@ -252,9 +275,9 @@ func agyCatalogModels(nowMS int64) []catalog_vo.Model {
 			CachedPrice:     amount(new(currentRate.CachedMicros)),
 			OutputPrice:     amount(new(currentRate.OutputMicros)),
 			Version:         currentVersion,
-			SourceURL:       pricing.AGYPriceSource,
-			VerifiedAtMS:    pricing.AGYPricingVerifiedAtMS,
-			EffectiveFromMS: new(activeEffective),
+			SourceURL:       source,
+			VerifiedAtMS:    verified,
+			EffectiveFromMS: effective,
 			Evidence:        "current",
 			Notes:           agyNotes,
 		})

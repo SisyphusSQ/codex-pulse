@@ -4,7 +4,7 @@ import {Card,Collapse,Descriptions,Input,Segmented,Select,Table,Tag,Typography} 
 import {Link} from 'react-router-dom';
 import {referenceAmount,sourceLink,type ModelPrice} from '../api/catalog';
 import {dayjs,dateTime,providerLabel,providerTagColor} from '../format';
-import {codexReferenceNames,modelLabel} from './modelNames';
+import {codexReferenceNames,isHeliumTier,modelLabel} from './modelNames';
 type Scope='related'|'used'|'history';
 interface ModelGroup extends ModelPrice {rates:ModelPrice[];used:boolean;usageModel:string}
 interface Props {models:ModelPrice[];used:ReadonlySet<string>;provider:string;initialSearch?:string;initialVersion?:string;usageError?:Error|null;usageLoading?:boolean}
@@ -39,7 +39,8 @@ const releaseDate=(row:ModelPrice)=>row.released_at_ms==null?'未知':dayjs(row.
 const priceColumns=(keys:('input_price'|'cached_price'|'cache_write_price'|'output_price')[])=>keys.map(key=>({
  title:({input_price:'输入',cached_price:'缓存输入',cache_write_price:'缓存写入',output_price:'输出'})[key],
  align:'right' as const,width:110,...decimalSorter<ModelPrice>(r=>r[key]),
- render:(_:unknown,row:ModelPrice)=>key==='cache_write_price'&&row.provider==='codex'&&row.currency==='credits'&&row[key]===null
+ render:(_:unknown,row:ModelPrice)=>row.provider==='agy'&&row.currency==='USD'&&/^\d+\.\d{3,}$/.test(row[key]??'')
+    ? '$'+row[key] : key==='cache_write_price'&&row.provider==='codex'&&row.currency==='credits'&&row[key]===null
   ? '无单独收费'
   : referenceAmount(row[key],row.currency),
 }));
@@ -77,6 +78,7 @@ export function ModelPriceCatalog({models,used,provider,initialSearch='',initial
   const split=value.indexOf(':'),model=value.slice(split+1);
   const key=modelKey({provider:value.slice(0,split),model});
   if(!usedModels.has(key))usedModels.set(key,model);
+  if(value.startsWith('agy:')&&isHeliumTier(model))usedModels.set('agy:gemini-helium','gemini-helium');
  }
  const query=search.trim().toLowerCase().replace(/\s+/g,' ');
  const grouped=new Map<string,ModelPrice[]>();
@@ -98,7 +100,7 @@ export function ModelPriceCatalog({models,used,provider,initialSearch='',initial
  return <>
   <div className="catalog-toolbar"><Segmented aria-label="使用目录" value={scope} onChange={value=>setScope(value as Scope)} options={[{value:'related',label:'相关模型'},{value:'used',label:'近30天已使用'},{value:'history',label:'历史计价'}]}/><Input.Search aria-label="搜索模型价格" placeholder="搜索模型" value={search} onChange={event=>setSearch(event.target.value)} allowClear style={{maxWidth:320}}/>{scope==='history'&&<Select aria-label="价格版本" value={version} onChange={setVersion} showSearch={{optionFilterProp:'label'}} options={[{value:'',label:'全部历史价格版本'},...versions.map(value=>({value,label:value}))]}/>}</div>
 
-  <div className="metric-note catalog-note">{scope==='history'?'历史费率证据 · 展开查看各版本 · 不改写已记录成本':provider==='agy'?'Antigravity 版本化 API 参考目录（agy-api-2026-11-25）· USD / 百万 Token · 按请求时间适用阶段单价（Carbon/Argon 2026-12-01、Flash 3.6–3.8 2027-01-01 切段）· 模型 API 公价估算，非实际账单':`API 参考折算 · ${rows.some(r=>r.evidence!=='observed'&&r.unit!=='1M tokens')?'价格单位见模型说明':'USD / 百万 Token'} · 默认基础文本价，特殊条件展开查看`}<span className="catalog-order-note">按发布时间从新到旧 · 未确认日期置后</span></div>
+  <div className="metric-note catalog-note">{scope==='history'?'历史费率证据 · 展开查看各版本 · 不改写已记录成本':provider==='agy'?'Antigravity 版本化 API 参考目录（agy-api-2026-11-25、Helium agy-api-2026-12-20）· USD / 百万 Token · 按请求时间适用阶段单价（Carbon/Argon 2026-12-01、Flash 3.6–3.8 2027-01-01 切段）· 模型 API 公价估算，非实际账单':`API 参考折算 · ${rows.some(r=>r.evidence!=='observed'&&r.unit!=='1M tokens')?'价格单位见模型说明':'USD / 百万 Token'} · 默认基础文本价，特殊条件展开查看`}<span className="catalog-order-note">按发布时间从新到旧 · 未确认日期置后</span></div>
   <Card className="catalog-table"><Table<ModelGroup> rowKey={row=>modelKey(row)} size="small" dataSource={rows} loading={scope==='used'&&usageLoading} pagination={{pageSize:25,showSizeChanger:true,showTotal:n=>`共 ${n} 个模型`}} scroll={{x:920}} locale={{emptyText:scope==='used'&&usageError?'无法确认已使用模型':'没有符合条件的模型'}} expandable={{fixed:'start',columnWidth:48,expandedRowRender:row=><RateDetails row={row}/>}} columns={[
    {title:'模型',width:250,render:(_,row)=><><Typography.Text strong title={row.model}>{modelLabel(row.model)}</Typography.Text><div className="metric-note">{row.evidence==='observed'?'参考价未知':row.mode}{row.used&&<Tag>已使用</Tag>}</div>{row.evidence!=='observed'&&row.unit!=='1M tokens'&&<div className="metric-note">{row.currency} / {row.unit}</div>}</>},
    {title:'发布时间',...decimalSorter<ModelGroup>(r=>r.released_at_ms,true),width:115,render:(_,row)=>releaseDate(row)},
@@ -106,6 +108,6 @@ export function ModelPriceCatalog({models,used,provider,initialSearch='',initial
    ...priceColumns(['input_price','cached_price','output_price']),
    {title:'用量',width:90,render:(_,row)=><Link to={`/usage/models?provider=${encodeURIComponent(row.provider)}&model=${encodeURIComponent(row.usageModel)}`}>查看用量</Link>},
   ]}/></Card>
-  <Collapse ghost size="small" items={[{key:'comparison',label:'API 参考折算与订阅费用怎么比较',children:<Typography.Paragraph type="secondary">API 参考折算按模型 Token 与适用的历史费率估算，缓存输入按缓存价计算；订阅费用是账号的套餐支出，两者可以比较同一时间范围的使用强度。参考折算不代表实际账单，不用于反推订阅剩余额度。默认展示 Standard 基础文本参考价；Fast、长上下文和缓存写入条件可展开核对，订阅倍率不直接套用 API 金额。{hasAgy?' Antigravity 目录（agy-api-2026-11-25）按请求时间左闭右开分段适用公开 API 参考单价（例如 Carbon/Argon 2026-12-01、Flash 3.6–3.8 2027-01-01 切段），展开模型行可核对各阶段费率；该金额仅为模型 API 公价估算，不代表订阅扣费。':''}当前价目不重新计算过去费用。</Typography.Paragraph>}]} />
+  <Collapse ghost size="small" items={[{key:'comparison',label:'API 参考折算与订阅费用怎么比较',children:<Typography.Paragraph type="secondary">API 参考折算按模型 Token 与适用的历史费率估算，缓存输入按缓存价计算；订阅费用是账号的套餐支出，两者可以比较同一时间范围的使用强度。参考折算不代表实际账单，不用于反推订阅剩余额度。默认展示 Standard 基础文本参考价；Fast、长上下文和缓存写入条件可展开核对，订阅倍率不直接套用 API 金额。{hasAgy?' Antigravity 目录按请求时间左闭右开分段适用公开 API 参考单价（例如 Carbon/Argon 2026-12-01、Flash 3.6–3.8 2027-01-01 切段），展开模型行可核对各阶段费率；该金额仅为模型 API 公价估算，不代表订阅扣费。':''}当前价目不重新计算过去费用。</Typography.Paragraph>}]} />
  </>;
 }

@@ -56,7 +56,7 @@ func ReferenceModels(provider string, at int64) ([]Model, string) {
 			add(r.ModelID, r.ModelID, "", Rates{new(r.InputMicros), new(r.CachedMicros), new(r.InputMicros), new(r.OutputMicros)})
 		}
 	case "agy":
-		version = pricing.AGYPriceVersion
+		version = pricing.AGYCatalogVersion
 		for _, r := range pricing.AGYReferenceRatesAt(at) {
 			add(r.ModelID, r.DisplayName, "", Rates{new(r.InputMicros), new(r.CachedMicros), nil, new(r.OutputMicros)})
 		}

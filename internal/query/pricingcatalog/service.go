@@ -420,13 +420,13 @@ func currentAGYResponse(evaluatedAtMS int64) (CurrentResponse, error) {
 	if err != nil {
 		return CurrentResponse{}, unavailableCatalog()
 	}
-	verified, err := basequery.KnownNumeric(pricing.AGYPricingVerifiedAtMS, basequery.NumericMilliseconds)
+	verified, err := basequery.KnownNumeric(pricing.AGYCatalogVerifiedAtMS, basequery.NumericMilliseconds)
 	if err != nil {
 		return CurrentResponse{}, unavailableCatalog()
 	}
 	return CurrentResponse{
 		ProviderContext: pricingProviderContext(agentprovider.AGY, SourceAGYDocs, int64(len(items))),
-		Meta:            meta, EvaluatedAtMS: evaluated, PricingVersion: pricing.AGYPriceVersion,
+		Meta:            meta, EvaluatedAtMS: evaluated, PricingVersion: pricing.AGYCatalogVersion,
 		Source: SourceAGYDocs, Currency: CurrencyUSD, Basis: BasisAGY,
 		UnitTokens: unitTokens, EffectiveFromMS: effective, VerifiedAtMS: verified,
 		Items: items,

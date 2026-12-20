@@ -85,3 +85,56 @@ func TestAGYSmallSampleReferencePromotesToMeasurement(t *testing.T) {
 		t.Fatal("full evidence did not replace reference", r, err)
 	}
 }
+
+func TestAGYHeliumLegacyPoolAndNewFacts(t *testing.T) {
+	const at = int64(1797770000000)
+	const pool = "agy.group:gemini"
+	for _, pair := range [][2]string{{"MODEL_PLACEHOLDER_M556", "gemini-helium-high"}, {"gemini-helium-high", "MODEL_PLACEHOLDER_M556"}} {
+		evidence := SourceEvidence{Models: []reportingv1.CapacityModel{{ID: pair[0], Name: "Gemini Helium (High)", PoolID: pool, PoolBasis: "official_group_description", PoolMembers: []string{pair[0]}, Windows: []reportingv1.CapacityModelWindow{{Kind: "primary", Minutes: 300}, {Kind: "secondary", Minutes: 10080}}}}, Facts: []Fact{{Model: pair[1], AtMS: at, Usage: Usage{Total: new(int64(100))}}}}
+		inputs := AGYInputs("account", evidence, at)
+		if len(inputs) != 2 {
+			t.Fatal(len(inputs))
+		}
+		for _, in := range inputs {
+			if in.Facts[0].Pool != pool || in.Targets[0] != "gemini-helium-high" {
+				t.Fatal(in.Targets, in.Facts)
+			}
+			found := false
+			for _, m := range in.Models {
+				if m.ID == in.Targets[0] && m.API[0] != nil && *m.API[0] == 1500000 && m.Access == "confirmed" {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatal("no confirmed Helium rate")
+			}
+		}
+	}
+}
+
+func TestAGYLegacyWindowAliases(t *testing.T) {
+	const at = int64(1797770000000)
+	const id = "gemini-helium-high"
+	for _, pct := range []float64{20, 30} {
+		models := []reportingv1.CapacityModel{
+			{ID: "MODEL_PLACEHOLDER_M556", Observations: []reportingv1.CapacityModelObservation{{AtMS: at - 1000, UsedPercent: new(10.0)}, {AtMS: at, UsedPercent: new(20.0)}}},
+			{ID: id, Observations: []reportingv1.CapacityModelObservation{{AtMS: at, UsedPercent: &pct}}},
+		}
+		in := AGYInputs("account", SourceEvidence{Models: models, Facts: []Fact{{Model: id, AtMS: at}}}, at)
+		if len(in) != 1 || len(in[0].Observations) != 2 || len(in[0].Facts) != 1 || in[0].Facts[0].Pool != "agy.model:"+id || (in[0].Reason == "source_conflict") != (pct != 20) {
+			t.Fatal(in)
+		}
+	}
+}
+
+func TestHeliumBaseDoesNotConfirmTier(t *testing.T) {
+	const at = int64(1797770000000)
+	models := []reportingv1.CapacityModel{}
+	for i, id := range []string{"gemini-helium-high", "gemini-helium-low"} {
+		models = append(models, reportingv1.CapacityModel{ID: id, Aliases: []string{[]string{"gemini-4-helium", "gemini-helium"}[i]}, PoolID: "agy.group:gemini", PoolBasis: "official_group_description", PoolMembers: []string{"gemini-4-helium"}, Windows: []reportingv1.CapacityModelWindow{{Kind: "primary", Minutes: 300}}})
+	}
+	in := AGYInputs("account", SourceEvidence{Models: models, Facts: []Fact{{Model: "gemini-4-helium", AtMS: at, Usage: Usage{Total: new(int64(1))}}}}, at)
+	if len(in) != 1 || in[0].Facts[0].Model != "gemini-helium" || in[0].Facts[0].Pool != "agy.group:gemini" {
+		t.Fatal(in)
+	}
+}

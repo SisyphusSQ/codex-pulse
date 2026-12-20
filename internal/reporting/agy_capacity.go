@@ -7,6 +7,7 @@ import (
 	"strconv"
 
 	reportingv1 "github.com/SisyphusSQ/codex-pulse/api/codexpulse/reporting/v1"
+	"github.com/SisyphusSQ/codex-pulse/internal/pricing"
 	"github.com/SisyphusSQ/codex-pulse/internal/store"
 )
 
@@ -89,28 +90,31 @@ func (e *Exporter) exportAGYCapacity(ctx context.Context, partition string, hist
 				modelPools = map[string]string{}
 			}
 			rule = c.Plan
+			// 仅按标准 ID 连接历史观测，导出保留本轮官方目录的原始 ID 和别名。
 			models = current
 			catalogAt = c.ObservedAtMS
 			for _, m := range current {
-				if modelPools[m.ID] != m.PoolID {
-					history[m.ID] = nil
+				id := *pricing.AGYModelKey(&m.ID)
+				if modelPools[id] != m.PoolID {
+					history[id] = nil
 					for _, kind := range []string{"primary", "secondary"} {
-						delete(windowHistory, m.ID+":"+kind)
+						delete(windowHistory, id+":"+kind)
 					}
 				}
-				modelPools[m.ID] = m.PoolID
-				history[m.ID] = append(history[m.ID], m.Observations...)
+				modelPools[id] = m.PoolID
+				history[id] = append(history[id], m.Observations...)
 				for _, w := range m.Windows {
-					key := m.ID + ":" + w.Kind
+					key := id + ":" + w.Kind
 					windowHistory[key] = append(windowHistory[key], w.Observations...)
 				}
 			}
 		}
 		for i := range models {
-			models[i].Observations = history[models[i].ID]
+			id := *pricing.AGYModelKey(&models[i].ID)
+			models[i].Observations = history[id]
 			for j := range models[i].Windows {
 				w := &models[i].Windows[j]
-				w.Observations = windowHistory[models[i].ID+":"+w.Kind]
+				w.Observations = windowHistory[id+":"+w.Kind]
 			}
 		}
 		if rule == "" {

@@ -183,3 +183,14 @@ it('shows Antigravity subscription tiers with Google AI Ultra switcher and Enter
  expect(await screen.findByRole('heading',{name:'Gemini Enterprise'})).toBeInTheDocument();
  expect(screen.getByText('联系销售')).toBeInTheDocument();
 });
+
+it('links a used Helium tier to the family and preserves the exact cached rate',async()=>{
+ const models=[{key:'helium',provider:'agy',model:'gemini-helium',currency:'USD',unit:'1M tokens',evidence:'current',mode:'API 公价',input_price:'1.5',cached_price:'0.075',output_price:'7.5',source_url:'agy_provider_api_pricing',verified_at_ms:Date.UTC(2026,11,20)}];
+ const usage={...summaryFixture(),models:[{provider:'agy',model:'gemini-helium-high'}],model_days:[],cursor_pools:[],model_cost_rounding_delta_micro_usd:'0'};
+ vi.stubGlobal('fetch',async(path:RequestInfo|URL)=>new Response(JSON.stringify({code:200,data:String(path).includes('/statistics/usage')?usage:{version:'reference-2026-12-20',models,plans:[]}})));
+ render(<QueryClientProvider client={createQueryClient()}><MemoryRouter initialEntries={['/pricing?provider=agy']}><Pricing /></MemoryRouter></QueryClientProvider>);
+ const row=await screen.findByRole('row',{name:/Gemini Helium/});
+ expect(await within(row).findByText('已使用')).toBeInTheDocument();
+ expect(within(row).getByText('$0.075')).toBeInTheDocument();
+ expect(within(row).getByRole('link',{name:'查看用量'})).toHaveAttribute('href','/usage/models?provider=agy&model=gemini-helium');
+});

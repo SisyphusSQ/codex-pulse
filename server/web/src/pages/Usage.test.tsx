@@ -2,7 +2,7 @@ import {afterEach,beforeEach,expect,it,vi} from 'vitest';
 import userEvent from '@testing-library/user-event';
 import {fireEvent,render,screen,waitFor,within} from '@testing-library/react';
 import {QueryClientProvider} from '@tanstack/react-query';
-import {MemoryRouter} from 'react-router-dom';
+import {MemoryRouter,useLocation} from 'react-router-dom';
 import {createQueryClient} from '../App';
 import {api} from '../api/client';
 import {summaryFixture} from '../test/statisticsFixture';
@@ -86,4 +86,21 @@ it('supports Antigravity usage filter, labels API reference estimate clearly and
  expect(screen.getAllByText('75.0%').length).toBeGreaterThan(0);
  expect(screen.getAllByText('Antigravity').length).toBeGreaterThan(0);
  expect(fetcher.mock.calls.some(([u])=>new URL(String(u),'http://localhost').searchParams.get('provider')==='agy')).toBe(true);
+});
+
+it('keeps the Helium family selectable when only tiers have usage',async()=>{
+ function Selection(){return <output>{new URLSearchParams(useLocation().search).get('model')}</output>;}
+ const value=data();
+ value.models=[{provider:'agy',model:'gemini-helium-high',totals:value.totals}];
+ value.model_days=[];
+ fetcher.mockImplementation(async url=>new Response(JSON.stringify({code:200,data:String(url).includes('/devices/status')?[]:value})));
+ render(<QueryClientProvider client={createQueryClient()}><MemoryRouter initialEntries={['/usage/models?provider=agy&model=gemini-helium']}><Selection/><Usage /></MemoryRouter></QueryClientProvider>);
+ await screen.findByRole('row',{name:/Gemini Helium \(High\)/});
+ const user=userEvent.setup(),filter=screen.getByRole('combobox',{name:'用量模型'});
+ const selected=screen.getByText('gemini-helium',{selector:'output'});
+ for(const [label,id] of [['Gemini Helium (High)','gemini-helium-high'],['Gemini Helium','gemini-helium']]){
+  await user.click(filter);
+  await user.click(await screen.findByTitle(label));
+  await waitFor(()=>expect(selected.textContent).toBe(id));
+ }
 });

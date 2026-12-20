@@ -51,7 +51,17 @@ Antigravity 是独立的第五个 Agent Provider（代码、协议、数据库�
 
 ## E02 本地只读轨迹采集、版本化定价与统计查询
 
-- `internal/pricing/agy_catalog.go` 冻结 Antigravity 公开 API 参考定价表（`AGYPriceVersion = "agy-api-2026-11-25"`），支持 `MODEL_PLACEHOLDER_M*` / `MODEL_GOOGLE_*` / `MODEL_CLAUDE_*` / `MODEL_OPENAI_*` 归一化与时间分段费率（`[from, until)` 左闭右开，如 Carbon/Argon 2026-12-01 与 Flash 3.6–3.8 2027-01-01 切换），整数微美元单次 HALF-UP 舍入；未知模型严格保持 `unpriced`（`missing_price_component`），不猜价。
+- `internal/pricing/agy_catalog.go` 冻结 Antigravity 公开 API 参考定价表（Helium 目录 `agy-api-2026-12-20`，既有模型保留 `agy-api-2026-11-25`），支持 `MODEL_PLACEHOLDER_M*` / `MODEL_GOOGLE_*` / `MODEL_CLAUDE_*` / `MODEL_OPENAI_*` 归一化与时间分段费率（`[from, until)` 左闭右开，如 Carbon/Argon 2026-12-01 与 Flash 3.6–3.8 2027-01-01 切换），整数微美元单次 HALF-UP 舍入；未知模型严格保持 `unpriced`（`missing_price_component`），不猜价。
+### Gemini Helium 和历史模型归属
+
+- 按生成记录识别模型。M556、M557、M558、M559 依次对应 `gemini-helium` 的 High、Medium、Low、XHigh，优先于响应基础名 `gemini-4-helium`。单独的基础名不推断档位。Orca 手动换模型后，历史步骤仍分别统计。M532/M533/M534 对应 Neon 高/中/低档。M530 对应 Hydrogen Tiered High，尚未确认该变体费率，保留未定价。
+- [发布公告](https://blog.google/innovation-and-ai/models-and-research/gemini-models/introducing-gemini-helium/) 日期为 2026-12-18。[标准 API 参考价](https://ai.google.dev/gemini-api/docs/pricing#gemini-helium) 于 2026-12-20 核对，每百万非缓存输入、缓存读取、含思考输出分别为 1.50、0.075、7.50 美元。缺少缓存证据时保持未定价。
+- 新枚举可使用同次生成的明确 Gemini 新响应 ID。若未登记枚举复用已定价的响应名，保留原枚举且不继承基础价。官方 LS 目录保存观测时间、模型 ID、别名、名称和官方池声明。不能将今天的配置套用到过去的事件，也不能由名称推断费率或共享池。5 小时、周窗口分别计算。
+- 原始目录可读时冷启动重新识别。保留的旧快照在读取和导出时统一标准 ID。沿用分批扫描、摘要、Revision 和 ACK。中心仅对同一贡献 ID、明确等价的别名接受冻结期补价。价格与型号不参与消费身份。旧客户端重传未定价副本不能覆盖已补价格。
+- 验收时固定截止时间，对比升级前后同一组事件的贡献 ID、Token 分项、模型、费用版本与逐项舍入金额。复查价目到用量的家族筛选、档位筛选、混合会话、重启重传和账号双窗口。没有同账号连续观测的消费不得推断归属。
+
+### 本地轨迹
+
 - `internal/agyprovider/` 实现只读 + WAL 感知的本地轨迹采集与统计闭环：
   - 每次到期刷新重新发现上述目录，同一份列表用于变更检测和采集。首次刷新覆盖可读历史，后续检测新增目录、主库与 WAL 变化，无变化时跳过写入。通过 `mode=ro`、`query_only(1)`、`busy_timeout(3000)` 只读事务与 Windows 句柄钉住读取 `conversation_summaries.db` 与 `conversations/<uuid>.db`。
   - 跨目录按内层 AGY 会话 UUID 汇合。外层 Orca 目录名只作为本机指纹和来源摘要的输入，不拼入会话、事件 ID 或上报字段。优先使用有用量的 SQLite 轨迹，同类副本按用量步骤数、末次活动时间依次择优，内容冲突标记部分覆盖，不累加副本。

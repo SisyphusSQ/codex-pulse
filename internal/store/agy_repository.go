@@ -10,6 +10,7 @@ import (
 	"gorm.io/gorm/clause"
 
 	reportingv1 "github.com/SisyphusSQ/codex-pulse/api/codexpulse/reporting/v1"
+	"github.com/SisyphusSQ/codex-pulse/internal/pricing"
 )
 
 const defaultAGYQuotaObservationRetention = 256
@@ -323,7 +324,7 @@ func (repository *Repository) AGYSnapshot(ctx context.Context) (AGYSnapshot, err
 				SessionRole: session.SessionRole, ProjectKey: session.ProjectKey,
 				ProjectDisplayName: session.ProjectDisplayName, ProjectSource: session.ProjectSource,
 				CreatedAtMS: session.CreatedAtMS, LastActivityAtMS: session.LastActivityAtMS,
-				ModelKey: session.ModelKey, RequestCount: session.RequestCount,
+				ModelKey: pricing.AGYModelKey(session.ModelKey), RequestCount: session.RequestCount,
 				LineageConflict: session.LineageConflict, CoverageState: session.CoverageState,
 				Throughput: capsule, UpdatedAtMS: session.UpdatedAtMS,
 			})
@@ -349,7 +350,7 @@ func (repository *Repository) AGYSnapshot(ctx context.Context) (AGYSnapshot, err
 		for _, event := range usage {
 			result.UsageEvents = append(result.UsageEvents, AGYUsageEvent{
 				EventID: event.EventID, ExternalSessionID: event.ExternalSessionID,
-				StepIndex: event.StepIndex, OccurredAtMS: event.OccurredAtMS, ModelKey: event.ModelKey,
+				StepIndex: event.StepIndex, OccurredAtMS: event.OccurredAtMS, ModelKey: pricing.AGYModelKey(event.ModelKey),
 				UncachedInputTokens: event.UncachedInputTokens, CacheReadTokens: event.CacheReadTokens,
 				OutputTokens: event.OutputTokens, ReasoningTokens: event.ReasoningTokens, TotalTokens: event.TotalTokens,
 				CacheReadKnown: event.CacheReadKnown, ReasoningKnown: event.ReasoningKnown, TotalKnown: event.TotalKnown,

@@ -240,3 +240,61 @@ func TestOrcaTranscriptReplicasStayInsideSession(t *testing.T) {
 		t.Fatalf("want only the longer safe transcript, got %d events from %d roots", len(w.last.UsageEvents), len(w.last.Lineage))
 	}
 }
+
+func TestOrcaMixedAGYModelHistory(t *testing.T) {
+	const id = "22222222-2222-4222-8222-222222222222"
+	ctx := t.Context()
+	repo := openPulseRepo(t)
+	home := t.TempDir()
+	cfg := Config{BaseRoot: filepath.Join(home, ".gemini"), OrcaUserHome: home}
+	root := filepath.Join(home, "Library", "Application Support", "orca", "agy-sessions", strings.Repeat("a", 32))
+	if runtime.GOOS != "darwin" {
+		root = filepath.Join(cfg.BaseRoot, "antigravity-cli")
+	}
+	db := openTestDB(t, filepath.Join(root, "conversations", id+".db"))
+	defer db.Close()
+	if _, err := db.Exec("CREATE TABLE steps (idx INTEGER PRIMARY KEY,metadata BLOB); CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY,data BLOB)"); err != nil {
+		t.Fatal(err)
+	}
+	var firstID string
+	for i, enum := range []uint64{1525, 1556, 1559, 1532, 1556} {
+		at := time.Date(2026, 12, 20, 0, i, 0, 0, time.UTC)
+		meta := pbStepMeta(at, at.Add(time.Second), time.Time{}, pbModelUsage(enum, 1000, 100, 500, 25), uint64(i+1), id)
+		if _, err := db.Exec("INSERT INTO steps VALUES (?,?)", i+1, meta); err != nil {
+			t.Fatal(err)
+		}
+		if i == 1 || i == 2 {
+			data := append(pbBytesField(1, pbStringField(19, "gemini-4-helium")), pbVarintField(2, uint64(i+1))...)
+			if _, err := db.Exec("INSERT INTO gen_metadata VALUES (?,?)", i+1, data); err != nil {
+				t.Fatal(err)
+			}
+		}
+		collector, err := NewCollector(repo, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = collector.Refresh(ctx); err != nil {
+			t.Fatal(err)
+		}
+		page, err := repo.ReportingPage(ctx, "agy", store.ReportingSource{Partition: "local", HomeID: "home-agy"}, "")
+		if err != nil || len(page.Sessions) != 1 {
+			t.Fatal(err, len(page.Sessions))
+		}
+		events := page.Sessions[0].Contributions
+		if len(events) != i+1 {
+			t.Fatal(len(events))
+		}
+		if i == 0 {
+			firstID = events[0].ID
+		}
+		if events[0].ID != firstID {
+			t.Fatal("history changed after model switch")
+		}
+		for j, event := range events {
+			want := []string{"gemini-4-hydrogen-high", "gemini-helium-high", "gemini-helium-xhigh", "gemini-4-neon-high", "gemini-helium-high"}[j]
+			if event.Model == nil || *event.Model != want || event.TotalTokens == nil || *event.TotalTokens != 1600 || event.CostMicroUSD == nil || *event.CostMicroUSD != []int64{2288, 2288, 2288, 4575, 2288}[j] {
+				t.Fatalf("step %d: %+v", j, event)
+			}
+		}
+	}
+}

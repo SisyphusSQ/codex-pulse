@@ -6,6 +6,7 @@ import (
 	"time"
 
 	reportingv1 "github.com/SisyphusSQ/codex-pulse/api/codexpulse/reporting/v1"
+	"github.com/SisyphusSQ/codex-pulse/internal/pricing"
 )
 
 // UsageCutoff 使用中心时钟计算自动修订的最早事实时间，与统计页时区无关。
@@ -76,6 +77,26 @@ func ProtectUsage(previous, incoming reportingv1.SessionSnapshot, cutoff int64) 
 			previous.Contributions[i] = prior[c.ID]
 		}
 	}
+	// AGY 的模型和价格不参与贡献 ID。相同事实允许从占位符补到对应档位，
+	// 旧客户端重传同一未定价别名时不能抹去已经确认的价格。
+	if previous.Provider == "agy" && incoming.Provider == "agy" && previous.SessionID == incoming.SessionID && !incoming.Deleted {
+		prior := make(map[string]reportingv1.Contribution, len(previous.Contributions))
+		for _, c := range previous.Contributions {
+			prior[c.ID] = c
+		}
+		cloned := false
+		for i, c := range incoming.Contributions {
+			old, found := prior[c.ID]
+			if !found || old.CostStatus != "known" || c.CostStatus != "unpriced" || !sameAGYModel(old.Model, c.Model) {
+				continue
+			}
+			if !cloned {
+				incoming.Contributions = slices.Clone(incoming.Contributions)
+				cloned = true
+			}
+			incoming.Contributions[i] = old
+		}
+	}
 	start := incoming.HistoryStartAtMS
 	contains := make(map[string]bool, len(incoming.Contributions))
 	for _, fact := range incoming.Contributions {
@@ -105,6 +126,10 @@ func ProtectUsage(previous, incoming reportingv1.SessionSnapshot, cutoff int64) 
 	facts := make([]reportingv1.Contribution, 0, len(incoming.Contributions))
 	for _, fact := range incoming.Contributions {
 		if accepted, ok := frozen[fact.ID]; ok {
+			if previous.Provider == "agy" && incoming.Provider == "agy" && sameAGYModel(accepted.Model, fact.Model) {
+				accepted.Model = pricing.AGYModelKey(accepted.Model)
+				fact.Model = accepted.Model
+			}
 			facts = append(facts, enrichHistoricalPrice(accepted, fact))
 			continue
 		}
@@ -146,6 +171,13 @@ func ProtectUsage(previous, incoming reportingv1.SessionSnapshot, cutoff int64) 
 	incoming.Contributions = facts
 	incoming.HistoryStartAtMS = min(previous.HistoryStartAtMS, start)
 	return incoming
+}
+
+func sameAGYModel(a, b *string) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	return *pricing.AGYModelKey(a) == *pricing.AGYModelKey(b)
 }
 
 func enrichHistoricalPrice(accepted, incoming reportingv1.Contribution) reportingv1.Contribution {
