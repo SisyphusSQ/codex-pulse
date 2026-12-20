@@ -25,11 +25,13 @@ var ErrReportingBudget = errors.New("reporting session exceeds fact budget")
 // ReportingPage 只包含白名单事实。游标是当前来源的 Session ID，删除扫描只在
 // Authority=true 时进行；未就绪的索引不能作为删除历史的证据。
 type ReportingPage struct {
-	Sessions  []reportingv1.SessionSnapshot
-	Next      string
-	Authority bool
+	CodexNextRevision int64
+	Sessions          []reportingv1.SessionSnapshot
+	Next              string
+	Authority         bool
 }
 type ReportingSource struct {
+	CodexSince                        *int64
 	SkipCoverage                      bool
 	OpenCodeSourceIDs                 []string
 	OpenCodeIncomplete                bool
@@ -49,7 +51,7 @@ func (r *Repository) ReportingPage(ctx context.Context, provider string, source 
 	err = r.database.ViewSnapshot(ctx, func(ctx context.Context, db *gorm.DB) error {
 		switch provider {
 		case "codex":
-			return exportReportingCodex(db, source, after, &page)
+			return r.exportReportingCodexTokens(db, source, after, &page, codexSessionExport)
 		case reportingv1.OpenCodeProvider:
 			return exportReportingOpenCode(db, source, after, &page)
 		case "cursor", "grok", "dsh", "agy":
@@ -65,7 +67,7 @@ func (r *Repository) ReportingPage(ctx context.Context, provider string, source 
 // loading prices, project presentation, or throughput for each session.
 func (r *Repository) ReportingCodexAccountPage(ctx context.Context, source ReportingSource, after string) (page ReportingPage, err error) {
 	err = r.database.ViewSnapshot(ctx, func(_ context.Context, db *gorm.DB) error {
-		return exportReportingCodexTokens(db, source, after, &page, codexAccountExport)
+		return r.exportReportingCodexTokens(db, source, after, &page, codexAccountExport)
 	})
 	return
 }
@@ -74,24 +76,25 @@ func assignReportingIDs(s *reportingv1.SessionSnapshot) {
 	ordinals := make(map[string]int64)
 	for i := range s.Contributions {
 		c := &s.Contributions[i]
+		var ordinal int64
+		c.ID, ordinal = reportingContributionID(s.Provider, s.SessionID, *c, ordinals)
 		if c.CodexOwnership != nil {
-			c.CodexOwnership.Ordinal = ordinals[reportingv1.ContributionID(s.Provider, s.SessionID, *c, 0)]
+			c.CodexOwnership.Ordinal = ordinal
 		}
 		if c.CodexInclusiveOrdinal != nil {
-			*c.CodexInclusiveOrdinal = ordinals[reportingv1.ContributionID(s.Provider, s.SessionID, *c, 0)]
+			*c.CodexInclusiveOrdinal = ordinal
 		}
-		s.Contributions[i].ID = reportingContributionID(s.Provider, s.SessionID, s.Contributions[i], ordinals)
 	}
 }
 
-func reportingContributionID(provider, sessionID string, c reportingv1.Contribution, ordinals map[string]int64) string {
+func reportingContributionID(provider, sessionID string, c reportingv1.Contribution, ordinals map[string]int64) (string, int64) {
 	base := reportingv1.ContributionID(provider, sessionID, c, 0)
 	ordinal := ordinals[base]
 	ordinals[base]++
 	if ordinal == 0 {
-		return base
+		return base, 0
 	}
-	return reportingv1.ContributionID(provider, sessionID, c, ordinal)
+	return reportingv1.ContributionID(provider, sessionID, c, ordinal), ordinal
 }
 
 type codexExportProjection uint8
@@ -102,11 +105,7 @@ const (
 	codexCapacityExport
 )
 
-func exportReportingCodex(db *gorm.DB, source ReportingSource, after string, page *ReportingPage) error {
-	return exportReportingCodexTokens(db, source, after, page, codexSessionExport)
-}
-
-func exportReportingCodexTokens(db *gorm.DB, source ReportingSource, after string, page *ReportingPage, projection codexExportProjection) error {
+func (r *Repository) exportReportingCodexTokens(db *gorm.DB, source ReportingSource, after string, page *ReportingPage, projection codexExportProjection) error {
 	includeSessionDetails := projection == codexSessionExport
 	var state struct {
 		HomePath, HomeDeviceID string
@@ -126,6 +125,7 @@ func exportReportingCodexTokens(db *gorm.DB, source ReportingSource, after strin
 	}
 	page.Authority = state.TokenScanState == "complete"
 	var sessions []struct {
+		Revision                 int64
 		ParentSessionID          *string
 		SessionID                string
 		ThreadName               *string
@@ -135,7 +135,14 @@ func exportReportingCodexTokens(db *gorm.DB, source ReportingSource, after strin
 		RecencyAtMS              *int64
 		ScanState                string
 	}
-	query := db.Table("light_sessions").Where("session_id > ?", after)
+	query := db.Table("light_sessions").Select("light_sessions.*, COALESCE((SELECT revision FROM codex_export_changes WHERE session_id=light_sessions.session_id),0) AS revision").Where("session_id > ?", after)
+	if includeSessionDetails && source.CodexSince != nil {
+		var err error
+		query, err = codexExportQuery(db, query, *source.CodexSince, page)
+		if err != nil {
+			return err
+		}
+	}
 	if source.RecentAfterMS > 0 {
 		// App Server 的会话 recency 可能早于持续运行中的 Token 消费。
 		// 以活动代的消费事实选候选会话，完整导出仍保留边界前端点与稳定 ordinal。
@@ -202,21 +209,19 @@ func exportReportingCodexTokens(db *gorm.DB, source ReportingSource, after strin
 				s.CacheUsage.InputTokens, s.CacheUsage.CachedInputTokens, s.CacheUsage.Reason = nil, nil, "unavailable"
 			}
 			s.CollectedAtMS = max(s.CollectedAtMS, scan.UpdatedAtMS)
-			var timed []struct {
-				PriorUsage                                                    *string
-				InclusiveReasoning                                            bool
-				ObservedAtMS                                                  int64
-				ModelKey                                                      *string
-				ModelSource                                                   string
-				InputTokens, CachedInputTokens, OutputTokens, ReasoningTokens int64
-			}
-			if err := db.Table("light_token_timed").Select("observed_at_ms,model_key,model_source,input_tokens,cached_input_tokens,output_tokens,reasoning_tokens,inclusive_reasoning,prior_usage").Where("session_id = ? AND generation = ?", row.SessionID, row.ActiveTokenGeneration).Order("source_offset").Limit(reportingv1.MaxSnapshotFacts + 1).Find(&timed).Error; err != nil {
+			timed, err := r.timed.load(db, row.SessionID, row.ActiveTokenGeneration, row.Revision)
+			if err != nil {
 				return err
 			}
 			if len(timed) > reportingv1.MaxSnapshotFacts {
 				return ErrReportingBudget
 			}
+			if projection != codexCapacityExport || source.StartAtMS == 0 {
+				s.Contributions = make([]reportingv1.Contribution, 0, len(timed))
+			}
 			var sums [4]int64
+			var lastModel *timedModel
+			var dimension safeDimension
 			for _, t := range timed {
 				for i, v := range []int64{t.InputTokens, t.CachedInputTokens, t.OutputTokens, t.ReasoningTokens} {
 					sums[i], err = checkedAdd(sums[i], v)
@@ -237,7 +242,13 @@ func exportReportingCodexTokens(db *gorm.DB, source ReportingSource, after strin
 				if t.InclusiveReasoning {
 					c.CodexInclusiveOrdinal = new(int64)
 				}
-				dimension := lightModelDimension(t.ModelKey, t.ModelSource)
+				if projection == codexCapacityExport && t.ObservedAtMS < source.StartAtMS {
+					continue
+				}
+				if lastModel != t.model {
+					dimension = lightModelDimension(t.model.modelKey(), t.model.source)
+					lastModel = t.model
+				}
 				c.Model = dimension.identity
 				catalog := effectiveLightPricingCatalog(catalogs, t.ObservedAtMS)
 				if catalog != nil {
@@ -305,12 +316,13 @@ func reportingRange(facts []reportingv1.Contribution, start int64) []reportingv1
 	if start == 0 {
 		return facts
 	}
-	out := make([]reportingv1.Contribution, 0, len(facts))
+	out := facts[:0]
 	for _, c := range facts {
 		if c.ObservedAtMS != nil && *c.ObservedAtMS >= start {
 			out = append(out, c)
 		}
 	}
+	clear(facts[len(out):])
 	return out
 }
 

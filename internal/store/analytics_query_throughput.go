@@ -45,14 +45,16 @@ func loadLightThroughput(db *gorm.DB, ids []string) (map[string]throughput.Stats
 	rows, err := db.Table("light_turn_events AS event").
 		Joins("JOIN light_sessions AS session ON session.session_id = event.session_id AND session.active_token_generation = event.generation").
 		Where("event.session_id IN ?", indexed).
-		Select("event.*").Order("event.session_id, event.source_offset").Rows()
+		Select(`event.session_id,event.source_offset,event.kind,event.turn_id,event.at_ms,
+   event.time_source,event.started_at_ms,event.duration_ms,event.output_delta,event.output_observed`).Order("event.session_id, event.source_offset").Rows()
 	if err != nil {
 		return nil, nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var model storelight.TurnEventModel
-		if err := db.ScanRows(rows, &model); err != nil {
+		if err := rows.Scan(&model.SessionID, &model.SourceOffset, &model.Kind, &model.TurnID, &model.AtMS,
+			&model.TimeSource, &model.StartedAtMS, &model.DurationMS, &model.OutputDelta, &model.OutputObserved); err != nil {
 			return nil, nil, err
 		}
 		if a := accumulators[model.SessionID]; a != nil {
@@ -89,4 +91,51 @@ func attachLightThroughput(db *gorm.DB, records []SessionAnalyticsRecord) (map[s
 		}
 	}
 	return turns, nil
+}
+
+// A list needs only lifetime statistics, not the detailed turns. Retain one
+// page, reusing unchanged sessions across sorts and range changes. The heads
+// include the transaction's revision for changes to turn events and scans.
+type throughputPageCache map[string]struct {
+	head  lightSessionPriceHead
+	stats throughput.Stats
+}
+
+func (r *Repository) attachPageThroughput(db *gorm.DB, records []SessionAnalyticsRecord, heads map[string]lightSessionPriceHead) error {
+	if len(records) == 0 {
+		return nil
+	}
+	old := r.throughputPage.Load()
+	next := make(throughputPageCache, len(records))
+	var missing []string
+	for _, record := range records {
+		id := record.SessionID
+		if old != nil {
+			if entry, ok := (*old)[id]; ok && entry.head == heads[id] {
+				next[id] = entry
+				continue
+			}
+		}
+		missing = append(missing, id)
+	}
+	stats, _, err := loadLightThroughput(db, missing)
+	if err != nil {
+		return err
+	}
+	for id, s := range stats {
+		entry := next[id]
+		entry.head, entry.stats = heads[id], s
+		next[id] = entry
+	}
+	for i := range records {
+		if entry, ok := next[records[i].SessionID]; ok {
+			s := entry.stats
+			s.AverageMilliTPS = clonePtr(s.AverageMilliTPS)
+			s.OutputTokens = clonePtr(s.OutputTokens)
+			s.ActiveMS = clonePtr(s.ActiveMS)
+			records[i].Throughput = &s
+		}
+	}
+	r.throughputPage.Store(&next)
+	return nil
 }

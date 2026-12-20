@@ -76,6 +76,10 @@ func (repository *Repository) rebuildQuotaScopeProjectionInTransaction(
 	evaluatedAtMS int64,
 	rule QuotaArbitrationRule,
 ) error {
+	return repository.rebuildQuotaScope(ctx, database, accountScope, evaluatedAtMS, rule, nil)
+}
+
+func (repository *Repository) rebuildQuotaScope(ctx context.Context, database *gorm.DB, accountScope string, evaluatedAtMS int64, rule QuotaArbitrationRule, tail *quotaAppendTail) error {
 	var models []quotaProjectionKeyModel
 	if err := database.WithContext(ctx).Model(&quotaObservationModel{}).
 		Distinct("account_scope", "window_kind", "limit_id").
@@ -88,7 +92,7 @@ func (repository *Repository) rebuildQuotaScopeProjectionInTransaction(
 			accountScope: model.AccountScope, windowKind: QuotaWindowKind(model.WindowKind), limitID: model.LimitID,
 		}
 		if err := repository.rebuildQuotaWindowProjectionInTransaction(
-			ctx, database, key, evaluatedAtMS, rule,
+			ctx, database, key, evaluatedAtMS, rule, tail,
 		); err != nil {
 			return err
 		}
@@ -102,8 +106,12 @@ func (repository *Repository) rebuildQuotaWindowProjectionInTransaction(
 	key quotaProjectionKey,
 	evaluatedAtMS int64,
 	rule QuotaArbitrationRule,
+	tail *quotaAppendTail,
 ) error {
 	if err := validateQuotaProjectionKey(key); err != nil {
+		return err
+	}
+	if err := repository.callQuotaProjectionHook("rebuild"); err != nil {
 		return err
 	}
 	observations, err := quotaQueryWindowObservations(ctx, database, key)
@@ -113,23 +121,28 @@ func (repository *Repository) rebuildQuotaWindowProjectionInTransaction(
 	if len(observations) == 0 {
 		return invalidRecord("quota projection window has no observation")
 	}
-	sourceStates := make(map[QuotaSource]SourceState)
-	if state, found, err := sourceStateByID(ctx, database, QuotaSourceInstanceWhamDefault); err != nil {
-		return err
-	} else if found {
-		sourceStates[QuotaSourceWham] = state
-	}
-	if validDerivedCodexAccountScope(key.accountScope) {
-		if state, found, err := sourceStateByID(ctx, database, QuotaSourceInstanceAppServer(key.accountScope)); err != nil {
-			return err
-		} else if found {
-			sourceStates[QuotaSourceAppServer] = state
-		}
-	}
-	projection, err := arbitrateQuotaWindowWithSourceStates(observations, evaluatedAtMS, rule, sourceStates)
+	sourceStates, err := quotaProjectionSources(ctx, database, key.accountScope)
 	if err != nil {
 		return err
 	}
+	projection, err := arbitrateQuotaWindow(observations, evaluatedAtMS, rule)
+	if err != nil {
+		return err
+	}
+	raw := projection.Current
+	applyQuotaSourceStates(&projection.Current, sourceStates)
+	if tail != nil {
+		tail.capture(observations, projection, sourceStates)
+		// Once every observation is in the past, advancing time alone cannot
+		// change the winner or evidence. Retain the value before source overrides.
+		if retiredCodexQuotaLimit(key.limitID) && observations[len(observations)-1].LastObservedAtMS <= evaluatedAtMS {
+			tail.windows[key] = quotaWindowTail{retired: &raw}
+		}
+	}
+	return repository.writeProjection(ctx, database, key, projection, false)
+}
+
+func (repository *Repository) writeProjection(ctx context.Context, database *gorm.DB, key quotaProjectionKey, projection quotaWindowProjection, appendOnly bool) error {
 	currentModel, err := quotaCurrentModelFromDomain(projection.Current)
 	if err != nil {
 		return err
@@ -142,26 +155,30 @@ func (repository *Repository) rebuildQuotaWindowProjectionInTransaction(
 	// 仲裁和数据库都按 observation_id 排序。一次合并即可找到新增、变化和过期的证据。
 	var changedEvidence []quotaArbitrationEvidenceModel
 	var staleObservationIDs []string
-	next := 0
-	err = scanQuotaEvidence(ctx, database, key, func(stored quotaArbitrationEvidenceModel) error {
-		for next < len(evidenceModels) && evidenceModels[next].ObservationID < stored.ObservationID {
-			changedEvidence = append(changedEvidence, evidenceModels[next])
+	if appendOnly {
+		changedEvidence = evidenceModels
+	} else {
+		next := 0
+		err = scanQuotaEvidence(ctx, database, key, func(stored quotaArbitrationEvidenceModel) error {
+			for next < len(evidenceModels) && evidenceModels[next].ObservationID < stored.ObservationID {
+				changedEvidence = append(changedEvidence, evidenceModels[next])
+				next++
+			}
+			if next == len(evidenceModels) || evidenceModels[next].ObservationID != stored.ObservationID {
+				staleObservationIDs = append(staleObservationIDs, stored.ObservationID)
+				return nil
+			}
+			if !equalEvidenceModel(stored, evidenceModels[next]) {
+				changedEvidence = append(changedEvidence, evidenceModels[next])
+			}
 			next++
-		}
-		if next == len(evidenceModels) || evidenceModels[next].ObservationID != stored.ObservationID {
-			staleObservationIDs = append(staleObservationIDs, stored.ObservationID)
 			return nil
+		})
+		if err != nil {
+			return err
 		}
-		if !equalEvidenceModel(stored, evidenceModels[next]) {
-			changedEvidence = append(changedEvidence, evidenceModels[next])
-		}
-		next++
-		return nil
-	})
-	if err != nil {
-		return err
+		changedEvidence = append(changedEvidence, evidenceModels[next:]...)
 	}
-	changedEvidence = append(changedEvidence, evidenceModels[next:]...)
 	for start := 0; start < len(staleObservationIDs); start += quotaEvidenceWriteBatchSize {
 		end := min(start+quotaEvidenceWriteBatchSize, len(staleObservationIDs))
 		if err := database.WithContext(ctx).Where(
@@ -201,7 +218,7 @@ func (repository *Repository) rebuildQuotaWindowProjectionInTransaction(
 		return err
 	}
 	return repository.verifyQuotaProjectionReadback(
-		ctx, database, projection, changedEvidence, staleObservationIDs,
+		ctx, database, projection, changedEvidence, staleObservationIDs, appendOnly,
 	)
 }
 
@@ -273,28 +290,32 @@ func (repository *Repository) ListQuotaCurrent(
 	var currents []QuotaCurrent
 	err := repository.database.View(ctx, func(ctx context.Context, connection *gorm.DB) error {
 		return connection.WithContext(ctx).Transaction(func(transaction *gorm.DB) error {
-			var models []quotaProjectionKeyModel
-			if err := transaction.WithContext(ctx).Model(&quotaCurrentModel{}).
-				Select("account_scope", "window_kind", "limit_id").
-				Where("account_scope = ?", accountScope).
-				Order("window_kind").Order("limit_id").Find(&models).Error; err != nil {
+			var models []quotaCurrentModel
+			if err := transaction.Where("account_scope = ?", accountScope).Order("window_kind").Order("limit_id").Find(&models).Error; err != nil {
 				return err
 			}
 			currents = make([]QuotaCurrent, 0, len(models))
 			for _, model := range models {
-				key := quotaProjectionKey{
-					accountScope: model.AccountScope,
-					windowKind:   QuotaWindowKind(model.WindowKind),
-					limitID:      model.LimitID,
-				}
-				projection, err := repository.readAndVerifyQuotaProjection(ctx, transaction, key)
-				if err != nil {
-					return err
+				key := quotaProjectionKey{model.AccountScope, QuotaWindowKind(model.WindowKind), model.LimitID}
+				var current QuotaCurrent
+				if repository.verifiedQuotaTail(ctx, transaction, key) {
+					var err error
+					current, err = quotaCurrentFromModel(model)
+					if err != nil {
+						return err
+					}
+				} else {
+					history := repository.listWindowHistory(transaction, key)
+					projection, err := repository.verifyQuotaWindow(ctx, transaction, key, model, history)
+					if err != nil {
+						return err
+					}
+					current = projection.Current
 				}
 				if retiredCodexQuotaLimit(key.limitID) {
 					continue
 				}
-				currents = append(currents, dynamicallyDegradeQuotaCurrent(projection.Current, evaluatedAtMS))
+				currents = append(currents, dynamicallyDegradeQuotaCurrent(current, evaluatedAtMS))
 			}
 			return nil
 		})
@@ -550,6 +571,32 @@ func (repository *Repository) readAndVerifyQuotaProjection(
 	if err != nil {
 		return quotaWindowProjection{}, err
 	}
+	return repository.verifyQuotaWindow(ctx, database, key, currentModel, nil)
+}
+
+// 调度器冷启动时，首屏往往已经在同一版本读取了观测和证据。
+// 仅共享原始输入，仍以本次事务的 current 和来源状态重算仲裁。
+// 显式完整性校验始终直接读取数据库。
+func (repository *Repository) listWindowHistory(db *gorm.DB, key quotaProjectionKey) *QuotaCurrentWindowSnapshot {
+	revision, err := quotaRevision(db, "codex", "projection")
+	if err != nil {
+		return nil
+	}
+	cache := &repository.quotaHistory
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if cache.scope != key.accountScope || cache.version != revision+1 {
+		return nil
+	}
+	for _, w := range cache.windows {
+		if w.Current.LimitID == key.limitID && w.Current.WindowKind == key.windowKind {
+			return &w
+		}
+	}
+	return nil
+}
+
+func (repository *Repository) verifyQuotaWindow(ctx context.Context, database *gorm.DB, key quotaProjectionKey, currentModel quotaCurrentModel, history *QuotaCurrentWindowSnapshot) (quotaWindowProjection, error) {
 	current, err := quotaCurrentFromModel(currentModel)
 	if err != nil {
 		return quotaWindowProjection{}, err
@@ -562,35 +609,32 @@ func (repository *Repository) readAndVerifyQuotaProjection(
 		return quotaWindowProjection{}, err
 	}
 
-	observations, err := quotaQueryWindowObservations(ctx, database, key)
-	if err != nil {
-		return quotaWindowProjection{}, err
+	var observations []QuotaObservation
+	var evidence []QuotaArbitrationEvidence
+	if history != nil {
+		observations, evidence = history.Observations, history.Evidence
+	} else {
+		observations, err = quotaQueryWindowObservations(ctx, database, key)
+		if err != nil {
+			return quotaWindowProjection{}, err
+		}
+		evidence, err = quotaQueryWindowEvidence(ctx, database, key)
+		if err != nil {
+			return quotaWindowProjection{}, err
+		}
 	}
 	if len(observations) == 0 {
 		return quotaWindowProjection{}, invalidRecord("stored quota projection has no raw observation")
 	}
-	sourceStates := make(map[QuotaSource]SourceState)
-	if state, found, err := sourceStateByID(ctx, database, QuotaSourceInstanceWhamDefault); err != nil {
+	sourceStates, err := quotaProjectionSources(ctx, database, key.accountScope)
+	if err != nil {
 		return quotaWindowProjection{}, err
-	} else if found {
-		sourceStates[QuotaSourceWham] = state
-	}
-	if validDerivedCodexAccountScope(key.accountScope) {
-		if state, found, err := sourceStateByID(ctx, database, QuotaSourceInstanceAppServer(key.accountScope)); err != nil {
-			return quotaWindowProjection{}, err
-		} else if found {
-			sourceStates[QuotaSourceAppServer] = state
-		}
 	}
 	want, err := arbitrateQuotaWindowWithSourceStates(observations, current.EvaluatedAtMS, rule, sourceStates)
 	if err != nil {
 		return quotaWindowProjection{}, err
 	}
 
-	evidence, err := quotaQueryWindowEvidence(ctx, database, key)
-	if err != nil {
-		return quotaWindowProjection{}, err
-	}
 	stored := quotaWindowProjection{Current: current, Evidence: evidence}
 	if !reflect.DeepEqual(current, want.Current) || !slices.EqualFunc(evidence, want.Evidence, func(a, b QuotaArbitrationEvidence) bool {
 		// 已校验的证据必有 WindowGeneration，Reason 可空。
@@ -615,14 +659,15 @@ func quotaArbitrationRuleByVersion(version string) (QuotaArbitrationRule, bool) 
 
 // verifyQuotaProjectionReadback checks the exact rows written by the current
 // transaction without repeating arbitration over the immutable observations.
-// Every public projection reader still calls readAndVerifyQuotaProjection and
-// recomputes from raw observations, so a later mismatch remains fail closed.
+// An append checks both affected rows and the exact revision delta instead of
+// recounting all previously verified evidence.
 func (repository *Repository) verifyQuotaProjectionReadback(
 	ctx context.Context,
 	database *gorm.DB,
 	want quotaWindowProjection,
 	changedEvidence []quotaArbitrationEvidenceModel,
 	staleObservationIDs []string,
+	appendOnly bool,
 ) error {
 	key := quotaProjectionKey{
 		accountScope: want.Current.AccountScope, windowKind: want.Current.WindowKind, limitID: want.Current.LimitID,
@@ -642,15 +687,17 @@ func (repository *Repository) verifyQuotaProjectionReadback(
 	if !reflect.DeepEqual(current, want.Current) {
 		return invalidRecord("stored quota projection differs from arbitration write result")
 	}
-	var evidenceCount int64
-	if err := database.WithContext(ctx).Model(&quotaArbitrationEvidenceModel{}).Where(
-		"account_scope = ? AND window_kind = ? AND limit_id = ?",
-		key.accountScope, string(key.windowKind), key.limitID,
-	).Count(&evidenceCount).Error; err != nil {
-		return err
-	}
-	if evidenceCount != int64(len(want.Evidence)) {
-		return invalidRecord("stored quota projection differs from arbitration write result")
+	if !appendOnly {
+		var evidenceCount int64
+		if err := database.WithContext(ctx).Model(&quotaArbitrationEvidenceModel{}).Where(
+			"account_scope = ? AND window_kind = ? AND limit_id = ?",
+			key.accountScope, string(key.windowKind), key.limitID,
+		).Count(&evidenceCount).Error; err != nil {
+			return err
+		}
+		if evidenceCount != int64(len(want.Evidence)) {
+			return invalidRecord("stored quota projection differs from arbitration write result")
+		}
 	}
 	for start := 0; start < len(changedEvidence); start += quotaEvidenceWriteBatchSize {
 		end := min(start+quotaEvidenceWriteBatchSize, len(changedEvidence))
@@ -747,4 +794,21 @@ func optionalQuotaSourceString(source *QuotaSource) *string {
 	}
 	value := string(*source)
 	return &value
+}
+
+func quotaProjectionSources(ctx context.Context, database *gorm.DB, scope string) (map[QuotaSource]SourceState, error) {
+	sourceStates := make(map[QuotaSource]SourceState)
+	if state, found, err := sourceStateByID(ctx, database, QuotaSourceInstanceWhamDefault); err != nil {
+		return nil, err
+	} else if found {
+		sourceStates[QuotaSourceWham] = state
+	}
+	if validDerivedCodexAccountScope(scope) {
+		if state, found, err := sourceStateByID(ctx, database, QuotaSourceInstanceAppServer(scope)); err != nil {
+			return nil, err
+		} else if found {
+			sourceStates[QuotaSourceAppServer] = state
+		}
+	}
+	return sourceStates, nil
 }

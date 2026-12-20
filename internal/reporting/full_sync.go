@@ -44,6 +44,7 @@ func (r *Runtime) FullSync(ctx context.Context) (Status, error) {
 		return status, nil
 	}
 	partition := credentialSettings{Endpoint: status.Endpoint, ClientID: status.ClientID}.partition()
+	r.codexSweep = codexSweep{}
 	if err := r.state.startFullSync(ctx, partition); err != nil {
 		return Status{}, ErrUnavailable
 	}

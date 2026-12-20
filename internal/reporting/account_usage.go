@@ -202,20 +202,25 @@ func accountTokenFacts(session reportingv1.SessionSnapshot, ranges []store.Repor
 	ordinals := map[string]int64{}
 	previous := int64(-1)
 	for _, c := range session.Contributions {
-		base := reportingv1.ContributionID("codex", session.SessionID, c, 0)
-		ordinal := ordinals[base]
-		ordinals[base]++
 		if c.ObservedAtMS == nil {
 			continue
 		}
 		at := *c.ObservedAtMS
+		// 同一事实必定同一时间。只在窗口内计算序号，仍包含缺少前端点的同刻前驱。
+		if at >= reset || !slices.ContainsFunc(ranges, func(r store.ReportingAccountRange) bool { return r.FromMS <= at && at <= r.ThroughMS }) {
+			previous = at
+			continue
+		}
+		base := reportingv1.ContributionID("codex", session.SessionID, c, 0)
+		ordinal := ordinals[base]
+		ordinals[base]++
 		// 旧会话第一条增量可能跨越启用/切换边界；无可靠前端点就跳过。
 		within := slices.ContainsFunc(ranges, func(r store.ReportingAccountRange) bool {
 			return r.FromMS <= at && at <= r.ThroughMS &&
 				(previous >= r.FromMS && previous <= at || session.CreatedAtMS != nil && *session.CreatedAtMS >= r.FromMS && *session.CreatedAtMS <= at)
 		})
 		previous = at
-		if !within || at >= reset || c.InputTokens == nil || c.CachedTokens == nil || c.OutputTokens == nil || c.ReasoningTokens == nil || c.TotalTokens == nil {
+		if !within || c.InputTokens == nil || c.CachedTokens == nil || c.OutputTokens == nil || c.ReasoningTokens == nil || c.TotalTokens == nil {
 			continue
 		}
 		facts = append(facts, reportingv1.AccountTokenFact{CodexOwnership: c.CodexOwnership, CodexInclusiveOrdinal: c.CodexInclusiveOrdinal, SessionID: session.SessionID, ID: c.ID, ObservedAtMS: at, InputTokens: *c.InputTokens, CachedTokens: *c.CachedTokens, OutputTokens: *c.OutputTokens, ReasoningTokens: new(*c.ReasoningTokens), TotalTokens: *c.TotalTokens, Ordinal: ordinal})

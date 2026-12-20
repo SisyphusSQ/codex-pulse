@@ -209,26 +209,14 @@ func (s *State) Enqueue(ctx context.Context, partition, sweep string, value repo
 			return ErrProtocol
 		}
 		value.Revision = previous.Revision + 1
-		parts, err := reportingv1.SplitSnapshot(value)
+		var rows []queued
+		totalBytes := int64(0)
+		err := reportingv1.EncodeSnapshotBatches(value, uuid.NewString, func(id string, body []byte) {
+			rows = append(rows, queued{Partition: partition, BatchID: id, SourceKey: key, Revision: value.Revision, Priority: 2, Body: body})
+			totalBytes += int64(len(body))
+		})
 		if err != nil {
 			return ErrProtocol
-		}
-		rows := make([]queued, 0, len(parts))
-		totalBytes := int64(0)
-		for _, part := range parts {
-			batch := reportingv1.Batch{Version: reportingv1.Version, ID: uuid.NewString(), Sessions: []reportingv1.SessionSnapshot{part}}
-			if batch.Validate() != nil {
-				return ErrProtocol
-			}
-			body, err := json.Marshal(batch)
-			if err != nil {
-				return err
-			}
-			if len(body) > reportingv1.MaxBodyBytes {
-				return ErrQueueFull
-			}
-			rows = append(rows, queued{Partition: partition, BatchID: batch.ID, SourceKey: key, Revision: value.Revision, Priority: 2, Body: body})
-			totalBytes += int64(len(body))
 		}
 		var budget struct{ Count, Bytes int64 }
 		if err := tx.Model(&queued{}).Select("COUNT(*) AS count,COALESCE(SUM(length(body)),0) AS bytes").Scan(&budget).Error; err != nil {

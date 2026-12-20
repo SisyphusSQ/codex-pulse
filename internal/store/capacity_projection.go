@@ -56,10 +56,10 @@ func (r *Repository) projectCodexCapacity(db *gorm.DB, source ReportingSource, i
 		}
 	}
 	if err := db.Raw(`SELECT json_group_array(json_array(
-		s.session_id, s.scan_state, s.created_at_ms, s.active_token_generation,
+		s.session_id, c.revision, s.scan_state, s.created_at_ms, s.active_token_generation,
 		t.state, t.durable_offset, t.updated_at_ms, t.input_tokens,
 		t.cached_input_tokens, t.output_tokens, t.reasoning_tokens, t.complete) ORDER BY s.session_id)
-		FROM light_sessions s LEFT JOIN light_token_scans t ON t.session_id=s.session_id
+		FROM light_sessions s LEFT JOIN codex_export_changes c USING(session_id) LEFT JOIN light_token_scans t ON t.session_id=s.session_id
 			AND t.generation=s.active_token_generation`).Row().Scan(&key.heads); err != nil {
 		return codexCapacityProjection{}, err
 	}
@@ -73,7 +73,7 @@ func (r *Repository) projectCodexCapacity(db *gorm.DB, source ReportingSource, i
 			}
 		}
 	}
-	projection, err := scanCodexCapacity(db, source, coverage)
+	projection, err := r.scanCodexCapacity(db, source, coverage)
 	if err != nil {
 		return codexCapacityProjection{}, err
 	}

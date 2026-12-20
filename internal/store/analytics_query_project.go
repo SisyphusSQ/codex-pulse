@@ -272,7 +272,7 @@ func (repository *Repository) ListProjectAnalytics(
 	}
 	err := repository.database.ViewSnapshot(ctx, func(ctx context.Context, connection *gorm.DB) error {
 		database := connection.WithContext(ctx)
-		lightPage, handled, err := listLightProjectAnalytics(database, filter)
+		lightPage, handled, err := repository.listLightProjectAnalytics(database, filter)
 		if err != nil {
 			return err
 		}
@@ -481,7 +481,7 @@ func (repository *Repository) ProjectAnalytics(
 	}
 	err := repository.database.ViewSnapshot(ctx, func(ctx context.Context, connection *gorm.DB) error {
 		database := connection.WithContext(ctx)
-		lightSnapshot, handled, err := lightProjectAnalytics(database, filter)
+		lightSnapshot, handled, err := repository.lightProjectAnalytics(database, filter)
 		if err != nil {
 			return err
 		}

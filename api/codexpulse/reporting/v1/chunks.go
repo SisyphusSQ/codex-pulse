@@ -19,41 +19,75 @@ func validChunk(s SessionSnapshot) bool {
 
 // SplitSnapshot 保留全局事实 ID、revision 与完整 capsule，正文独立且可持久重试。
 func SplitSnapshot(s SessionSnapshot) ([]SessionSnapshot, error) {
-	if err := ValidateSnapshot(s); err != nil {
+	var parts []SessionSnapshot
+	err := visitSnapshotParts(s, func(part SessionSnapshot, _ []byte) error { parts = append(parts, part); return nil })
+	if err != nil {
 		return nil, err
+	}
+	return parts, nil
+}
+
+// EncodeSnapshotBatches 复用分片预算检查时生成的 JSON。完整快照已校验全局 ID、
+// 计数及 capsule，每个批次只包含其一个连续子集，单独校验批次 ID 和长度。
+// 后续分片失败时，前面的 emit 可能已经执行。调用方须暂存所有批次，
+// 仅在此函数返回 nil 后才可提交或发送。
+func EncodeSnapshotBatches(s SessionSnapshot, nextID func() string, emit func(string, []byte)) error {
+	return visitSnapshotParts(s, func(_ SessionSnapshot, body []byte) error {
+		id := nextID()
+		if !identifier(id, 36) || len(id) != 36 {
+			return ErrInvalid
+		}
+		envelope := struct {
+			Batch
+			Sessions []json.RawMessage `json:"sessions"`
+		}{Batch: Batch{Version: Version, ID: id}, Sessions: []json.RawMessage{body}}
+		encoded, err := json.Marshal(envelope)
+		if err != nil || len(encoded) > MaxBodyBytes {
+			return ErrInvalid
+		}
+		emit(id, encoded)
+		return nil
+	})
+}
+
+func visitSnapshotParts(s SessionSnapshot, visit func(SessionSnapshot, []byte) error) error {
+	if err := ValidateSnapshot(s); err != nil {
+		return err
 	}
 	if len(s.Contributions) == 0 {
 		s.Contributions = []Contribution{}
 	}
 	body, err := json.Marshal(s)
 	if err != nil || len(body) > MaxSnapshotBytes {
-		return nil, ErrInvalid
+		return ErrInvalid
 	}
-	if len(s.Contributions)+len(s.Invocations) <= 1000 && len(body) < MaxBodyBytes-1024 {
-		return []SessionSnapshot{s}, nil
+	const size = min(1000, MaxContributions)
+	if len(s.Contributions)+len(s.Invocations) <= size && len(body) < MaxBodyBytes-1024 {
+		return visit(s, body)
 	}
 	hash := sha256.Sum256(body)
-	const size = 1000
 	count := (len(s.Contributions) + len(s.Invocations) + size - 1) / size
 	if count < 2 || count > MaxSnapshotChunks {
-		return nil, ErrInvalid
+		return ErrInvalid
 	}
-	parts := make([]SessionSnapshot, count)
+	digest := hex.EncodeToString(hash[:])
 	totalBytes := 0
 	for index := range count {
 		part := s
-		part.Chunk = &SnapshotChunk{Index: index, Count: count, Digest: hex.EncodeToString(hash[:]), Contributions: len(s.Contributions), Invocations: len(s.Invocations)}
+		part.Chunk = &SnapshotChunk{Index: index, Count: count, Digest: digest, Contributions: len(s.Contributions), Invocations: len(s.Invocations)}
 		start, end := index*size, min((index+1)*size, len(s.Contributions)+len(s.Invocations))
 		part.Contributions = s.Contributions[min(start, len(s.Contributions)):min(end, len(s.Contributions))]
 		part.Invocations = s.Invocations[max(0, start-len(s.Contributions)):max(0, end-len(s.Contributions))]
 		body, err := json.Marshal(part)
 		totalBytes += len(body)
 		if err != nil || len(body) > MaxBodyBytes-1024 || totalBytes > MaxSnapshotBytes {
-			return nil, ErrInvalid
+			return ErrInvalid
 		}
-		parts[index] = part
+		if err := visit(part, body); err != nil {
+			return err
+		}
 	}
-	return parts, nil
+	return nil
 }
 
 // AssembleSnapshot 同时验证清单、元数据、计数、完整摘要及完整 capsule。

@@ -114,25 +114,32 @@ AND q.first_observed_at_ms BETWEEN ? AND ? GROUP BY q.account_scope,c.binding_ge
 		if includeFacts {
 			out.Facts = projection.facts
 		}
-		var observations []quotaObservationModel
-		if err := db.Where("account_scope = ? AND first_observed_at_ms >= ? AND first_observed_at_ms <= ? AND source = 'app_server'", account, source.StartAtMS, at).Order("first_observed_at_ms,observation_id").Limit(quotaevidence.MaxObservations + 1).Find(&observations).Error; err != nil {
+		// Read just the evidence for this exact observation and window. Keep
+		// rejected and unbound rows in the observation budget.
+		rows, err := db.Raw(`SELECT q.first_observed_at_ms,q.last_observed_at_ms,q.window_kind,q.limit_id,
+   q.plan_type,q.resets_at_ms,q.window_minutes,q.used_percent,q.validity,
+   COALESCE(e.disposition,''),COALESCE(e.window_generation,0)
+   FROM quota_observations q LEFT JOIN quota_arbitration_evidence e
+   ON e.account_scope=q.account_scope AND e.window_kind=q.window_kind AND e.limit_id=q.limit_id AND e.observation_id=q.observation_id
+   WHERE q.account_scope=? AND q.source='app_server' AND q.first_observed_at_ms BETWEEN ? AND ?
+   ORDER BY q.first_observed_at_ms,q.observation_id LIMIT ?`, account, source.StartAtMS, at, quotaevidence.MaxObservations+1).Rows()
+		if err != nil {
 			return err
 		}
-		if len(observations) > quotaevidence.MaxObservations {
-			return quotaevidence.ErrBudget
-		}
-		var decisions []quotaArbitrationEvidenceModel
-		ids := db.Model(&quotaObservationModel{}).Select("observation_id").Where("account_scope = ? AND first_observed_at_ms >= ? AND first_observed_at_ms <= ? AND source = 'app_server'", account, source.StartAtMS, at)
-		if err := db.Where("account_scope = ? AND observation_id IN (?)", account, ids).Limit(quotaevidence.MaxObservations + 1).Find(&decisions).Error; err != nil {
-			return err
-		}
-		allowed := make(map[string]bool, len(decisions))
-		resets := make(map[string]int64, len(decisions))
-		for _, decision := range decisions {
-			allowed[decision.ObservationID] = decision.Disposition == string(QuotaEvidenceSelected) || decision.Disposition == string(QuotaEvidenceEligible) || decision.Disposition == string(QuotaEvidenceSuperseded)
-			resets[decision.ObservationID] = decision.WindowGeneration
-		}
-		for _, o := range observations {
+		defer rows.Close()
+		count := 0
+		var o quotaObservationModel
+		var disposition string
+		var generation int64
+		for rows.Next() {
+			count++
+			if count > quotaevidence.MaxObservations {
+				return quotaevidence.ErrBudget
+			}
+			if err := rows.Scan(&o.FirstObservedAtMS, &o.LastObservedAtMS, &o.WindowKind, &o.LimitID, &o.PlanType, &o.ResetsAtMS, &o.WindowMinutes, &o.UsedPercent, &o.Validity, &disposition, &generation); err != nil {
+				return err
+			}
+			allowed := disposition == string(QuotaEvidenceSelected) || disposition == string(QuotaEvidenceEligible) || disposition == string(QuotaEvidenceSuperseded)
 			if o.LimitID == nil {
 				continue
 			}
@@ -149,24 +156,24 @@ AND q.first_observed_at_ms BETWEEN ? AND ? GROUP BY q.account_scope,c.binding_ge
 				rule = *o.PlanType
 			}
 			reset := o.ResetsAtMS
-			if allowed[o.ObservationID] && resets[o.ObservationID] > 0 {
-				reset = resets[o.ObservationID]
+			if allowed && generation > 0 {
+				reset = generation
 			}
-			out.Observations[key] = append(out.Observations[key], quotaevidence.Observation{AtMS: o.FirstObservedAtMS, StartMS: reset - o.WindowMinutes*60_000, ResetMS: reset, UsedPercent: o.UsedPercent, Epoch: epoch, Rule: rule, Trusted: allowed[o.ObservationID] && o.Validity == "accepted" && o.FirstObservedAtMS == o.LastObservedAtMS && epoch != "" && rule != "unknown"})
+			out.Observations[key] = append(out.Observations[key], quotaevidence.Observation{AtMS: o.FirstObservedAtMS, StartMS: reset - o.WindowMinutes*60_000, ResetMS: reset, UsedPercent: o.UsedPercent, Epoch: epoch, Rule: rule, Trusted: allowed && o.Validity == "accepted" && o.FirstObservedAtMS == o.LastObservedAtMS && epoch != "" && rule != "unknown"})
 		}
-		return nil
+		return rows.Err()
 	})
 	return out, err
 }
 
-func scanCodexCapacity(db *gorm.DB, source ReportingSource, coverage []quotaevidence.Coverage) (codexCapacityProjection, error) {
+func (r *Repository) scanCodexCapacity(db *gorm.DB, source ReportingSource, coverage []quotaevidence.Coverage) (codexCapacityProjection, error) {
 	facts := []quotaevidence.Fact{}
 	after := ""
 	complete := true
 	gaps := map[string][]int64{}
 	for {
 		page := ReportingPage{}
-		if err := exportReportingCodexTokens(db, source, after, &page, codexCapacityExport); err != nil {
+		if err := r.exportReportingCodexTokens(db, source, after, &page, codexCapacityExport); err != nil {
 			if errors.Is(err, ErrReportingSource) {
 				complete = false
 				break
@@ -195,7 +202,7 @@ func scanCodexCapacity(db *gorm.DB, source ReportingSource, coverage []quotaevid
 					// Count every candidate at that time, including an unattributed
 					// predecessor, before deciding whether it can be published.
 					if id == "" {
-						id = reportingContributionID(s.Provider, s.SessionID, c, ordinals)
+						id, _ = reportingContributionID(s.Provider, s.SessionID, c, ordinals)
 					}
 					knownStart := previous >= cr.FromMS && previous <= time || s.CreatedAtMS != nil && *s.CreatedAtMS >= cr.FromMS && *s.CreatedAtMS <= time
 					if knownStart {

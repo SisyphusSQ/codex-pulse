@@ -37,9 +37,9 @@ type lightProjectSummary struct {
 	dimensions       map[string]safeDimension
 }
 
-// Both pages use one grouped SQL scan and the same rounded cost per project,
+// Both pages use one grouped snapshot and the same rounded cost per project,
 // bucket, model and price version. Session and model detail is scoped to target.
-func loadLightProjectSummary(database *gorm.DB, period AnalyticsRange, target string) (lightProjectSummary, error) {
+func (repository *Repository) loadLightProjectSummary(database *gorm.DB, period AnalyticsRange, target string) (lightProjectSummary, error) {
 	var summary lightProjectSummary
 	location, err := time.LoadLocation(period.ReportingTimezone)
 	if err != nil {
@@ -49,7 +49,7 @@ func loadLightProjectSummary(database *gorm.DB, period AnalyticsRange, target st
 	if err != nil {
 		return summary, err
 	}
-	rows, err := loadLightTimedModelAggregates(database.Statement.Context, database, period, location, catalogs, true)
+	rows, err := repository.loadLightTimedModelAggregates(database.Statement.Context, database, period, location, catalogs, true, nil)
 	if err != nil {
 		return summary, err
 	}
@@ -186,7 +186,7 @@ func loadLightProjectSummary(database *gorm.DB, period AnalyticsRange, target st
 	return summary, err
 }
 
-func listLightProjectAnalytics(
+func (repository *Repository) listLightProjectAnalytics(
 	database *gorm.DB,
 	filter ProjectAnalyticsFilter,
 ) (ProjectAnalyticsPage, bool, error) {
@@ -197,7 +197,7 @@ func listLightProjectAnalytics(
 	if !available {
 		return ProjectAnalyticsPage{}, false, nil
 	}
-	summary, err := loadLightProjectSummary(database, filter.Range, "")
+	summary, err := repository.loadLightProjectSummary(database, filter.Range, "")
 	if err != nil {
 		return ProjectAnalyticsPage{}, true, err
 	}
@@ -241,7 +241,7 @@ func listLightProjectAnalytics(
 	return page, true, nil
 }
 
-func lightProjectAnalytics(
+func (repository *Repository) lightProjectAnalytics(
 	database *gorm.DB,
 	filter ProjectAnalyticsDetailFilter,
 ) (ProjectAnalyticsSnapshot, bool, error) {
@@ -260,7 +260,7 @@ func lightProjectAnalytics(
 		(filter.ModelCursor != nil && filter.ModelCursor.GenerationID != cursorGeneration) {
 		return ProjectAnalyticsSnapshot{}, true, invalidRecord("light project cursor generation is stale")
 	}
-	summary, err := loadLightProjectSummary(database, filter.Range, filter.DimensionKey)
+	summary, err := repository.loadLightProjectSummary(database, filter.Range, filter.DimensionKey)
 	if err != nil {
 		return ProjectAnalyticsSnapshot{}, true, err
 	}

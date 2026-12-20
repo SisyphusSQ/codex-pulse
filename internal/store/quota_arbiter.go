@@ -17,8 +17,9 @@ const (
 )
 
 type quotaWindowProjection struct {
-	Current  QuotaCurrent
-	Evidence []QuotaArbitrationEvidence
+	anchorReset int64
+	Current     QuotaCurrent
+	Evidence    []QuotaArbitrationEvidence
 }
 
 type quotaArbiterCandidate struct {
@@ -102,7 +103,11 @@ func arbitrateQuotaWindowWithSourceStates(
 	if err != nil {
 		return quotaWindowProjection{}, err
 	}
-	current := &projection.Current
+	applyQuotaSourceStates(&projection.Current, sourceStates)
+	return projection, nil
+}
+
+func applyQuotaSourceStates(current *QuotaCurrent, sourceStates map[QuotaSource]SourceState) {
 	for _, state := range sourceStates {
 		if state.LastAttemptAtMS != nil &&
 			(current.LastAttemptAtMS == nil || *state.LastAttemptAtMS > *current.LastAttemptAtMS) {
@@ -118,7 +123,6 @@ func arbitrateQuotaWindowWithSourceStates(
 		}
 	}
 	current.ExplanationCode = quotaCurrentExplanation(current.FreshnessState, current.ConflictState)
-	return projection, nil
 }
 
 func arbitrateQuotaWindow(
@@ -184,7 +188,7 @@ func arbitrateQuotaWindow(
 	if first.WindowKind == QuotaWindowSecondary {
 		excludeTransientAGYWeeklyResets(candidates, excludedIndexes)
 	}
-	validByReset, validResets := classifyQuotaGenerations(candidates, excludedIndexes, rule)
+	validByReset, validResets, anchor := classifyQuotaGenerations(candidates, excludedIndexes, rule)
 	if len(validResets) == 0 {
 		return quotaNeverLoadedProjection(candidates, first, limitID, evaluatedAtMS, rule), nil
 	}
@@ -197,7 +201,7 @@ func arbitrateQuotaWindow(
 			candidates[index].eligible = false
 			excludedIndexes[index] = struct{}{}
 		}
-		validByReset, validResets = classifyQuotaGenerations(candidates, excludedIndexes, rule)
+		validByReset, validResets, anchor = classifyQuotaGenerations(candidates, excludedIndexes, rule)
 		if len(validResets) == 0 {
 			return quotaNeverLoadedProjection(candidates, first, limitID, evaluatedAtMS, rule), nil
 		}
@@ -277,7 +281,7 @@ func arbitrateQuotaWindow(
 		LastSuccessAtMS: &lastSuccess, LastAttemptAtMS: &lastAttempt, RuleVersion: rule.Version,
 		ExplanationCode: explanation, EvaluatedAtMS: evaluatedAtMS,
 	}
-	return quotaWindowProjection{Current: current, Evidence: quotaEvidenceFromCandidates(candidates, first, limitID)}, nil
+	return quotaWindowProjection{anchorReset: anchor, Current: current, Evidence: quotaEvidenceFromCandidates(candidates, first, limitID)}, nil
 }
 
 func quotaNeverLoadedProjection(
@@ -370,7 +374,7 @@ func classifyQuotaGenerations(
 	candidates []quotaArbiterCandidate,
 	excludedIndexes map[int]struct{},
 	rule QuotaArbitrationRule,
-) (map[int64][]int, []int64) {
+) (map[int64][]int, []int64, int64) {
 	activeAnchorReset := int64(-1)
 	activeReset := int64(-1)
 	activeMinutes := int64(0)
@@ -614,7 +618,7 @@ func classifyQuotaGenerations(
 		}
 	}
 	sort.Slice(validResets, func(i, j int) bool { return validResets[i] < validResets[j] })
-	return validByReset, validResets
+	return validByReset, validResets, activeAnchorReset
 }
 
 func quotaWeeklyResetLooksObservationAnchored(
