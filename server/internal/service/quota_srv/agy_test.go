@@ -189,3 +189,84 @@ func TestAGYWeeklyResetRecoverySummaryAndDetail(t *testing.T) {
 		}
 	}
 }
+
+func TestAGYMidCycleResetMultiDevicePaceAndBaseline(t *testing.T) {
+	s, reporting, admin, clients := quotaFixture(t)
+	account := reportingv1.Key("agy-account", "mid-cycle-reset")
+	const (
+		minute      = int64(60_000)
+		weekMinutes = int64(10_080)
+		weekMS      = weekMinutes * minute
+		curReset    = quotaNow + weekMS*30/100 // 当前处于约 70% 周期进度
+		curStart    = curReset - weekMS
+		prevReset   = curStart
+		prevStart   = prevReset - weekMS
+		olderReset  = prevStart
+		olderStart  = olderReset - weekMS
+	)
+	fact := func(clientID, id string, at, reset int64, used float64) reportingv1.QuotaObservation {
+		scope := reportingv1.Key("agy-scope", clientID, account)
+		return reportingv1.QuotaObservation{
+			Provider: "agy", ID: reportingv1.Key("q", clientID, id), AccountID: &account, LocalScope: scope,
+			LimitID: "agy.gemini", WindowKind: "secondary", WindowMinutes: new(weekMinutes),
+			WindowStartAtMS: new(reset - weekMS), ResetsAtMS: &reset, ObservedAtMS: at,
+			UsedPercent: &used, Validity: "accepted", Source: "agy_ls_rpc", HistoryOrigin: "confirmed",
+		}
+	}
+	for i, client := range clients[:2] {
+		scope := reportingv1.Key("agy-scope", client.ID, account)
+		sendQuota(t, reporting, client, reportingv1.Batch{
+			Accounts: []reportingv1.Account{{Provider: "agy", ID: account, Plan: new("Google AI Ultra 20×"), CollectedAtMS: quotaNow - int64(i)*minute}},
+			Bindings: []reportingv1.AccountBinding{{Provider: "agy", LocalScope: scope, AccountID: account, ConfirmedAtMS: olderStart}},
+		})
+	}
+	resetAt := quotaNow - 150*minute
+	sendQuota(t, reporting, clients[0], reportingv1.Batch{Quotas: []reportingv1.QuotaObservation{
+		// 更早的正常完整周周期：应进入历史中位数基线。
+		fact(clients[0].ID, "older-0", olderStart+5*minute, olderReset, 0),
+		fact(clients[0].ID, "older-50", olderStart+weekMS/2, olderReset, 40),
+		fact(clients[0].ID, "older-end", olderReset-5*minute, olderReset, 80),
+		// 上一周期：完整首尾覆盖，但中途发生周期内重置 -> 留作上一周期展示完整上跳，排除出历史中位数基线。
+		fact(clients[0].ID, "prev-0", prevStart+5*minute, prevReset, 0),
+		fact(clients[0].ID, "prev-peak", prevStart+weekMS*60/100, prevReset, 60),
+		fact(clients[0].ID, "prev-reset", prevStart+weekMS*61/100, prevReset, 0),
+		fact(clients[0].ID, "prev-end", prevReset-5*minute, prevReset, 35),
+		// 当前周期：0% -> 64% -> 周期内归零 0% -> 重新消耗到 5%。
+		fact(clients[0].ID, "cur-0", curStart+5*minute, curReset, 0),
+		fact(clients[0].ID, "cur-mid", curStart+weekMS*40/100, curReset, 30),
+		fact(clients[0].ID, "cur-peak", resetAt-5*minute, curReset, 64),
+		fact(clients[0].ID, "cur-reset-0", resetAt, curReset, 0),
+		fact(clients[0].ID, "cur-reset-plateau", resetAt+110*minute, curReset, 0),
+		fact(clients[0].ID, "cur-post-1", resetAt+115*minute, curReset, 1),
+		fact(clients[0].ID, "cur-post-2", resetAt+125*minute, curReset, 2),
+		fact(clients[0].ID, "cur-post-3", resetAt+135*minute, curReset, 3),
+		fact(clients[0].ID, "cur-post-4", resetAt+145*minute, curReset, 4),
+		fact(clients[0].ID, "cur-post-5", quotaNow, curReset, 5),
+	}})
+	// 第二台机器在重新消耗到 1% 后 1 分钟因轮询错峰仍上报 0%。
+	sendQuota(t, reporting, clients[1], reportingv1.Batch{Quotas: []reportingv1.QuotaObservation{
+		fact(clients[1].ID, "cur-stagger-0", resetAt+116*minute, curReset, 0),
+	}})
+
+	pace, err := s.Pace(t.Context(), admin, quota_dto.Query{Provider: "agy"})
+	if err != nil || len(pace.Windows) != 1 {
+		t.Fatalf("Pace() windows=%d err=%v", len(pace.Windows), err)
+	}
+	w := pace.Windows[0]
+	if len(w.CurrentPoints) < 8 ||
+		w.CurrentPoints[0].ObservedAtMS != curStart+5*minute ||
+		w.CurrentPoints[2].UsedPercent != 64 ||
+		w.CurrentPoints[3].UsedPercent != 0 ||
+		w.CurrentPoints[len(w.CurrentPoints)-1].UsedPercent != 5 {
+		t.Fatalf("CurrentPoints truncated mid-cycle reset: %#v", w.CurrentPoints)
+	}
+	if w.Forecast.Method != "recent_theil_sen" || w.Forecast.UnknownReason != nil {
+		t.Fatalf("Forecast = %#v, want valid post-reset forecast (not evidence_flat)", w.Forecast)
+	}
+	if w.PreviousCycle == nil || w.PreviousCycle.ResetsAtMS != prevReset || !w.PreviousCycle.Complete || len(w.PreviousCycle.Points) != 4 {
+		t.Fatalf("PreviousCycle = %#v, want full mid-cycle-reset previous cycle", w.PreviousCycle)
+	}
+	if w.HistoryCycleCount != 1 || len(w.HistoricalCycles) != 1 || w.HistoricalCycles[0].ResetsAtMS != olderReset {
+		t.Fatalf("HistoricalCycles = %#v (count=%d), want only older normal cycle", w.HistoricalCycles, w.HistoryCycleCount)
+	}
+}
