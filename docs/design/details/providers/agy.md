@@ -89,6 +89,7 @@ Antigravity 是独立的第五个 Agent Provider（代码、协议、数据库�
 - **多配额池归一化与离线语义（`quota_pools.go` / `quota_collector.go` / `quota_query.go`）**：
   - 兼容 Google AI Ultra 共享池、Google AI Pro 独立 Argon/Carbon 分组或嵌套周桶、`clientModelConfigs.quotaInfo` 差异推断，以及 Proto3 零值省略规则（仅当 `remainingFraction` 省略且 `resetTime > now` 时判为 `100%` 已用；已过期则不判耗尽）。
   - 映射为 `agy.gemini`、`agy.argon`、`agy.carbon`、`agy.claude_gpt`（未知池 `agy.pool.<slug>`）× `primary`（300m / 5h）与 `secondary`（10080m / weekly），写入 `agy_quota_snapshots` 与有界 `agy_quota_observations`（每窗最多 256 条），接入 `QuotaCurrent`、`QuotaPace`、`RequestQuotaRefresh(source=quota)`、`providerrefresh`（`online_quota`）与 `runtimeinfo`（`agy.ls_rpc`）。
+  - 周期内重置节奏口径（`TOO-810`）：当 AGY 在同一 `resets_at_ms` 周期内将已用额度清零回满时，节奏曲线只清理周期最开端（`≤ 2m` 且 `≤ 1%` 进度）的旧周期残留，不再截断周期中段重置前的消耗曲线，完整保留归零上跳至剩余 100% 及后续轨迹；耗尽推算仅在累计达到 `≥ 2%` 后出现非单点反弹归零时，从重置点之后截取近期趋势证据，避免重置前高用量拖成 `evidence_flat`；发生过周期内归零重置的周期仍作为 `PreviousCycle` 展示完整轨迹，但不进入历史中位数基线（`HistoricalCycles` / `HistoryBand`）。
   - 关闭 `agy_online_enabled` 后不再请求 LS 或 CLI。在线来源均不可用时，对未过期窗口保留 last-known-good 并标 `stale`/`partial` 及 `data_as_of_ms`；跨过 `resets_at_ms` 后标为 `expired_unknown`（返回 unknown）。
 
 ## E04–E05 原生客户端（macOS SwiftUI / AppKit 与 Windows WinUI 3）

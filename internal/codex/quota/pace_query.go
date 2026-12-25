@@ -12,7 +12,11 @@ import (
 	"github.com/SisyphusSQ/codex-pulse/internal/store"
 )
 
-const PaceContractVersion = "quota-pace-v1"
+const (
+	PaceContractVersion          = "quota-pace-v1"
+	agyCycleStartResidueWindowMS = int64(2 * 60 * 1_000)
+	agyMidCycleResetMinPeakUsed  = 2.0
+)
 
 var (
 	ErrInvalidPaceQuery     = errors.New("quota pace query is invalid")
@@ -117,21 +121,7 @@ type PaceResponse struct {
 // ComputePaceWindow 仅计算一个经 adapter 提供的窗口，不访问本机 runtime、网络或存储。
 // 它返回实际采样曲线；本机显示使用的现在时刻延伸端点不作为网络事实。
 func ComputePaceWindow(facts store.QuotaCurrentWindowSnapshot, scope string, evaluatedAtMS int64) (PaceWindow, error) {
-	window, err := buildPaceWindow(facts, scope, evaluatedAtMS)
-	if err == nil && window.WindowStartAtMS != nil && window.ResetsAtMS != nil && facts.Current.SelectedSource != nil && evaluatedAtMS >= *window.WindowStartAtMS && evaluatedAtMS < *window.ResetsAtMS {
-		observations := paceObservationsAllowedByArbitration(facts.Observations, facts.Evidence)
-		associated := paceObservationsAllowedByArbitration(facts.AssociatedHistoryObservations, facts.AssociatedHistoryEvidence)
-		observations = append(append([]store.QuotaObservation(nil), observations...), associated...)
-		associatedScope := ""
-		if facts.AssociatedHistoryScope != nil {
-			associatedScope = *facts.AssociatedHistoryScope
-		}
-		if cycle, valid := buildPaceCycle(facts.Current, observations, *window.ResetsAtMS, *facts.Current.SelectedSource, associatedScope); valid {
-			window.CurrentPoints = cycle.Points
-		} else {
-			window.CurrentPoints = []PacePoint{}
-		}
-	}
+	window, err := buildPreparedPaceWindow(facts, scope, evaluatedAtMS, nil, false)
 	if err == nil && window.Forecast.State == "" {
 		window.Forecast = PaceForecast{State: PaceForecastUnavailable, Method: PaceForecastMethodNone, UnknownReason: window.UnknownReason}
 	}
@@ -194,7 +184,7 @@ func (service *CurrentQueryService) Pace(
 	}
 	prepared := service.history.forSnapshot(snapshot)
 	for _, facts := range windows {
-		window, buildErr := buildPreparedPaceWindow(facts, expectedScope, evaluatedAtMS, prepared)
+		window, buildErr := buildPreparedPaceWindow(facts, expectedScope, evaluatedAtMS, prepared, true)
 		if buildErr != nil {
 			return PaceResponse{}, buildErr
 		}
@@ -204,13 +194,13 @@ func (service *CurrentQueryService) Pace(
 }
 
 func buildPaceWindow(facts store.QuotaCurrentWindowSnapshot, scope string, at int64) (PaceWindow, error) {
-	return buildPreparedPaceWindow(facts, scope, at, nil)
+	return buildPreparedPaceWindow(facts, scope, at, nil, true)
 }
 
 func buildPreparedPaceWindow(
 	facts store.QuotaCurrentWindowSnapshot,
 	expectedScope string,
-	evaluatedAtMS int64, prepared preparedWindows,
+	evaluatedAtMS int64, prepared preparedWindows, extendCurrent bool,
 ) (PaceWindow, error) {
 	current := facts.Current
 	window := PaceWindow{WindowKind: current.WindowKind, LimitID: current.LimitID}
@@ -262,7 +252,13 @@ func buildPreparedPaceWindow(
 		get = func() paceHistory { return preparePace(facts) }
 	}
 	history := get()
-	window.CurrentPoints = extendCurrentPoints(current, history.current)
+	if extendCurrent {
+		window.CurrentPoints = extendCurrentPoints(current, history.current)
+	} else if current.SelectedSource != nil && evaluatedAtMS >= windowStartAtMS && evaluatedAtMS < *current.ResetsAtMS && len(history.current) > 0 {
+		window.CurrentPoints = slices.Clone(history.current)
+	} else {
+		window.CurrentPoints = []PacePoint{}
+	}
 	if history.previous != nil {
 		window.PreviousCycle = new(cloneCycle(*history.previous))
 	}
@@ -456,7 +452,12 @@ func historicalPaceCyclesWithHistory(
 			value := cycle
 			previous = &value
 		}
-		if cycle.Complete && len(complete) < 4 {
+		baselineEligible := cycle.Complete
+		if source == store.QuotaSourceAGYLS &&
+			agyLastMidCycleResetIndex(cycle.Points, pacePointUsedPercent) >= 0 {
+			baselineEligible = false
+		}
+		if baselineEligible && len(complete) < 4 {
 			complete = append(complete, cycle)
 		}
 		if previous != nil && len(complete) == 4 {
@@ -634,14 +635,18 @@ func buildPaceCycle(
 		return PaceCycle{}, false
 	}
 	cycleStartIndex := 0
-	seenPositiveUsage := false
-	for index, point := range points {
-		switch {
-		case point.UsedPercent == 0 && seenPositiveUsage:
-			cycleStartIndex = index
-			seenPositiveUsage = false
-		case point.UsedPercent > 0:
-			seenPositiveUsage = true
+	if source == store.QuotaSourceAGYLS {
+		cycleStartIndex = agyCycleStartIndex(points, windowStartAtMS)
+	} else {
+		seenPositiveUsage := false
+		for index, point := range points {
+			switch {
+			case point.UsedPercent == 0 && seenPositiveUsage:
+				cycleStartIndex = index
+				seenPositiveUsage = false
+			case point.UsedPercent > 0:
+				seenPositiveUsage = true
+			}
 		}
 	}
 	if cycleStartIndex > 0 {
@@ -654,6 +659,55 @@ func buildPaceCycle(
 		WindowGeneration: generation, WindowStartAtMS: windowStartAtMS,
 		ResetsAtMS: generation, Complete: complete, Points: points,
 	}, true
+}
+
+func pacePointUsedPercent(point PacePoint) float64 {
+	return point.UsedPercent
+}
+
+func paceEvidencePointUsedPercent(point paceEvidencePoint) float64 {
+	return point.usedPercent
+}
+
+// agyCycleStartIndex 仅清理 AGY 新周期最开端残留的上一周期正用量点；
+// 周期中段在同 resets_at_ms 下发生的归零重置必须保留整段曲线与剩余额度上跳。
+func agyCycleStartIndex(points []PacePoint, windowStartAtMS int64) int {
+	if len(points) == 0 || points[0].UsedPercent == 0 {
+		return 0
+	}
+	for index, point := range points {
+		if point.ObservedAtMS-windowStartAtMS > agyCycleStartResidueWindowMS || point.ElapsedPercent > 1 {
+			return 0
+		}
+		if point.UsedPercent == 0 {
+			return index
+		}
+	}
+	return 0
+}
+
+// agyLastMidCycleResetIndex 返回同一周期内最后一次真实周期内归零重置的起点索引；无则返回 -1。
+// 要求归零前已累计至少 2% 用量（过滤 1% 舍入波动与起步阶段多机错峰 1%->0%），
+// 且紧邻下一采样未立即反弹回归零前水平（过滤单点多机陈旧缓存 0% 尖刺）。
+func agyLastMidCycleResetIndex[T any](items []T, usedOf func(T) float64) int {
+	resetIndex := -1
+	peakUsed := 0.0
+	for index, item := range items {
+		used := usedOf(item)
+		if used > peakUsed {
+			peakUsed = used
+			continue
+		}
+		if used == 0 && peakUsed >= agyMidCycleResetMinPeakUsed {
+			reboundFloor := max(agyMidCycleResetMinPeakUsed, peakUsed-1)
+			if index+1 < len(items) && usedOf(items[index+1]) >= reboundFloor {
+				continue
+			}
+			resetIndex = index
+			peakUsed = 0
+		}
+	}
+	return resetIndex
 }
 
 func compactPacePoints(points []PacePoint) []PacePoint {
@@ -780,6 +834,11 @@ func forecastFromEvidence(current store.QuotaCurrent, evidence []paceEvidencePoi
 	start := sort.Search(len(evidence), func(i int) bool { return evidence[i].atMS >= cutoffMS })
 	end := sort.Search(len(evidence), func(i int) bool { return evidence[i].atMS > evaluatedAtMS })
 	points := evidence[min(start, end):end]
+	if *current.SelectedSource == store.QuotaSourceAGYLS {
+		if resetIndex := agyLastMidCycleResetIndex(points, paceEvidencePointUsedPercent); resetIndex > 0 {
+			points = points[resetIndex:]
+		}
+	}
 	if len(points) < 3 {
 		reason := PaceUnknownEvidenceSparse
 		forecast.UnknownReason = &reason
