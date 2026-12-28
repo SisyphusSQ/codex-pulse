@@ -30,7 +30,8 @@ Antigravity 是独立的第五个 Agent Provider（代码、协议、数据库�
 
 - 根目录解析优先级：`CODEX_PULSE_AGY_HOME`（测试与 CI 隔离根目录，替代 `.gemini` 层）→ `ANTIGRAVITY_GEMINI_DIR` → `$HOME/.gemini`。环境变量必须为规范绝对路径，否则返回 `invalid / unsafe_path`。
 - 标准根下探测 `antigravity`、`antigravity-ide`、`antigravity-cli`、`antigravity-idea` 四个产品子目录。
-- macOS 未设置上述任一环境变量时，还枚举 `~/Library/Application Support/orca/agy-sessions/` 的直接子目录。每个子目录是独立的 AGY 数据目录。即使 `.gemini` 不存在，Orca 数据也能使 `auto` 生效。显式根保持隔离，其他系统沿用标准目录。Orca 目录只用于本地轨迹，不加入语言服务器的账号、配额发现路径。
+- macOS 上，未设置 `CODEX_PULSE_AGY_HOME` 且 `ANTIGRAVITY_GEMINI_DIR` 为空或与 `$HOME/.gemini` 的规范路径完全一致时，使用默认环境。此时额外枚举 `~/Library/Application Support/orca/agy-sessions/` 的直接子目录，每个子目录是独立的 AGY 数据目录。即使 `.gemini` 不存在，Orca 数据也能使 `auto` 生效。Orca 目录只用于本地轨迹，不加入语言服务器的账号、配额发现路径。
+- `CODEX_PULSE_AGY_HOME` 非空时始终隔离，即使与默认路径相同。AGY 自定义根也保持隔离，不通过符号链接或路径别名扩大扫描范围。隔离时不扫描 Orca，不借用系统 CLI。其他系统沿用标准目录。
 - 探测只枚举目录项并检查元数据，拒绝符号链接（`unsafe_path`）与错误类型（`invalid_type`）。安全目录中有普通文件 `conversation_summaries.db` 或有 `conversations/`、`brain/` 目录即可用。
 - 任一来源可用为 `available`，全部缺失为 `missing / not_found`，否则优先返回 `inaccessible / permission_denied`，再返回 `invalid`。
 - 关闭顺序沿用统一控制面：`拒绝新 admission → 取消 operation context → drain 已接纳任务与提交租约`。显式 `disabled` 在重启、唤醒、数据源重新出现后必须保持关闭；直接查询稳定返回 `provider_disabled`（`retryable=false`）。

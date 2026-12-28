@@ -1,5 +1,10 @@
 ## Unreleased
 
+## v0.22.8 - 2026-12-28
+
+#### bugFix:
+1. [TOO-811] 修复从 Antigravity 启动 Codex Pulse 并继承默认目录时，Orca 中的 AGY 用量可能未计入会话和账号周期统计的问题。
+
 ## v0.22.7 - 2026-12-25
 
 #### bugFix:

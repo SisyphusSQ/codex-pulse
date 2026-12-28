@@ -246,7 +246,14 @@ func TestOrcaMixedAGYModelHistory(t *testing.T) {
 	ctx := t.Context()
 	repo := openPulseRepo(t)
 	home := t.TempDir()
-	cfg := Config{BaseRoot: filepath.Join(home, ".gemini"), OrcaUserHome: home}
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("CODEX_PULSE_AGY_HOME", "")
+	t.Setenv("ANTIGRAVITY_GEMINI_DIR", filepath.Join(home, ".gemini"))
+	cfg, err := DefaultConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
 	root := filepath.Join(home, "Library", "Application Support", "orca", "agy-sessions", strings.Repeat("a", 32))
 	if runtime.GOOS != "darwin" {
 		root = filepath.Join(cfg.BaseRoot, "antigravity-cli")
