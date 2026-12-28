@@ -17,17 +17,22 @@ var AGYProductDirectories = []string{
 	"antigravity-idea",
 }
 
-// ResolveAGYRoots 只在 macOS 默认环境附加 Orca。显式指定的 AGY 根保持隔离。
+// ResolveAGYRoots 只在 macOS 默认环境附加 Orca。Pulse 的显式覆盖始终隔离。
 func ResolveAGYRoots() (baseRoot, orcaUserHome string, err error) {
+	userHome, err := os.UserHomeDir()
+	defaultRoot := filepath.Join(userHome, ".gemini")
 	for _, envKey := range []string{"CODEX_PULSE_AGY_HOME", "ANTIGRAVITY_GEMINI_DIR"} {
 		if raw := strings.TrimSpace(os.Getenv(envKey)); raw != "" {
 			if !safeAbsolutePath(raw) {
 				return "", "", platformfs.ErrUnsafe
 			}
+			// 从 AGY 启动时可能继承默认目录，和未设置时使用相同的来源。
+			if envKey == "ANTIGRAVITY_GEMINI_DIR" && raw == defaultRoot {
+				break
+			}
 			return raw, "", nil
 		}
 	}
-	userHome, err := os.UserHomeDir()
 	if err != nil {
 		return "", "", err
 	}
@@ -37,7 +42,7 @@ func ResolveAGYRoots() (baseRoot, orcaUserHome string, err error) {
 	if runtime.GOOS == "darwin" {
 		orcaUserHome = userHome
 	}
-	return filepath.Join(userHome, ".gemini"), orcaUserHome, nil
+	return defaultRoot, orcaUserHome, nil
 }
 
 // ResolveGrokPaths 按 CODEX_PULSE_GROK_HOME -> GROK_HOME -> $HOME/.grok 顺序解析目录。

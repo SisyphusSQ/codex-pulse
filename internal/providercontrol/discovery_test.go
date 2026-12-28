@@ -206,9 +206,19 @@ func TestAGYOrcaOnlyDiscoveryAndExplicitRootIsolation(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(session, "conversation_summaries.db"), nil, 0); err != nil {
 		t.Fatal(err)
 	}
-	if got := probe(t.Context()); (got.State == DiscoveryAvailable) != (runtime.GOOS == "darwin") {
-		t.Fatalf("Orca-only discovery on %s: %+v", runtime.GOOS, got)
+	defaultRoot := filepath.Join(home, ".gemini")
+	for _, root := range []string{"", defaultRoot} {
+		t.Setenv("ANTIGRAVITY_GEMINI_DIR", root)
+		if got := probe(t.Context()); (got.State == DiscoveryAvailable) != (runtime.GOOS == "darwin") {
+			t.Fatalf("Orca-only discovery on %s with root %q: %+v", runtime.GOOS, root, got)
+		}
 	}
+	// 不得先清理路径再按默认目录放行。
+	t.Setenv("ANTIGRAVITY_GEMINI_DIR", defaultRoot+string(filepath.Separator)+".")
+	if got := probe(t.Context()); got.State != DiscoveryInvalid || got.ReasonCode != ReasonUnsafePath {
+		t.Fatalf("non-canonical AGY root: %+v", got)
+	}
+	t.Setenv("ANTIGRAVITY_GEMINI_DIR", "")
 	for _, env := range []string{"CODEX_PULSE_AGY_HOME", "ANTIGRAVITY_GEMINI_DIR"} {
 		t.Run(env, func(t *testing.T) {
 			t.Setenv(env, t.TempDir())
@@ -217,6 +227,39 @@ func TestAGYOrcaOnlyDiscoveryAndExplicitRootIsolation(t *testing.T) {
 			}
 		})
 	}
+}
+
+// 只允许 AGY 自身指定的默认根访问 Orca。相同目录名或 Pulse 显式指定均不足以放开隔离。
+func FuzzAGYDefaultRootIsolation(f *testing.F) {
+	home := filepath.Join(f.TempDir(), "用户 Home")
+	defaultRoot := filepath.Join(home, ".gemini")
+	f.Add(".", false)
+	f.Add(".", true)
+	f.Add("other", false)
+	f.Add("other", true)
+	f.Fuzz(func(t *testing.T, parent string, explicit bool) {
+		if !filepath.IsLocal(parent) || strings.ContainsRune(parent, 0) {
+			t.Skip()
+		}
+		t.Setenv("HOME", home)
+		t.Setenv("USERPROFILE", home)
+		root := filepath.Join(home, parent, ".gemini")
+		if explicit {
+			t.Setenv("CODEX_PULSE_AGY_HOME", root)
+			t.Setenv("ANTIGRAVITY_GEMINI_DIR", defaultRoot)
+		} else {
+			t.Setenv("CODEX_PULSE_AGY_HOME", "")
+			t.Setenv("ANTIGRAVITY_GEMINI_DIR", root)
+		}
+		wantHome := ""
+		if runtime.GOOS == "darwin" && !explicit && root == defaultRoot {
+			wantHome = home
+		}
+		base, orca, err := ResolveAGYRoots()
+		if err != nil || base != root || orca != wantHome {
+			t.Fatalf("got (%q, %q, %v), want (%q, %q)", base, orca, err, root, wantHome)
+		}
+	})
 }
 
 func TestAGYOrcaRejectsSymlinkAtEachLevel(t *testing.T) {
